@@ -1,25 +1,23 @@
 {
-  "name": "@charterfold/site",
+  "name": "@charterfold/root",
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Charterfold landing and docs site",
+  "description": "Charterfold workspace: control-plane packages, CLI, and landing site",
+  "workspaces": [
+    "site",
+    "packages/*"
+  ],
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
-  },
-  "dependencies": {
-    "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "dev": "npm run dev -w @charterfold/site",
+    "build": "npm run build -w @charterfold/site",
+    "preview": "npm run preview -w @charterfold/site",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "charterfold": "node packages/cli/src/bin.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "@types/react": "^19.2.0",
-    "@types/react-dom": "^19.2.0",
-    "@vitejs/plugin-react": "^5.1.0",
-    "typescript": "^5.9.3",
-    "vite": "^7.2.0"
+    "typescript": "^5.9.3"
   }
 }

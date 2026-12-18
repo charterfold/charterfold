@@ -1,0 +1,18 @@
+{
+  "name": "charterfold",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Charterfold CLI — validate and operate a fold of always-on bots",
+  "license": "MIT",
+  "bin": {
+    "charterfold": "./src/bin.ts"
+  },
+  "main": "./src/bin.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@charterfold/core": "0.0.0"
+  }
+}

@@ -32,7 +32,7 @@ const concepts = [
 ];
 
 const roadmap = [
-  { phase: "Now", items: ["Name, org, domain", "Public landing + docs scaffold", "Design brief"] },
+  { phase: "Now", items: ["Name, org, domain", "Public landing + docs scaffold", "Design brief", "Core spec + fold validation"] },
   { phase: "MVP", items: ["Bot spec + plan/apply", "Docker/SSH + Orca adapters", "Prompt library + shared model policy", "Liveness, runs + drift monitors"] },
   { phase: "Later", items: ["GitOps reconciliation", "Prompt evals + smoke runs", "Kubernetes adapter", "Cost & budget alerts"] },
 ];

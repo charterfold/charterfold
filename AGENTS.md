@@ -1,0 +1,78 @@
+# AGENTS.md — working in Charterfold
+
+Read [`docs/SPEC.md`](docs/SPEC.md) before changing behaviour. This file is the
+short list of rules that are easy to break.
+
+**Aster is she/her.** Use those pronouns in every comment, doc, prompt and commit
+message here.
+
+## House rules
+
+- **Node 26 + TypeScript, erasable syntax only** (no `enum`, no `namespace`, no
+  constructor parameter properties) so Node runs the `.ts` directly — **no build
+  step** for services, scripts and the CLI. `.ts`/`.tsx`, never new `.js`/`.mjs`.
+- **React + TypeScript (Vite)** for the landing/docs site and any future console.
+- Root is an **npm workspace**: `site/` (`@charterfold/site`), `packages/core`
+  (`@charterfold/core`), `packages/cli` (`charterfold`). The published packages
+  keep the npm layout in mind; the CLI runs from source during development.
+- Run heavy commands (typecheck, tests, builds, installs) **one at a time**.
+
+## Invariants — do not break these
+
+- **A public repo starts with an issue.** File or extend a GitHub issue before a
+  feature or bug fix; reference it in commits/PRs (`Closes #N`). Use
+  `issue-repo-check.sh charterfold charterfold --public-context` first.
+- **Secrets never enter the repo and are never printed.** Secret files stay on
+  the host as `0600` files (directories `0700`). Specs reference secret paths,
+  never values. Never read, log, echo or serialize a secret's contents — plan
+  and validation errors can carry names and paths only.
+- **Desired state stays plain.** `bots/<name>.yaml` plus Markdown prompts; no
+  generated state or hidden databases in the source of truth.
+- **Prompt paths are confined to the fold root.** Validation rejects absolute
+  paths, `..` escapes and symlinks that resolve outside the fold.
+- **Review before apply.** Prompt/model changes are diffed and backed up before
+  anything is written. `plan` is read-only; only an explicit `apply` mutates a
+  runtime.
+- **No live host in tests.** Unit and fixture tests use temp directories and
+  fake adapters. Never run `apply` against a real host from a test.
+- **This repo and charterfold.dev are public: never put real homelab inventory
+  in them.** Aster's running bots, their names, hostnames, host placements and
+  inventories are private. Every example, fixture, doc and site snippet uses
+  fictional placeholders (`examplebot`, `example/examplebot`, `host:worker-1`);
+  never copy a live bot spec or host name into the public tree.
+
+## Layout
+
+```
+docs/SPEC.md             Design brief and contracts (source of truth)
+packages/core/src/       @charterfold/core — spec schema, fold loader, validation, adapters
+packages/cli/src/        charterfold CLI (Node util.parseArgs, --json output)
+site/                    React + Vite landing/docs site (deployed to charterfold.dev)
+examples/                Sample folds used in docs and tests
+brand/                   Penpot-exported mark, social card, README banner
+.github/workflows/       CI + GitHub Pages deploy
+```
+
+## Decisions that bite
+
+- **Validation is pure and deterministic.** Findings are sorted (errors then
+  warnings, by bot then field) with stable codes, so tests and `--json` do not
+  drift.
+- **Brand assets come from Penpot.** `brand/` and `site/public/favicon.svg` are
+  exported from the Penpot file **Charterfold — Brand** (`02 Primitives`), not
+  hand-drawn in the repo.
+- **The CLI and future console speak the same domain model** from
+  `@charterfold/core`; keep policy and parsing out of UI/CLI adapters.
+
+## Testing
+
+- Node built-in `node --test` with `.ts` fixtures where possible; pure functions
+  first (spec parsing, fold discovery, path confinement, cron checks).
+- Every change to `packages/` runs `npm run typecheck` and `npm test` before
+  commit. Site changes also run `npm run build`.
+
+## Left undone
+
+Deferrals and accepted limitations belong in a `left-undone` issue, linked from
+`docs/SPEC.md` or the nearest doc. Non-goals are decisions, not gaps: keep them
+in `docs/SPEC.md`.

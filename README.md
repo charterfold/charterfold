@@ -8,8 +8,9 @@ Charterfold is a self-hosted control plane for always-on agent bots: declarative
 provisioning, versioned prompt and model governance, and operations monitoring
 built for long-running bots rather than one-off agents.
 
-**Status: pre-alpha / scaffold.** The site and design brief are live; the
-runtime and CLI are being designed. Watch the repo or open an issue.
+**Status: pre-alpha.** The site, [design brief](docs/SPEC.md), and v0 fold
+validation CLI are live; adapters, plan/apply, prompt governance, watch, and the
+console are next. Watch the repo or open an issue.
 
 - Site: <https://charterfold.dev>
 - Issues: <https://github.com/charterfold/charterfold/issues>
@@ -38,6 +39,29 @@ always-on bots**:
 - Runtime-agnostic through adapters (Orca first, Docker/SSH next).
 - Drift between desired state (Git) and live state is a first-class signal.
 - Not a hosted SaaS, not a model gateway, not an agent framework.
+
+## Development
+
+Requires Node 26+. The repo is an npm workspace: `packages/core`
+(`@charterfold/core`) holds the spec schema, fold loader and validation;
+`packages/cli` (`charterfold`) is the CLI; `site/` is the landing/docs site.
+The design brief and contracts live in [`docs/SPEC.md`](docs/SPEC.md).
+
+```sh
+npm install
+npm test
+npm run typecheck
+npm run build
+
+# Validate the fictional example fold (or any fold directory)
+npm run charterfold -- validate examples/examplebot
+npm run charterfold -- validate examples/examplebot --json
+```
+
+`validate` exits `0` when valid (warnings allowed), `1` on validation errors,
+and `2` on usage or unreadable-input errors. Bots are declared in
+`bots/<name>.yaml` with Markdown prompts under the fold root; the v0 schema is
+documented in [`docs/SPEC.md`](docs/SPEC.md).
 
 ## Site
 
@@ -84,11 +108,15 @@ and `Social / README banner — 1280×400`):
 ## Repository layout
 
 ```
+docs/SPEC.md             v0 design brief and contracts
+packages/core/           @charterfold/core — spec schema, fold loader, validation
+packages/cli/            charterfold CLI — validate (plan/apply/watch planned)
+examples/examplebot/     Fictional example fold for docs and tests
 site/                    React + Vite landing/docs site
   public/CNAME           GitHub Pages custom domain
   public/favicon.svg     Penpot-exported mark (unchanged)
   src/                   site source
 brand/                   Full-size Penpot exports (mark, social card, README banner)
-.github/workflows/       GitHub Pages deploy workflow
+.github/workflows/       CI + GitHub Pages deploy
 LICENSE                  MIT
 ```
