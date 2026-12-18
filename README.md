@@ -1,3 +1,5 @@
+![Charterfold — Provision, prompt, and watch your bot flock.](brand/charterfold-readme-banner.png)
+
 # Charterfold
 
 > Provision, prompt, and watch your bot flock.
@@ -69,6 +71,16 @@ copied unchanged to [`site/public/favicon.svg`](site/public/favicon.svg). Full-s
 exports live in [`brand/charterfold-mark.svg`](brand/charterfold-mark.svg) and
 [`brand/charterfold-mark-512.png`](brand/charterfold-mark-512.png).
 
+Social and README exports from the same Penpot file (boards `Social / Repo card — 1280×640`
+and `Social / README banner — 1280×400`):
+
+- [`brand/charterfold-social-card.png`](brand/charterfold-social-card.png) — 1280×640
+  GitHub social preview image (Settings → Social preview → upload this PNG);
+  also kept as [`brand/charterfold-social-card.svg`](brand/charterfold-social-card.svg).
+- [`brand/charterfold-readme-banner.png`](brand/charterfold-readme-banner.png) — 1280×400
+  README banner at the top of this file; also kept as
+  [`brand/charterfold-readme-banner.svg`](brand/charterfold-readme-banner.svg).
+
 ## Repository layout
 
 ```
@@ -76,7 +88,7 @@ site/                    React + Vite landing/docs site
   public/CNAME           GitHub Pages custom domain
   public/favicon.svg     Penpot-exported mark (unchanged)
   src/                   site source
-brand/                   Full-size Penpot exports (SVG + 512 PNG)
+brand/                   Full-size Penpot exports (mark, social card, README banner)
 .github/workflows/       GitHub Pages deploy workflow
 LICENSE                  MIT
 ```
