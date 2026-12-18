@@ -39,9 +39,34 @@ interface BotRow {
 
 interface FoldResponse {
   ok: boolean;
+  sharedModel: string | null;
   bots: BotRow[];
   findings: Finding[];
   summary: { bots: number; errors: number; warnings: number };
+}
+
+interface PromptFileResponse {
+  ok: boolean;
+  bot: string;
+  target: "charter" | "job";
+  job?: string;
+  declared: string;
+  content: string;
+  sha256: string;
+}
+
+interface PromptEditResponse {
+  ok: boolean;
+  changed: boolean;
+  patch: string | null;
+  backup?: string;
+}
+
+interface PolicyEditResponse {
+  ok: boolean;
+  model: string;
+  changed: boolean;
+  backup?: string;
 }
 
 interface PlanAction {
@@ -170,6 +195,19 @@ export default function App() {
   const [confirming, setConfirming] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyResult, setApplyResult] = useState<ApplyResponse | null>(null);
+  const [modelInput, setModelInput] = useState("");
+  const [modelConfirming, setModelConfirming] = useState(false);
+  const [modelSaving, setModelSaving] = useState(false);
+  const [modelMessage, setModelMessage] = useState<string | null>(null);
+  const [editBot, setEditBot] = useState("");
+  const [editTarget, setEditTarget] = useState<"charter" | "job">("charter");
+  const [editJob, setEditJob] = useState("");
+  const [editContent, setEditContent] = useState("");
+  const [editPatch, setEditPatch] = useState<string | null>(null);
+  const [editChanged, setEditChanged] = useState(false);
+  const [editConfirming, setEditConfirming] = useState(false);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editMessage, setEditMessage] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -177,6 +215,7 @@ export default function App() {
     try {
       const foldData = await getJson<FoldResponse>("/api/fold");
       setFold(foldData);
+      setModelInput(foldData.sharedModel ?? "");
       if (foldData.ok) {
         const [planData, promptData, watchData, secretData] = await Promise.all([
           getJson<PlanResponse>("/api/plan"),
@@ -204,6 +243,153 @@ export default function App() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (fold === null) return;
+    if (fold.bots.length === 0) {
+      setEditBot("");
+      return;
+    }
+    if (!fold.bots.some((bot) => bot.name === editBot)) {
+      setEditBot(fold.bots[0].name);
+    }
+  }, [fold, editBot]);
+
+  useEffect(() => {
+    if (fold === null) return;
+    const bot = fold.bots.find((candidate) => candidate.name === editBot);
+    if (bot === undefined) return;
+    if (editTarget === "job" && !bot.jobs.some((job) => job.name === editJob)) {
+      setEditJob(bot.jobs[0]?.name ?? "");
+    }
+  }, [fold, editBot, editTarget, editJob]);
+
+  useEffect(() => {
+    if (fold === null || !fold.ok || editBot === "") {
+      setEditContent("");
+      setEditPatch(null);
+      setEditChanged(false);
+      return;
+    }
+    if (editTarget === "job" && editJob === "") {
+      setEditContent("");
+      setEditPatch(null);
+      setEditChanged(false);
+      return;
+    }
+    const params = new URLSearchParams({ bot: editBot, target: editTarget });
+    if (editTarget === "job") params.set("job", editJob);
+    let cancelled = false;
+    getJson<PromptFileResponse>(`/api/prompt?${params.toString()}`)
+      .then((data) => {
+        if (cancelled) return;
+        setEditContent(data.content);
+        setEditPatch(null);
+        setEditChanged(false);
+        setEditConfirming(false);
+        setEditMessage(null);
+      })
+      .catch(() => {
+        if (!cancelled) setEditContent("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fold, editBot, editTarget, editJob]);
+
+  async function saveModel() {
+    setModelSaving(true);
+    setError(null);
+    setModelMessage(null);
+    try {
+      const response = await fetch("/api/policy", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirm: true, model: modelInput }),
+      });
+      const data = (await response.json().catch(() => null)) as
+        | (PolicyEditResponse & { error?: string })
+        | null;
+      if (!response.ok || data === null) {
+        throw new Error(data?.error ?? `Save failed (${response.status})`);
+      }
+      setModelConfirming(false);
+      setModelMessage(
+        data.changed
+          ? `Saved shared model (${data.model})${data.backup ? ` · backup ${data.backup}` : ""}`
+          : "No model change.",
+      );
+      await loadAll();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setModelSaving(false);
+    }
+  }
+
+  async function previewPromptEdit() {
+    setError(null);
+    setEditMessage(null);
+    try {
+      const response = await fetch("/api/prompt/preview", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          bot: editBot,
+          target: editTarget,
+          ...(editTarget === "job" ? { job: editJob } : {}),
+          content: editContent,
+        }),
+      });
+      const data = (await response.json().catch(() => null)) as
+        | (PromptEditResponse & { error?: string })
+        | null;
+      if (!response.ok || data === null) {
+        throw new Error(data?.error ?? `Preview failed (${response.status})`);
+      }
+      setEditPatch(data.patch);
+      setEditChanged(data.changed);
+      setEditConfirming(data.changed);
+      if (!data.changed) setEditMessage("No changes to save.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  async function savePromptEdit() {
+    setEditSaving(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/prompt/edit", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          confirm: true,
+          bot: editBot,
+          target: editTarget,
+          ...(editTarget === "job" ? { job: editJob } : {}),
+          content: editContent,
+        }),
+      });
+      const data = (await response.json().catch(() => null)) as
+        | (PromptEditResponse & { error?: string })
+        | null;
+      if (!response.ok || data === null) {
+        throw new Error(data?.error ?? `Save failed (${response.status})`);
+      }
+      setEditConfirming(false);
+      setEditMessage(
+        data.changed
+          ? `Saved prompt${data.backup ? ` · backup ${data.backup}` : ""}`
+          : "No prompt change.",
+      );
+      await loadAll();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setEditSaving(false);
+    }
+  }
 
   async function applyPlan() {
     setApplying(true);
@@ -391,6 +577,63 @@ export default function App() {
               )}
             </section>
 
+            <section className="panel" id="policy">
+              <div className="panel-head">
+                <h2>Shared model</h2>
+                <span className="count">{fold.sharedModel ?? "unset"}</span>
+              </div>
+              <div className="editor-row">
+                <input
+                  aria-label="Shared model"
+                  value={modelInput}
+                  placeholder="provider/model"
+                  onChange={(event) => {
+                    setModelInput(event.target.value);
+                    setModelConfirming(false);
+                    setModelMessage(null);
+                  }}
+                />
+                {!modelConfirming ? (
+                  <button
+                    className="btn ghost"
+                    onClick={() => setModelConfirming(true)}
+                    disabled={modelInput.trim() === "" || modelInput === (fold.sharedModel ?? "")}
+                  >
+                    Review change…
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      className="btn primary"
+                      onClick={() => void saveModel()}
+                      disabled={modelSaving}
+                    >
+                      {modelSaving ? "Saving…" : "Confirm model save"}
+                    </button>
+                    <button
+                      className="btn ghost"
+                      onClick={() => setModelConfirming(false)}
+                      disabled={modelSaving}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                )}
+              </div>
+              {modelConfirming && (
+                <p className="muted small">
+                  Save shared model <code>{fold.sharedModel ?? "unset"}</code> →{" "}
+                  <code>{modelInput}</code>? Writes <code>model-policy.yaml</code> after backing up
+                  the old file.
+                </p>
+              )}
+              {modelMessage !== null && (
+                <p className="success" role="status">
+                  {modelMessage}
+                </p>
+              )}
+            </section>
+
             <section className="panel" id="secrets">
               <div className="panel-head">
                 <h2>Secrets</h2>
@@ -560,6 +803,124 @@ export default function App() {
                     )}
                   </article>
                 ))}
+            </section>
+
+            <section className="panel" id="prompt-editor">
+              <div className="panel-head">
+                <h2>Edit prompt</h2>
+                <span className="count">desired state</span>
+              </div>
+              {fold.bots.length === 0 ? (
+                <p className="muted">No bots declared in this fold.</p>
+              ) : (
+                <>
+                  <div className="editor-row">
+                    <label>
+                      Bot{" "}
+                      <select value={editBot} onChange={(event) => setEditBot(event.target.value)}>
+                        {fold.bots.map((bot) => (
+                          <option key={bot.name} value={bot.name}>
+                            {bot.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Target{" "}
+                      <select
+                        value={editTarget}
+                        onChange={(event) =>
+                          setEditTarget(event.target.value as "charter" | "job")
+                        }
+                      >
+                        <option value="charter">charter</option>
+                        <option value="job">job</option>
+                      </select>
+                    </label>
+                    {editTarget === "job" && (
+                      <label>
+                        Job{" "}
+                        <select
+                          value={editJob}
+                          onChange={(event) => setEditJob(event.target.value)}
+                        >
+                          {(fold.bots.find((bot) => bot.name === editBot)?.jobs ?? []).map((job) => (
+                            <option key={job.name} value={job.name}>
+                              {job.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                  <textarea
+                    className="prompt-editor"
+                    aria-label="Prompt content"
+                    rows={10}
+                    value={editContent}
+                    onChange={(event) => {
+                      setEditContent(event.target.value);
+                      setEditPatch(null);
+                      setEditChanged(false);
+                      setEditConfirming(false);
+                      setEditMessage(null);
+                    }}
+                  />
+                  <div className="editor-actions">
+                    <button
+                      className="btn ghost"
+                      onClick={() => void previewPromptEdit()}
+                      disabled={editBot === ""}
+                    >
+                      Preview diff…
+                    </button>
+                    {editConfirming && (
+                      <>
+                        <button
+                          className="btn primary"
+                          onClick={() => void savePromptEdit()}
+                          disabled={editSaving}
+                        >
+                          {editSaving ? "Saving…" : "Confirm prompt save"}
+                        </button>
+                        <button
+                          className="btn ghost"
+                          onClick={() => setEditConfirming(false)}
+                          disabled={editSaving}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  {editPatch !== null && editChanged && (
+                    <pre className="patch">
+                      {editPatch.split("\n").map((line, lineIndex) => (
+                        <span
+                          key={lineIndex}
+                          className={
+                            line.startsWith("+")
+                              ? "add"
+                              : line.startsWith("-")
+                                ? "del"
+                                : line.startsWith("@@")
+                                  ? "hunk"
+                                  : ""
+                          }
+                        >
+                          {line}
+                          {"\n"}
+                        </span>
+                      ))}
+                    </pre>
+                  )}
+                  {editMessage !== null && (
+                    <p className="success" role="status">
+                      {editMessage}
+                    </p>
+                  )}
+                </>
+              )}
             </section>
           </>
         )}

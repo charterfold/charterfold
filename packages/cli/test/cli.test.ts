@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { editPrompt, editSharedModel } from "@charterfold/core";
 
 const BIN = fileURLToPath(new URL("../src/bin.ts", import.meta.url));
 const REPO_ROOT = path.resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -696,6 +697,36 @@ test("prompt diff, restore, and history expose reviewable changes without secret
     const badPromptSubcommand = runCli(["prompt", "bogus"]);
     assert.equal(badPromptSubcommand.status, 2);
     assert.match(badPromptSubcommand.stderr, /unknown prompt subcommand "bogus"/);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("history renders edit-model and edit-prompt entries", () => {
+  const fixture = makeLocalFold();
+  try {
+    const stateOpts = { stateRoot: fixture.stateRoot, actor: "cli-tester" };
+    editSharedModel(fixture.foldRoot, "provider/new-model", stateOpts);
+    editPrompt(
+      fixture.foldRoot,
+      { bot: "examplebot", target: "charter" },
+      "# Charter edited\n",
+      stateOpts,
+    );
+    const human = runCli(["history", "--state", fixture.stateRoot]);
+    assert.equal(human.status, 0);
+    assert.match(human.stdout, /edit-model model=provider\/new-model/);
+    assert.match(
+      human.stdout,
+      /edit-prompt bot=examplebot target=charter file=prompts\/SOUL\.md/,
+    );
+    const json = runCli(["history", "--state", fixture.stateRoot, "--json"]);
+    assert.equal(json.status, 0);
+    const payload = JSON.parse(json.stdout);
+    assert.deepEqual(
+      payload.entries.map((entry: { action: string }) => entry.action),
+      ["edit-model", "edit-prompt"],
+    );
   } finally {
     fixture.cleanup();
   }

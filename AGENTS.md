@@ -51,6 +51,15 @@ message here.
   `runtime.secrets`. Effective config resolves via `resolveMcpConfig`; plan
   emits `update-mcp` and drift reports `drift.mcp-config`; never put secret
   values in MCP config, plan/history/API/console.
+- **Manual fold edits are confirm-gated, backed up, and confined.** API/console
+  edits use `editSharedModel` / `editPrompt` from core: only `model-policy.yaml`
+  or an existing resolved prompt path selected by bot/target/job can be written
+  (atomic, mode-preserving); no arbitrary paths. Old desired files are backed up
+  under `<stateRoot>/fold-backups/<timestamp>/...` (never inside fold), and
+  `history.jsonl` appends `edit-model`/`edit-prompt` entries with actor/time/
+  target/SHA-256 hashes only — never prompt contents or secret values. API
+  writes require `{"confirm": true}`; preview is read-only. Console editors must
+  show review → confirm before saving.
 - **Prompt restores and history are auditable and secret-free.** `prompt diff`
   compares desired vs live `readPrompt` content via SHA-256/patch; `prompt restore`
   only restores from `backups/<bot>/` (latest by default), never touches secrets,

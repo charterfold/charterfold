@@ -5,15 +5,23 @@ import path from "node:path";
 import {
   diffPrompts,
   dispatchAlerts,
+  editPrompt,
+  editSharedModel,
   FoldInputError,
   loadFold,
   LocalAdapter,
   PlanError,
+  previewPromptEdit,
+  readPromptContent,
   resolveMcpConfig,
   resolveModelPolicies,
   runWatchChecks,
 } from "@charterfold/core";
-import type { Fold, LocalAdapter as LocalAdapterType } from "@charterfold/core";
+import type {
+  Fold,
+  LocalAdapter as LocalAdapterType,
+  PromptSelector,
+} from "@charterfold/core";
 
 export interface ServerOptions {
   foldRoot: string;
@@ -107,10 +115,28 @@ function foldPayload(fold: Fold) {
   const warnings = fold.findings.length - errors;
   return {
     ok: fold.ok,
+    sharedModel: fold.sharedModelPolicy?.model ?? null,
     bots,
     findings: fold.findings,
     summary: { bots: bots.length, errors, warnings },
   };
+}
+
+function selectorFromBody(body: Record<string, unknown>): PromptSelector {
+  if (typeof body.bot !== "string" || body.bot.length === 0) {
+    throw new RequestError(400, "bot is required");
+  }
+  if (body.target !== "charter" && body.target !== "job") {
+    throw new RequestError(400, 'target must be "charter" or "job"');
+  }
+  const selector: PromptSelector = { bot: body.bot, target: body.target };
+  if (body.target === "job") {
+    if (typeof body.job !== "string" || body.job.length === 0) {
+      throw new RequestError(400, 'job is required for target "job"');
+    }
+    selector.job = body.job;
+  }
+  return selector;
 }
 
 function adapterError(fold: Fold, adapter: LocalAdapterType): string | null {
@@ -197,6 +223,75 @@ async function handleRequest(
     }
     const fold = loadFold(options.foldRoot);
     sendJson(res, 200, foldPayload(fold));
+    return;
+  }
+
+  if (pathname === "/api/policy") {
+    if (method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!isRecord(body) || body.confirm !== true) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Editing policy requires explicit confirmation: send {"confirm": true}',
+      });
+      return;
+    }
+    if (typeof body.model !== "string" || body.model.trim().length === 0) {
+      sendJson(res, 400, { ok: false, error: "model is required" });
+      return;
+    }
+    const result = editSharedModel(options.foldRoot, body.model, {
+      stateRoot: options.stateRoot,
+    });
+    sendJson(res, 200, { ok: true, ...result });
+    return;
+  }
+
+  if (pathname === "/api/prompt") {
+    if (method !== "GET") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const selector = selectorFromBody({
+      bot: url.searchParams.get("bot") ?? undefined,
+      target: url.searchParams.get("target") ?? undefined,
+      job: url.searchParams.get("job") ?? undefined,
+    });
+    const result = readPromptContent(options.foldRoot, selector);
+    sendJson(res, 200, { ok: true, ...result });
+    return;
+  }
+
+  if (pathname === "/api/prompt/preview" || pathname === "/api/prompt/edit") {
+    if (method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!isRecord(body)) throw new RequestError(400, "JSON object body is required");
+    if (typeof body.content !== "string") {
+      throw new RequestError(400, "content must be a string");
+    }
+    const selector = selectorFromBody(body);
+    if (pathname === "/api/prompt/preview") {
+      const result = previewPromptEdit(options.foldRoot, selector, body.content);
+      sendJson(res, 200, { ok: true, ...result });
+      return;
+    }
+    if (body.confirm !== true) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Editing prompt requires explicit confirmation: send {"confirm": true}',
+      });
+      return;
+    }
+    const result = editPrompt(options.foldRoot, selector, body.content, {
+      stateRoot: options.stateRoot,
+    });
+    sendJson(res, 200, { ok: true, ...result });
     return;
   }
 

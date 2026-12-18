@@ -232,9 +232,10 @@ charterfold secrets [fold] --state <dir> [--secrets-dir <dir>] [--json]
 - `prompt restore` restores a bot's `state.json` and prompt files from a backup
   under `backups/<bot>/` (latest by default; `--backup` takes a state-relative
   path), leaves secrets alone, and records a `restore` history entry.
-- `history` prints local apply/restore entries (`timestamp`, `actor`, `action`,
-  `changedBots`, `actions`, `backups`, and optional `bot`/`backup`) as JSON or
-  human lines. It never includes secret values.
+- `history` prints local apply/restore/edit entries (`timestamp`, `actor`,
+  `action`, `changedBots`, `actions`, `backups`, and optional `bot`/`backup`/
+  `model`/`target`/`job`/`declared`/`oldSha256`/`newSha256`) as JSON or human
+  lines. It never includes secret values or prompt contents.
 - `status` runs the watch checks (liveness, model/key, run history, drift) and
   summarizes findings; `--json` prints
   `{ ok, fold, adapter, findings, summary: { bots, errors, warnings } }`.
@@ -357,6 +358,10 @@ GET  /api/prompts   -> { ok, diffs, summary }
 GET  /api/watch     -> { ok, findings, alerts (dry-run), summary }
 GET  /api/secrets   -> { ok, secrets (redacted metadata/fingerprints), summary }
 POST /api/apply     -> requires JSON body {"confirm": true}; explicit apply
+GET  /api/prompt?bot=&target=&job=       -> desired prompt content/sha256
+POST /api/prompt/preview                  -> read-only unified diff for proposed content
+POST /api/prompt/edit                     -> requires {"confirm": true}; saves desired prompt
+POST /api/policy                          -> requires {"confirm": true, "model": "..."}; saves shared model
 ```
 
 - API responses are derived from core and never return secret values; fold
@@ -368,8 +373,22 @@ POST /api/apply     -> requires JSON body {"confirm": true}; explicit apply
   reverse proxy/auth.
 - The console lists bots with effective model policy/source, shows plan actions
   with an explicit review → confirm apply step, renders prompt diffs, shows
-  watch findings/alerts, and displays redacted secret metadata/fingerprints. The
-  UI never reimplements validation.
+  watch findings/alerts, displays redacted secret metadata/fingerprints, and
+  provides manual editors for the shared model and prompt files (select bot/
+  target, edit, preview diff, confirm save). The UI never reimplements
+  validation.
+- **Manual fold edits** (`editSharedModel`, `editPrompt`, `previewPromptEdit`,
+  `readPromptContent` in core): edits write only desired-state files inside the
+  fold (`model-policy.yaml` or an existing resolved prompt path selected by bot/
+  target/job, no arbitrary filesystem paths), atomically and with mode
+  preservation. Before overwriting, the old file is backed up under
+  `<stateRoot>/fold-backups/<timestamp>/...` (mode `0600` dirs `0700`, never
+  under the fold, never secret files). Each change appends `edit-model` /
+  `edit-prompt` to `<stateRoot>/history.jsonl` with actor/time/target/file and
+  SHA-256 old/new hashes — no prompt contents or secret values. `charterfold
+  history` renders these entries. Policy/prompt writes from the API require
+  `{"confirm": true}`; preview is read-only. After editing desired state,
+  `plan`/`apply` still carry it to runtime with runtime backups/history.
 - Run locally: `npm run build` then
   `npm run server -- --fold <fold> --state <dir> [--secrets-dir <dir>] --port 8787`;
   for console development run the server and `npm run dev:console` (Vite proxies
@@ -419,7 +438,9 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    are left undone.
 3. **Prompt + model governance** — shared/exception model policy resolution,
    prompt diffs, backup restore, local change history, bot listing with effective
-   policy ([#4](https://github.com/charterfold/charterfold/issues/4)); the
+   policy ([#4](https://github.com/charterfold/charterfold/issues/4)); manual
+   shared-model/prompt editing in API + console with review, backups, and edit
+   history ([#21](https://github.com/charterfold/charterfold/issues/21)); the
    review-gated bulk rewrite agent ([#13](https://github.com/charterfold/charterfold/issues/13))
    and eval/smoke-run harness ([#14](https://github.com/charterfold/charterfold/issues/14))
    are left undone.
@@ -439,7 +460,9 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    ([#12](https://github.com/charterfold/charterfold/issues/12)), and opt-in
    shared todo/memory MCP servers with configurable boundaries built on the MCP
    config layer ([#17](https://github.com/charterfold/charterfold/issues/17),
-   [#18](https://github.com/charterfold/charterfold/issues/18)).
+   [#18](https://github.com/charterfold/charterfold/issues/18)), and optional
+   bearer-token API/console auth
+   ([#22](https://github.com/charterfold/charterfold/issues/22)).
 
 CI runs typecheck, tests, and the site build on every push and PR
 ([#7](https://github.com/charterfold/charterfold/issues/7)). An official

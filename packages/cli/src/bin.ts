@@ -418,6 +418,10 @@ function printHistory(entries: HistoryEntry[], json: boolean): void {
     let what: string;
     if (entry.action === "restore") {
       what = `restore bot=${entry.bot ?? "-"} backup=${entry.backup ?? "-"}`;
+    } else if (entry.action === "edit-model") {
+      what = `edit-model model=${entry.model ?? "-"} backups=${entry.backups.length}`;
+    } else if (entry.action === "edit-prompt") {
+      what = `edit-prompt bot=${entry.bot ?? "-"} target=${entry.target ?? "-"}${entry.job ? `/${entry.job}` : ""} file=${entry.declared ?? "-"}`;
     } else {
       const kinds = entry.actions.map((action) => action.kind).join(",");
       what = `apply bots=${entry.changedBots.join(",")} actions=${kinds} backups=${entry.backups.length}`;

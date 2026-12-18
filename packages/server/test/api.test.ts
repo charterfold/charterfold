@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -242,6 +243,105 @@ test("serves fold, plan, prompt diff, watch, and explicit apply without leaking 
     const invalidPlan = await request(handle.base, "/api/plan");
     assert.equal(invalidPlan.status, 400);
     assert.equal(invalidPlan.body.error, "Fold validation failed");
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("policy and prompt edits require confirmation, create backups/history, and stay secret-free", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-api-edit-"));
+  const foldRoot = path.join(root, "fold");
+  const stateRoot = path.join(root, "state");
+  const secretsDir = path.join(root, "secrets");
+  const handle = await startServer({ foldRoot, stateRoot, secretsDir });
+  try {
+    writeFile(foldRoot, "model-policy.yaml", POLICY);
+    writeFile(foldRoot, "bots/examplebot.yaml", SPEC);
+    writeFile(foldRoot, "prompts/SOUL.md", "# Charter\n");
+    writeFile(foldRoot, "prompts/daily-review.md", "# Job\n");
+    writeFile(secretsDir, "bots/examplebot/provider-key", SECRET_VALUE);
+
+    const initialFold = await request(handle.base, "/api/fold");
+    assert.equal((initialFold.body as { sharedModel: string }).sharedModel, "provider/example-model");
+
+    const promptFile = await request(
+      handle.base,
+      "/api/prompt?bot=examplebot&target=charter",
+    );
+    assert.equal(promptFile.status, 200);
+    assert.equal(promptFile.body.content, "# Charter\n");
+    const jobFile = await request(
+      handle.base,
+      "/api/prompt?bot=examplebot&target=job&job=daily-review",
+    );
+    assert.equal(jobFile.body.content, "# Job\n");
+    const badPromptQuery = await request(handle.base, "/api/prompt?bot=examplebot&target=bad");
+    assert.equal(badPromptQuery.status, 400);
+
+    const preview = await request(handle.base, "/api/prompt/preview", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ bot: "examplebot", target: "charter", content: "# Charter v2\n" }),
+    });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.body.changed, true);
+    assert.match(String(preview.body.patch), /\+# Charter v2/);
+    assert.equal(preview.text.includes(SECRET_VALUE), false);
+
+    const editNoConfirm = await request(handle.base, "/api/prompt/edit", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ bot: "examplebot", target: "charter", content: "# Charter v2\n" }),
+    });
+    assert.equal(editNoConfirm.status, 400);
+    assert.match(String(editNoConfirm.body.error), /explicit confirmation/);
+
+    const edited = await request(handle.base, "/api/prompt/edit", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        confirm: true,
+        bot: "examplebot",
+        target: "charter",
+        content: "# Charter v2\n",
+      }),
+    });
+    assert.equal(edited.status, 200);
+    assert.equal(edited.body.changed, true);
+    assert.equal(edited.text.includes(SECRET_VALUE), false);
+    const promptBackup = String(edited.body.backup);
+    assert.match(promptBackup, /^fold-backups\/.+\/examplebot\/prompts\/SOUL\.md$/);
+    assert.equal(readFileSync(`${stateRoot}/${promptBackup}`, "utf8"), "# Charter\n");
+
+    const policyNoConfirm = await request(handle.base, "/api/policy", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "provider/new-model" }),
+    });
+    assert.equal(policyNoConfirm.status, 400);
+    const policyEdited = await request(handle.base, "/api/policy", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true, model: "provider/new-model" }),
+    });
+    assert.equal(policyEdited.status, 200);
+    assert.equal(policyEdited.body.model, "provider/new-model");
+    assert.equal(policyEdited.text.includes(SECRET_VALUE), false);
+    const updatedFold = await request(handle.base, "/api/fold");
+    assert.equal((updatedFold.body as { sharedModel: string }).sharedModel, "provider/new-model");
+    assert.equal(
+      (updatedFold.body.bots as Array<{ effectiveModel: string }>)[0].effectiveModel,
+      "provider/new-model",
+    );
+    const entryNames = readFileSync(path.join(stateRoot, "history.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).action);
+    assert.deepEqual(entryNames, ["edit-prompt", "edit-model"]);
+
+    const badMethod = await request(handle.base, "/api/policy");
+    assert.equal(badMethod.status, 405);
   } finally {
     await handle.close();
     rmSync(root, { recursive: true, force: true });

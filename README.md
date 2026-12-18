@@ -11,9 +11,10 @@ built for long-running bots rather than one-off agents.
 **Status: pre-alpha.** The site, [design brief](docs/SPEC.md), v0 fold validation
 CLI, `plan`/`apply` with the `local` reference adapter, per-bot/shared secrets
 with hash-only rotation, default/per-bot MCP server config (`npx`/`uvx` in bot
-containers, secret env refs), model policy resolution, prompt diff/restore/history,
-watch checks with dry-run/optional webhook alerts, the HTTP API + React console,
-and the official Docker image are live; live
+containers, secret env refs), model policy resolution, prompt diff/restore/history
+and manual model/prompt editing with review, backups, and history, watch checks
+with dry-run/optional webhook alerts, the HTTP API + React console, and the
+official Docker image are live; live
 Orca/Docker/SSH adapters, the review-gated prompt agent, provision templates,
 and opt-in shared todo/memory MCP servers are next. Watch the repo or open an
 issue.
@@ -204,12 +205,17 @@ no authentication/RBAC in v0, so keep it on loopback or behind your own
 authenticated reverse proxy.
 
 API endpoints: `GET /api/health`, `/api/fold`, `/api/validate`, `/api/plan`,
-`/api/prompts`, `/api/watch`, `/api/secrets`, and `POST /api/apply` (explicit
-confirmation).
+`/api/prompts`, `/api/watch`, `/api/secrets`, `GET /api/prompt`, `POST
+/api/prompt/preview`, `POST /api/prompt/edit`, `POST /api/policy`, and `POST
+/api/apply` (explicit confirmation). Manual policy/prompt edits save desired
+state atomically, back up old files under `<state>/fold-backups/<timestamp>/`,
+and append `edit-model`/`edit-prompt` entries to `history.jsonl` (actor/time/
+file/SHA-256 only; no prompt contents or secrets).
 The console lists bots with effective model policy/source, shows plan actions
-with a review → confirm apply flow, renders prompt diffs, and displays watch
-findings and dry-run alerts, using the Charterfold brand tokens on desktop and
-mobile widths. The published Docker image also serves the console/API via its
+with a review → confirm apply flow, renders prompt diffs, displays watch findings
+and dry-run alerts, and includes shared-model and prompt editors with diff
+preview → confirm save, using the Charterfold brand tokens on desktop and mobile
+widths. The published Docker image also serves the console/API via its
 `server` mode (see Docker above); browser-level console tests are tracked in
 [#16](https://github.com/charterfold/charterfold/issues/16).
 

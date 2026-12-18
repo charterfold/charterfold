@@ -71,15 +71,23 @@ export interface DriftFinding {
   message: string;
 }
 
+export type HistoryAction = "apply" | "restore" | "edit-model" | "edit-prompt";
+
 export interface HistoryEntry {
   timestamp: string;
   actor: string;
-  action: "apply" | "restore";
+  action: HistoryAction;
   changedBots: string[];
   actions: PlanAction[];
   backups: string[];
   bot?: string;
   backup?: string;
+  model?: string;
+  target?: "charter" | "job";
+  job?: string;
+  declared?: string;
+  oldSha256?: string;
+  newSha256?: string;
 }
 
 export interface RestoreResult {

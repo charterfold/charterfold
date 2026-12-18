@@ -1,4 +1,18 @@
 export { isValidCron } from "./cron.ts";
+export {
+  editPrompt,
+  editSharedModel,
+  previewPromptEdit,
+  readPromptContent,
+} from "./edit.ts";
+export type {
+  EditOptions,
+  PromptContentResult,
+  PromptEditResult,
+  PromptPreviewResult,
+  PromptSelector,
+  SharedModelEditResult,
+} from "./edit.ts";
 export { compareFindings } from "./findings.ts";
 export { FoldInputError, loadFold } from "./fold.ts";
 export { LocalAdapter } from "./local.ts";
@@ -41,6 +55,7 @@ export type {
   Adapter,
   ApplyResult,
   DriftFinding,
+  HistoryAction,
   HistoryEntry,
   PlanAction,
   RestoreResult,
