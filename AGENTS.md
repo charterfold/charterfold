@@ -52,9 +52,10 @@ docs/SPEC.md             Design brief and contracts (source of truth)
 packages/core/src/       @charterfold/core — spec schema, fold loader, validation, adapters
 packages/cli/src/        charterfold CLI (Node util.parseArgs, --json output)
 site/                    React + Vite landing/docs site (deployed to charterfold.dev)
-examples/                Sample folds used in docs and tests
+examples/                Fictional sample folds used in docs and tests
 brand/                   Penpot-exported mark, social card, README banner
-.github/workflows/       CI + GitHub Pages deploy
+Dockerfile               Node 26 runtime image (non-root node user, /state default)
+.github/workflows/       CI, GHCR publish (main/v* tags), GitHub Pages deploy
 ```
 
 ## Decisions that bite
@@ -68,9 +69,17 @@ brand/                   Penpot-exported mark, social card, README banner
 - **The CLI and future console speak the same domain model** from
   `@charterfold/core`; keep policy and parsing out of UI/CLI adapters.
 - **Only the `local` reference adapter is wired to `plan`/`apply` today.** Live
-  Orca transport is deferred to issue #8; Docker/SSH to #9; secret rotation to
-  #10. The local adapter state root stores `bots/`, `files/`, `secrets/` and
-  `backups/`; it applies secrets from `--secrets-dir` and tracks presence only.
+  Orca transport is deferred to issue #8 (`left-undone`); Docker/SSH runtime
+  adapters to #9; secret rotation to #10. The local adapter state root stores
+  `bots/`, `files/`, `secrets/` and `backups/`; it applies secrets from
+  `--secrets-dir` and tracks presence only.
+- **The Docker image publishes from `main` only.** `.github/workflows/ghcr-publish.yml`
+  builds `linux/amd64` + `linux/arm64`, pushes `ghcr.io/charterfold/charterfold`
+  with `latest`, `main` and `sha-<short>` tags, and attaches provenance using
+  only `GITHUB_TOKEN` — never publish on pull requests or with a PAT. Keep the
+  runtime image non-root and secret-free; folds mount at `/fold`, state
+  defaults to `/state` (`CHARTERFOLD_STATE_DIR`). New GHCR packages start
+  private; the author flips visibility to Public once.
 
 ## Testing
 

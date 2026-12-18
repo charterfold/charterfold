@@ -9,9 +9,9 @@ provisioning, versioned prompt and model governance, and operations monitoring
 built for long-running bots rather than one-off agents.
 
 **Status: pre-alpha.** The site, [design brief](docs/SPEC.md), v0 fold validation
-CLI, and `plan`/`apply` with the `local` reference adapter are live; live
-Orca/Docker/SSH adapters, prompt governance, watch, the console, and an official
-Docker image are next. Watch the repo or open an issue.
+CLI, `plan`/`apply` with the `local` reference adapter, and the official Docker
+image are live; live Orca/Docker/SSH adapters, prompt governance, watch, and the
+console are next. Watch the repo or open an issue.
 
 - Site: <https://charterfold.dev>
 - Issues: <https://github.com/charterfold/charterfold/issues>
@@ -75,6 +75,49 @@ The local adapter is the reference adapter for v0 — live Orca transport
 Bots are declared in `bots/<name>.yaml` with Markdown prompts under the fold
 root; the v0 schema is documented in [`docs/SPEC.md`](docs/SPEC.md).
 
+## Docker
+
+The official image is published to GitHub Container Registry on every push to
+`main` and on `v*` tags as a multi-arch (`linux/amd64`, `linux/arm64`) image
+with provenance attestation: `ghcr.io/charterfold/charterfold:main` (also
+`:latest`; commit tags use `sha-<short>`). The container runs as an unprivileged
+`node` user, expects folds mounted at `/fold`, uses `/state` as the default
+`CHARTERFOLD_STATE_DIR`, and ships no secrets.
+
+```sh
+# Validate a fold (read-only)
+docker run --rm -v "$PWD/examples/localbot:/fold:ro" \
+  ghcr.io/charterfold/charterfold:main validate /fold
+
+# Plan and apply against a persistent state volume
+docker run --rm -v "$PWD/examples/localbot:/fold:ro" \
+  -v charterfold-state:/state \
+  ghcr.io/charterfold/charterfold:main plan /fold
+
+docker run --rm -v "$PWD/examples/localbot:/fold:ro" \
+  -v charterfold-state:/state \
+  ghcr.io/charterfold/charterfold:main apply /fold
+
+# With declared secrets, mount their source files read-only
+docker run --rm -v /path/to/fold:/fold:ro \
+  -v charterfold-state:/state -v /path/to/secrets:/secrets:ro \
+  ghcr.io/charterfold/charterfold:main apply /fold --secrets-dir /secrets
+```
+
+The image currently ships the `local` reference adapter; live Orca/Docker/SSH
+adapters are tracked in [#8](https://github.com/charterfold/charterfold/issues/8)
+and [#9](https://github.com/charterfold/charterfold/issues/9). On the first
+publish, the new GHCR package starts private — open the package page on GitHub
+→ Package settings → Change visibility → Public (a one-time author step).
+
+Local build:
+
+```sh
+npm run docker:build
+docker run --rm -v "$PWD/examples/localbot:/fold:ro" \
+  ghcr.io/charterfold/charterfold:local validate /fold
+```
+
 ## Site
 
 The landing/docs site is a React + TypeScript + Vite app in [`site/`](site/).
@@ -125,11 +168,12 @@ packages/core/           @charterfold/core — spec schema, fold loader, validat
 packages/cli/            charterfold CLI — validate, plan, apply
 examples/examplebot/     Fictional example fold (orca adapter spec)
 examples/localbot/       Fictional example fold for the local reference adapter
+Dockerfile               Node 26 runtime image (non-root, /state volume default)
+.github/workflows/       CI, GHCR publish, and GitHub Pages deploy
 site/                    React + Vite landing/docs site
   public/CNAME           GitHub Pages custom domain
   public/favicon.svg     Penpot-exported mark (unchanged)
   src/                   site source
 brand/                   Full-size Penpot exports (mark, social card, README banner)
-.github/workflows/       CI + GitHub Pages deploy
 LICENSE                  MIT
 ```

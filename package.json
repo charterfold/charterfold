@@ -14,7 +14,9 @@
     "preview": "npm run preview -w @charterfold/site",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "charterfold": "node packages/cli/src/bin.ts"
+    "charterfold": "node packages/cli/src/bin.ts",
+    "docker:build": "docker build -t ghcr.io/charterfold/charterfold:local .",
+    "docker:push": "docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/charterfold/charterfold:latest --push ."
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

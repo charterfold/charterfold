@@ -1,0 +1,10 @@
+.git
+.github
+node_modules
+dist
+site
+docs
+brand
+examples
+*.local
+.DS_Store
