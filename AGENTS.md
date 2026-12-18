@@ -53,6 +53,14 @@ message here.
   `runtime.local-ignored` warning. Source layout stays
   `<secretsDir>/bots/<bot>/<name>` / `<secretsDir>/shared/<name>`; generic
   wrapper templates live in `templates/runtime/`.
+- **Job automations are independent resources.** Jobs keep their stable
+  `name` key per bot and support optional `timezone`, `agent`, `model`,
+  `effort`, `runsIn` (`new`/`existing`, default `new`), shell-free `precheck`
+  (`command`/`args`/`timeoutSeconds`), and `enabled` (default `true`). Job
+  `model` overrides bot/shared policy (`job-exception`), otherwise it inherits
+  effective bot policy. Plan emits per-job `create-job`/`update-job`/
+  `remove-job` without forcing bot create/update; precheck commands are never
+  executed by validate/plan/apply. Independent CRUD API/CLI is tracked in #30.
 - **MCP servers are opt-in config only; commands never run on the host.**
   `mcp.yaml` (`mcp/v1alpha1` / `McpConfig` / `servers`) defines defaults and
   `bots/<name>.yaml` `mcp.servers` overrides/adds/disables (`enabled: false`).

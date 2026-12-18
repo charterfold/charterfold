@@ -105,6 +105,12 @@ adapter warns and ignores provisioning fields (`runtime.local-ignored`). Generic
 secret-free wrapper templates live in
 [`templates/runtime/`](templates/runtime/README.md).
 
+Scheduled jobs accept optional `timezone`, `agent`, `model`/`effort` overrides,
+`runsIn`, shell-free `precheck`, and `enabled`; effective job model/source is
+shown in `list`/API/console, and plan performs per-job create/update/remove
+actions independently of bot actions (independent CRUD API/CLI tracked in
+[#30](https://github.com/charterfold/charterfold/issues/30)).
+
 MCP servers are opt-in via `mcp.yaml` defaults and per-bot `mcp.servers`
 overrides/additions/disables (`enabled: false`). Use shell-free `command` +
 `args` arrays (`npx -y <package> ...` or `uvx <package> ...`); these commands

@@ -40,7 +40,20 @@ interface BotRow {
   declared: Policy;
   effectiveModel: string | null;
   policySource: string;
-  jobs: Array<{ name: string; schedule: string }>;
+  jobs: Array<{
+    name: string;
+    schedule: string;
+    prompt?: string;
+    timezone?: string | null;
+    agent?: string | null;
+    enabled?: boolean;
+    runsIn?: string;
+    model?: string | null;
+    effort?: string | null;
+    effectiveModel?: string | null;
+    modelSource?: string;
+    effectiveEffort?: string | null;
+  }>;
   secrets: string[];
   secretBindings?: Array<{
     secret: string;
@@ -662,7 +675,16 @@ export default function App() {
                         <div className="jobs">
                           {bot.jobs.map((job) => (
                             <div className="job" key={job.name}>
-                              <span>{job.name}</span>
+                              <span className="job-info">
+                                <span>
+                                  {job.name}
+                                  {job.enabled === false ? " (disabled)" : ""}
+                                </span>
+                                <span className="source">
+                                  {job.effectiveModel ?? "unresolved"} · {job.modelSource ?? "unresolved"}
+                                  {job.timezone ? ` · ${job.timezone}` : ""}
+                                </span>
+                              </span>
                               <code>{job.schedule}</code>
                             </div>
                           ))}

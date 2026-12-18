@@ -1,4 +1,4 @@
-import type { Fold, McpRuntimeConfig, ModelPolicy } from "./types.ts";
+import type { Fold, JobPrecheckSpec, McpRuntimeConfig, ModelPolicy } from "./types.ts";
 
 export interface RuntimePrompt {
   sha256: string | null;
@@ -8,6 +8,13 @@ export interface RuntimeJob {
   name: string;
   schedule: string;
   prompt: RuntimePrompt;
+  timezone?: string;
+  agent?: string;
+  model?: string;
+  effort?: string;
+  runsIn?: "new" | "existing";
+  precheck?: JobPrecheckSpec;
+  enabled?: boolean;
 }
 
 export interface RuntimeSecret {

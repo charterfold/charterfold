@@ -543,6 +543,23 @@ servers:
         declared: "shared",
         effectiveModel: "provider/example-model",
         policySource: "shared",
+        jobs: [
+          {
+            name: "daily-review",
+            schedule: "0 10 * * *",
+            prompt: "prompts/daily-review.md",
+            timezone: null,
+            agent: null,
+            enabled: true,
+            runsIn: "new",
+            model: null,
+            effort: null,
+            precheck: null,
+            effectiveModel: "provider/example-model",
+            modelSource: "shared",
+            effectiveEffort: null,
+          },
+        ],
         mcp: {
           servers: [
             {

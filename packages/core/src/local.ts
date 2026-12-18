@@ -21,6 +21,7 @@ import type {
   PlanAction,
   RestoreResult,
   RuntimeBot,
+  RuntimeJob,
   RuntimeSnapshot,
   WatchBotSignals,
   WatchKeyStatus,
@@ -31,7 +32,9 @@ import { mcpRuntimeConfigForBot } from "./mcp.ts";
 import { driftFindings, hashPrompt, hashSecret, PlanError, planFold } from "./plan.ts";
 import { secretScopeFor } from "./secrets.ts";
 import type {
+  BotJobSpec,
   Fold,
+  JobPrecheckSpec,
   McpRuntimeConfig,
   ModelPolicy,
   RuntimeSecretBinding,
@@ -42,6 +45,36 @@ interface LocalJobState {
   name: string;
   schedule: string;
   prompt: string;
+  timezone?: string;
+  agent?: string;
+  model?: string;
+  effort?: string;
+  runsIn?: "new" | "existing";
+  precheck?: JobPrecheckSpec;
+  enabled?: boolean;
+}
+
+function jobStateFromSpec(job: BotJobSpec, promptDeclared: string): LocalJobState {
+  const state: LocalJobState = {
+    name: job.name,
+    schedule: job.schedule,
+    prompt: promptDeclared,
+    runsIn: job.runsIn ?? "new",
+    enabled: job.enabled ?? true,
+  };
+  if (job.timezone !== undefined) state.timezone = job.timezone;
+  if (job.agent !== undefined) state.agent = job.agent;
+  if (job.model !== undefined) state.model = job.model;
+  if (job.effort !== undefined) state.effort = job.effort;
+  if (job.precheck !== undefined) {
+    const precheck: JobPrecheckSpec = { command: job.precheck.command };
+    if (job.precheck.args !== undefined) precheck.args = [...job.precheck.args];
+    if (job.precheck.timeoutSeconds !== undefined) {
+      precheck.timeoutSeconds = job.precheck.timeoutSeconds;
+    }
+    state.precheck = precheck;
+  }
+  return state;
 }
 
 interface LocalBotState {
@@ -176,13 +209,23 @@ export class LocalAdapter implements Adapter {
     for (const name of names) {
       const botDir = path.join(botsDir, name);
       const state = readState(botDir, name);
-      const jobs = [...state.jobs]
+      const jobs: RuntimeJob[] = [...state.jobs]
         .sort((a, b) => compareText(a.name, b.name))
-        .map((job) => ({
-          name: job.name,
-          schedule: job.schedule,
-          prompt: { sha256: storedPromptSha(botDir, job.prompt) },
-        }));
+        .map((job) => {
+          const runtimeJob: RuntimeJob = {
+            name: job.name,
+            schedule: job.schedule,
+            prompt: { sha256: storedPromptSha(botDir, job.prompt) },
+          };
+          if (job.timezone !== undefined) runtimeJob.timezone = job.timezone;
+          if (job.agent !== undefined) runtimeJob.agent = job.agent;
+          if (job.model !== undefined) runtimeJob.model = job.model;
+          if (job.effort !== undefined) runtimeJob.effort = job.effort;
+          if (job.runsIn !== undefined) runtimeJob.runsIn = job.runsIn;
+          if (job.precheck !== undefined) runtimeJob.precheck = job.precheck;
+          if (job.enabled !== undefined) runtimeJob.enabled = job.enabled;
+          return runtimeJob;
+        });
       const secretsDirectory = path.join(botDir, "secrets");
       const secrets = existsSync(secretsDirectory)
         ? readdirSync(secretsDirectory, { withFileTypes: true })
@@ -330,24 +373,34 @@ export class LocalAdapter implements Adapter {
           }
           case "create-job": {
             const job = desiredBot.prompts.jobs.find((candidate) => candidate.name === action.job);
-            if (job === undefined) {
+            const specJob = desiredBot.spec.prompts.jobs.find(
+              (candidate) => candidate.name === action.job,
+            );
+            if (job === undefined || specJob === undefined) {
               throw new PlanError(`Job "${action.job}" is not declared on bot "${botName}"`);
             }
             state.jobs = state.jobs.filter((existing) => existing.name !== action.job);
-            state.jobs.push({
-              name: job.name,
-              schedule: job.schedule,
-              prompt: job.prompt.declared,
-            });
+            state.jobs.push(jobStateFromSpec(specJob, job.prompt.declared));
             applied++;
             break;
           }
           case "update-job": {
             const target = state.jobs.find((existing) => existing.name === action.job);
+            const job = desiredBot.prompts.jobs.find((candidate) => candidate.name === action.job);
+            const specJob = desiredBot.spec.prompts.jobs.find(
+              (candidate) => candidate.name === action.job,
+            );
             if (target === undefined) {
               throw new PlanError(`Job "${action.job}" is missing from runtime state for "${botName}"`);
             }
-            target.schedule = action.schedule;
+            if (job === undefined || specJob === undefined) {
+              throw new PlanError(`Job "${action.job}" is not declared on bot "${botName}"`);
+            }
+            state.jobs = state.jobs.map((existing) =>
+              existing.name === action.job
+                ? jobStateFromSpec(specJob, job.prompt.declared)
+                : existing,
+            );
             applied++;
             break;
           }

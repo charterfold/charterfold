@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { DriftFinding, PlanAction, RuntimeSnapshot } from "./adapter.ts";
+import type { DriftFinding, PlanAction, RuntimeJob, RuntimeSnapshot } from "./adapter.ts";
 import {
   mcpConfigsEqual,
   resolveMcpConfig,
   toMcpRuntimeConfig,
 } from "./mcp.ts";
-import type { Fold, ModelPolicy } from "./types.ts";
+import type { BotJobSpec, Fold, JobPrecheckSpec, ModelPolicy } from "./types.ts";
 import { compareText } from "./util.ts";
 
 export class PlanError extends Error {
@@ -37,6 +37,68 @@ interface DesiredJob {
   name: string;
   schedule: string;
   promptPath: string | null;
+  specJob: BotJobSpec;
+}
+
+const JOB_CHANGE_FIELDS = [
+  "timezone",
+  "agent",
+  "model",
+  "effort",
+  "runsIn",
+  "precheck",
+  "enabled",
+] as const;
+
+interface NormalizedJobConfig {
+  timezone: string | undefined;
+  agent: string | undefined;
+  model: string | undefined;
+  effort: string | undefined;
+  runsIn: "new" | "existing";
+  precheck: { command: string; args: string[]; timeoutSeconds?: number } | undefined;
+  enabled: boolean;
+}
+
+function normalizePrecheck(
+  precheck: JobPrecheckSpec | undefined,
+): NormalizedJobConfig["precheck"] {
+  if (precheck === undefined) return undefined;
+  const normalized: { command: string; args: string[]; timeoutSeconds?: number } = {
+    command: precheck.command,
+    args: [...(precheck.args ?? [])],
+  };
+  if (precheck.timeoutSeconds !== undefined) normalized.timeoutSeconds = precheck.timeoutSeconds;
+  return normalized;
+}
+
+function normalizedJobConfig(
+  job: Pick<
+    RuntimeJob,
+    "timezone" | "agent" | "model" | "effort" | "runsIn" | "precheck" | "enabled"
+  >,
+): NormalizedJobConfig {
+  return {
+    timezone: job.timezone,
+    agent: job.agent,
+    model: job.model,
+    effort: job.effort,
+    runsIn: job.runsIn ?? "new",
+    precheck: normalizePrecheck(job.precheck),
+    enabled: job.enabled ?? true,
+  };
+}
+
+function jobConfigChanges(desired: BotJobSpec, live: RuntimeJob): string[] {
+  const changes: string[] = [];
+  const desiredConfig = normalizedJobConfig(desired);
+  const liveConfig = normalizedJobConfig(live);
+  for (const field of JOB_CHANGE_FIELDS) {
+    if (JSON.stringify(desiredConfig[field]) !== JSON.stringify(liveConfig[field])) {
+      changes.push(field);
+    }
+  }
+  return changes;
 }
 
 function desiredJobs(bot: Fold["bots"][number]): DesiredJob[] {
@@ -45,6 +107,7 @@ function desiredJobs(bot: Fold["bots"][number]): DesiredJob[] {
       name: job.name,
       schedule: job.schedule,
       promptPath: bot.prompts.jobs[index]?.prompt.path ?? null,
+      specJob: job,
     }))
     .sort((a, b) => compareText(a.name, b.name));
 }
@@ -178,12 +241,14 @@ export function planFold(
             sha256: promptHash,
           });
         }
-        if (liveJob.schedule !== job.schedule) {
+        const changes = jobConfigChanges(job.specJob, liveJob);
+        if (liveJob.schedule !== job.schedule) changes.push("schedule");
+        if (changes.length > 0) {
           actions.push({
             kind: "update-job",
             bot: bot.name,
             job: job.name,
-            changes: ["schedule"],
+            changes: changes.sort(compareText),
             schedule: job.schedule,
           });
         }

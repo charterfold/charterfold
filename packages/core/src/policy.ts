@@ -54,6 +54,45 @@ export interface EffectiveModelPolicy {
   declared: ModelPolicy;
 }
 
+export type JobModelPolicySource = "job-exception" | "bot-exception" | "shared" | "unresolved";
+
+export interface EffectiveJobModelPolicy {
+  bot: string;
+  job: string;
+  model: string | null;
+  source: JobModelPolicySource;
+  effort: string | null;
+}
+
+export function resolveJobModelPolicies(fold: Fold): EffectiveJobModelPolicy[] {
+  const botPolicies = new Map(resolveModelPolicies(fold).map((policy) => [policy.bot, policy]));
+  const result: EffectiveJobModelPolicy[] = [];
+  for (const bot of [...fold.bots].sort((a, b) => compareText(a.name, b.name))) {
+    const botPolicy = botPolicies.get(bot.name);
+    if (botPolicy === undefined) continue;
+    for (const job of [...bot.spec.prompts.jobs].sort((a, b) => compareText(a.name, b.name))) {
+      if (job.model !== undefined) {
+        result.push({
+          bot: bot.name,
+          job: job.name,
+          model: job.model,
+          source: "job-exception",
+          effort: job.effort ?? null,
+        });
+      } else {
+        result.push({
+          bot: bot.name,
+          job: job.name,
+          model: botPolicy.model,
+          source: botPolicy.source,
+          effort: job.effort ?? null,
+        });
+      }
+    }
+  }
+  return result;
+}
+
 export function resolveModelPolicies(fold: Fold): EffectiveModelPolicy[] {
   return [...fold.bots]
     .sort((a, b) => compareText(a.name, b.name))

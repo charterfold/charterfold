@@ -36,6 +36,14 @@ function hasSafeSegments(value: string): boolean {
   return !value.includes("..") && !value.includes("\0");
 }
 
+export function isShellFreeExecutable(value: unknown): value is string {
+  if (typeof value !== "string" || !EXEC_RE.test(value) || !hasSafeSegments(value)) {
+    return false;
+  }
+  const base = (value.split("/").pop() ?? value).toLowerCase();
+  return !SHELL_COMMANDS.has(base);
+}
+
 function errorFinding(
   findings: Finding[],
   bot: string,
@@ -229,12 +237,7 @@ export function parseRuntimeProvisioning(
         }
       }
       if (raw.command !== undefined) {
-        if (
-          typeof raw.command !== "string" ||
-          !EXEC_RE.test(raw.command) ||
-          !hasSafeSegments(raw.command) ||
-          SHELL_COMMANDS.has(raw.command.split("/").pop()?.toLowerCase() ?? raw.command.toLowerCase())
-        ) {
+        if (!isShellFreeExecutable(raw.command)) {
           errorFinding(findings, bot, "runtime.container.command", "runtime.container.command", "command must be a safe executable name/path without whitespace or shell operators; shell interpreters are rejected");
           valid = false;
         } else {

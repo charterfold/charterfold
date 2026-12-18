@@ -7,6 +7,7 @@ import {
   loadFold,
   LocalAdapter,
   PlanError,
+  resolveJobModelPolicies,
   resolveMcpConfig,
   resolveModelPolicies,
   runWatchChecks,
@@ -227,6 +228,9 @@ function printApply(
 function printList(fold: Fold, json: boolean, modelPolicies: ReturnType<typeof resolveModelPolicies>): number {
   const botsByName = new Map(fold.bots.map((bot) => [bot.name, bot]));
   const mcpConfigs = resolveMcpConfig(fold);
+  const jobPolicies = new Map(
+    resolveJobModelPolicies(fold).map((policy) => [`${policy.bot}\0${policy.job}`, policy]),
+  );
   const rows = modelPolicies.map((policy) => {
     const bot = botsByName.get(policy.bot);
     const mcp = mcpConfigs.get(policy.bot) ?? { servers: [], disabled: [] };
@@ -238,6 +242,24 @@ function printList(fold: Fold, json: boolean, modelPolicies: ReturnType<typeof r
       declared: policy.declared,
       effectiveModel: policy.model,
       policySource: policy.source,
+      jobs: (bot?.spec.prompts.jobs ?? []).map((job) => {
+        const jobPolicy = jobPolicies.get(`${policy.bot}\0${job.name}`);
+        return {
+          name: job.name,
+          schedule: job.schedule,
+          prompt: job.prompt,
+          timezone: job.timezone ?? null,
+          agent: job.agent ?? null,
+          enabled: job.enabled ?? true,
+          runsIn: job.runsIn ?? "new",
+          model: job.model ?? null,
+          effort: job.effort ?? null,
+          precheck: job.precheck ?? null,
+          effectiveModel: jobPolicy?.model ?? null,
+          modelSource: jobPolicy?.source ?? "unresolved",
+          effectiveEffort: jobPolicy?.effort ?? null,
+        };
+      }),
       mcp,
       runtime: {
         image: bot?.spec.runtime.image,

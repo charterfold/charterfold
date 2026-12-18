@@ -65,7 +65,21 @@ monitoring:
   unique lowercase DNS-style `name`, a 5-field numeric cron `schedule`, and a
   `prompt` path. Cron supports `*`, lists, ranges and `/step`; fields are
   minute `0-59`, hour `0-23`, day-of-month `1-31`, month `1-12`, day-of-week
-  `0-7` (0 and 7 are Sunday).
+  `0-7` (0 and 7 are Sunday). Jobs are independently addressable automation
+  resources (stable key `bot/job`): plan emits per-job `create-job` /
+  `update-job` / `remove-job` actions without forcing bot create/update, and
+  independent CRUD API/CLI surfaces are tracked in
+  [#30](https://github.com/charterfold/charterfold/issues/30).
+- Optional job automation fields: `timezone` (valid IANA timezone), `agent`
+  (lowercase identifier), `model` (provider/model exception) and `effort`
+  (lowercase identifier), `runsIn` (`new`/`existing`, default `new`), structured
+  shell-free `precheck` (`command`, optional `args` list, optional
+  `timeoutSeconds` 1–86400), and `enabled` (boolean, default `true`). Job model
+  precedence: job `model` → `job-exception`; otherwise inherit the bot's
+  effective model policy. Plan tracks changes to all job fields and never
+  executes precheck commands. Invalid fields produce stable `job.*` findings
+  (`job.timezone`, `job.agent`, `job.model`, `job.effort`, `job.runs-in`,
+  `job.precheck.*`, `job.enabled`).
 - Prompt paths are relative to the fold root and confined to it: absolute paths,
   `..` escapes, and symlinks resolving outside the fold are rejected. The file
   must exist and be a regular file.
@@ -273,10 +287,11 @@ charterfold secrets [fold] --state <dir> [--secrets-dir <dir>] [--json]
   adapter state root. Each non-empty apply appends a `history.jsonl` entry.
 - `list` prints each bot with adapter, placement, declared policy, effective
   model, `policySource` (`shared`, `bot-exception`, or `unresolved`), effective
-  MCP servers/disabled names, and image recipe; `--json` includes `mcp` and
-  `runtime` (image/container/ports/volumes/env/secretBindings) per bot and
-  prints `{ ok, fold, bots, summary: { bots, unresolved } }`. Unresolved policy
-  exits `1`.
+  MCP servers/disabled names, and image recipe; `--json` includes `mcp`,
+  `runtime` (image/container/ports/volumes/env/secretBindings), and `jobs`
+  (schedule/timezone/agent/enabled/runsIn/model/effort/precheck plus
+  `effectiveModel` / `modelSource` / `effectiveEffort`) per bot and prints
+  `{ ok, fold, bots, summary: { bots, unresolved } }`. Unresolved policy exits `1`.
 - `prompt diff` compares desired prompt files with live runtime prompts and
   prints unified patches for changed or missing prompts; `--json` returns
   `{ ok, fold, adapter, diffs, summary: { total, same, changed, missingLive, missingDesired } }`.
@@ -495,7 +510,9 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    ([#19](https://github.com/charterfold/charterfold/issues/19)); runtime
    provisioning schema (image recipe/override, container policy, ports, volumes,
    env) and secret injection bindings ([#23](https://github.com/charterfold/charterfold/issues/23),
-   [#24](https://github.com/charterfold/charterfold/issues/24)); live Orca
+   [#24](https://github.com/charterfold/charterfold/issues/24)); scheduled job
+   automation fields and per-job independent plan actions
+   ([#25](https://github.com/charterfold/charterfold/issues/25)); live Orca
    transport ([#8](https://github.com/charterfold/charterfold/issues/8)) and
    Docker/SSH adapters ([#9](https://github.com/charterfold/charterfold/issues/9))
    are left undone.
@@ -525,7 +542,9 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    ([#12](https://github.com/charterfold/charterfold/issues/12)), and opt-in
    shared todo/memory MCP servers with configurable boundaries built on the MCP
    config layer ([#17](https://github.com/charterfold/charterfold/issues/17),
-   [#18](https://github.com/charterfold/charterfold/issues/18)).
+   [#18](https://github.com/charterfold/charterfold/issues/18)), and independent
+   CRUD API/CLI surfaces for job automations
+   ([#30](https://github.com/charterfold/charterfold/issues/30)).
 
 CI runs typecheck, tests, and the site build on every push and PR
 ([#7](https://github.com/charterfold/charterfold/issues/7)). An official

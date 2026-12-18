@@ -1,10 +1,11 @@
 import { isValidCron } from "./cron.ts";
 import { parseMcpServerMap } from "./mcp.ts";
-import { parseRuntimeProvisioning } from "./runtime.ts";
+import { isShellFreeExecutable, parseRuntimeProvisioning } from "./runtime.ts";
 import type {
   BotJobSpec,
   BotSpec,
   Finding,
+  JobPrecheckSpec,
   ModelPolicy,
   RuntimeContainerSpec,
   RuntimeImageSpec,
@@ -16,6 +17,9 @@ import type {
 const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
 const ADAPTER_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const SECRET_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
+const JOB_AGENT_RE = /^[a-z0-9][a-z0-9._-]*$/;
+const JOB_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
+const JOB_EFFORT_RE = /^[a-z0-9][a-z0-9._-]*$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -203,6 +207,13 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
           let jobName: string | undefined;
           let schedule: string | undefined;
           let prompt: string | undefined;
+          let timezone: string | undefined;
+          let agent: string | undefined;
+          let model: string | undefined;
+          let effort: string | undefined;
+          let runsIn: "new" | "existing" | undefined;
+          let precheck: JobPrecheckSpec | undefined;
+          let enabled: boolean | undefined;
 
           const rawJobName = rawJob.name;
           if (!nonEmptyString(rawJobName) || !NAME_RE.test(rawJobName)) {
@@ -233,8 +244,107 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
             prompt = rawJob.prompt.trim();
           }
 
+          if (rawJob.timezone !== undefined) {
+            if (typeof rawJob.timezone !== "string" || rawJob.timezone.trim() === "") {
+              error("job.timezone", `${field}.timezone`, "Job timezone must be a valid IANA timezone");
+            } else {
+              try {
+                new Intl.DateTimeFormat("en-US", { timeZone: rawJob.timezone.trim() });
+                timezone = rawJob.timezone.trim();
+              } catch {
+                error("job.timezone", `${field}.timezone`, `Unknown IANA timezone ${JSON.stringify(rawJob.timezone)}`);
+              }
+            }
+          }
+          if (rawJob.agent !== undefined) {
+            if (typeof rawJob.agent !== "string" || !JOB_AGENT_RE.test(rawJob.agent)) {
+              error("job.agent", `${field}.agent`, "Job agent must be a lowercase identifier");
+            } else {
+              agent = rawJob.agent;
+            }
+          }
+          if (rawJob.model !== undefined) {
+            if (typeof rawJob.model !== "string" || !JOB_MODEL_RE.test(rawJob.model)) {
+              error("job.model", `${field}.model`, "Job model must be a safe provider/model identifier");
+            } else {
+              model = rawJob.model;
+            }
+          }
+          if (rawJob.effort !== undefined) {
+            if (typeof rawJob.effort !== "string" || !JOB_EFFORT_RE.test(rawJob.effort)) {
+              error("job.effort", `${field}.effort`, "Job effort must be a lowercase identifier");
+            } else {
+              effort = rawJob.effort;
+            }
+          }
+          if (rawJob.runsIn !== undefined) {
+            if (rawJob.runsIn !== "new" && rawJob.runsIn !== "existing") {
+              error("job.runs-in", `${field}.runsIn`, 'Job runsIn must be "new" or "existing"');
+            } else {
+              runsIn = rawJob.runsIn;
+            }
+          }
+          if (rawJob.enabled !== undefined) {
+            if (typeof rawJob.enabled !== "boolean") {
+              error("job.enabled", `${field}.enabled`, "Job enabled must be a boolean");
+            } else {
+              enabled = rawJob.enabled;
+            }
+          }
+          if (rawJob.precheck !== undefined) {
+            if (!isRecord(rawJob.precheck)) {
+              error("job.precheck", `${field}.precheck`, "Job precheck must be a mapping {command, args?, timeoutSeconds?}");
+            } else {
+              const pre = rawJob.precheck;
+              let preCommand: string | undefined;
+              if (!isShellFreeExecutable(pre.command)) {
+                error("job.precheck.command", `${field}.precheck.command`, "precheck.command must be a shell-free executable name/path");
+              } else {
+                preCommand = pre.command;
+              }
+              let preArgs: string[] | undefined;
+              if (pre.args !== undefined) {
+                if (!Array.isArray(pre.args)) {
+                  error("job.precheck.args", `${field}.precheck.args`, "precheck.args must be a list of strings");
+                } else {
+                  const parsedArgs: string[] = [];
+                  pre.args.forEach((arg, argIndex) => {
+                    if (typeof arg !== "string" || arg.includes("\0")) {
+                      error("job.precheck.args", `${field}.precheck.args[${argIndex}]`, "precheck args must be strings without NUL bytes");
+                    } else {
+                      parsedArgs.push(arg);
+                    }
+                  });
+                  preArgs = parsedArgs;
+                }
+              }
+              let preTimeout: number | undefined;
+              if (pre.timeoutSeconds !== undefined) {
+                if (typeof pre.timeoutSeconds !== "number" || !Number.isInteger(pre.timeoutSeconds) || pre.timeoutSeconds <= 0 || pre.timeoutSeconds > 86400) {
+                  error("job.precheck.timeout-seconds", `${field}.precheck.timeoutSeconds`, "precheck.timeoutSeconds must be an integer 1-86400");
+                } else {
+                  preTimeout = pre.timeoutSeconds;
+                }
+              }
+              if (preCommand !== undefined) {
+                const parsedPrecheck: JobPrecheckSpec = { command: preCommand };
+                if (preArgs !== undefined) parsedPrecheck.args = preArgs;
+                if (preTimeout !== undefined) parsedPrecheck.timeoutSeconds = preTimeout;
+                precheck = parsedPrecheck;
+              }
+            }
+          }
+
           if (jobName !== undefined && schedule !== undefined && prompt !== undefined) {
-            jobs.push({ name: jobName, schedule, prompt });
+            const job: BotJobSpec = { name: jobName, schedule, prompt };
+            if (timezone !== undefined) job.timezone = timezone;
+            if (agent !== undefined) job.agent = agent;
+            if (model !== undefined) job.model = model;
+            if (effort !== undefined) job.effort = effort;
+            if (runsIn !== undefined) job.runsIn = runsIn;
+            if (precheck !== undefined) job.precheck = precheck;
+            if (enabled !== undefined) job.enabled = enabled;
+            jobs.push(job);
           }
         });
       }

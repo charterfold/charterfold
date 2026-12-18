@@ -14,6 +14,7 @@ import {
   PlanError,
   previewPromptEdit,
   readPromptContent,
+  resolveJobModelPolicies,
   resolveMcpConfig,
   resolveModelPolicies,
   runWatchChecks,
@@ -114,6 +115,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function foldPayload(fold: Fold) {
   const policies = new Map(resolveModelPolicies(fold).map((policy) => [policy.bot, policy]));
   const mcpConfigs = resolveMcpConfig(fold);
+  const jobPolicies = new Map(
+    resolveJobModelPolicies(fold).map((policy) => [`${policy.bot}\0${policy.job}`, policy]),
+  );
   const bots = fold.bots.map((bot) => {
     const policy = policies.get(bot.name);
     return {
@@ -124,7 +128,24 @@ function foldPayload(fold: Fold) {
       declared: bot.spec.modelPolicy,
       effectiveModel: policy?.model ?? null,
       policySource: policy?.source ?? "unresolved",
-      jobs: bot.spec.prompts.jobs.map((job) => ({ name: job.name, schedule: job.schedule })),
+      jobs: bot.spec.prompts.jobs.map((job) => {
+        const jobPolicy = jobPolicies.get(`${bot.name}\0${job.name}`);
+        return {
+          name: job.name,
+          schedule: job.schedule,
+          prompt: job.prompt,
+          timezone: job.timezone ?? null,
+          agent: job.agent ?? null,
+          enabled: job.enabled ?? true,
+          runsIn: job.runsIn ?? "new",
+          model: job.model ?? null,
+          effort: job.effort ?? null,
+          precheck: job.precheck ?? null,
+          effectiveModel: jobPolicy?.model ?? null,
+          modelSource: jobPolicy?.source ?? "unresolved",
+          effectiveEffort: jobPolicy?.effort ?? null,
+        };
+      }),
       secrets: bot.spec.runtime.secrets ?? [],
       secretBindings: bot.spec.runtime.secretBindings ?? [],
       mcp: mcpConfigs.get(bot.name) ?? { servers: [], disabled: [] },

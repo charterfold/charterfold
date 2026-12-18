@@ -107,7 +107,23 @@ test("serves fold, plan, prompt diff, watch, and explicit apply without leaking 
     assert.equal(bots[0].effectiveModel, "provider/example-model");
     assert.equal(bots[0].policySource, "shared");
     assert.deepEqual(bots[0].secrets, ["provider-key"]);
-    assert.deepEqual(bots[0].jobs, [{ name: "daily-review", schedule: "0 10 * * *" }]);
+    assert.deepEqual(bots[0].jobs, [
+      {
+        name: "daily-review",
+        schedule: "0 10 * * *",
+        prompt: "prompts/daily-review.md",
+        timezone: null,
+        agent: null,
+        enabled: true,
+        runsIn: "new",
+        model: null,
+        effort: null,
+        precheck: null,
+        effectiveModel: "provider/example-model",
+        modelSource: "shared",
+        effectiveEffort: null,
+      },
+    ]);
     assert.deepEqual(bots[0].secretBindings, [
       {
         secret: "provider-key",

@@ -8,10 +8,23 @@ export interface Finding {
   message: string;
 }
 
+export interface JobPrecheckSpec {
+  command: string;
+  args?: string[];
+  timeoutSeconds?: number;
+}
+
 export interface BotJobSpec {
   name: string;
   schedule: string;
   prompt: string;
+  timezone?: string;
+  agent?: string;
+  model?: string;
+  effort?: string;
+  runsIn?: "new" | "existing";
+  precheck?: JobPrecheckSpec;
+  enabled?: boolean;
 }
 
 export type ModelPolicy = "shared" | { model: string };

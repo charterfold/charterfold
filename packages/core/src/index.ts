@@ -32,6 +32,7 @@ export { driftFindings, hashPrompt, hashSecret, PlanError, planFold } from "./pl
 export {
   MODEL_POLICY_FILENAME,
   parseModelPolicy,
+  resolveJobModelPolicies,
   resolveModelPolicies,
 } from "./policy.ts";
 export { diffPrompts } from "./prompt.ts";
@@ -77,7 +78,9 @@ export type {
   RuntimeProvisioningParseResult,
 } from "./runtime.ts";
 export type {
+  EffectiveJobModelPolicy,
   EffectiveModelPolicy,
+  JobModelPolicySource,
   ModelPolicySource,
   ParsedModelPolicy,
 } from "./policy.ts";
@@ -96,6 +99,7 @@ export type {
   Finding,
   FindingSeverity,
   Fold,
+  JobPrecheckSpec,
   LoadedBot,
   LoadedJob,
   McpEffectiveConfig,

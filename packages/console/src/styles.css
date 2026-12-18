@@ -266,6 +266,12 @@ dd {
   color: var(--ink-soft);
 }
 
+.job-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
 .mcp {
   margin-top: 0.65rem;
   padding-top: 0.55rem;
