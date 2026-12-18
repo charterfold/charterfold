@@ -40,7 +40,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function resolvePrompt(
+export function resolvePrompt(
   root: string,
   rootReal: string,
   declared: string,

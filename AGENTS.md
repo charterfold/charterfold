@@ -60,7 +60,14 @@ message here.
   `model` overrides bot/shared policy (`job-exception`), otherwise it inherits
   effective bot policy. Plan emits per-job `create-job`/`update-job`/
   `remove-job` without forcing bot create/update; precheck commands are never
-  executed by validate/plan/apply. Independent CRUD API/CLI is tracked in #30.
+  executed by validate/plan/apply. Per-job CRUD lives in `packages/core/src/jobs.ts`
+  (CLI `jobs list|get|create|update|delete`, API `/api/jobs` and `/api/job*`):
+  mutations are previewable read-only and confirm-gated in the API, address the
+  stable `(bot, job)` key only, reject unknown/duplicate/cross-bot targets and
+  escaping prompt paths, back up under `<state>` `fold-backups/`, and append
+  `edit-job` history entries with hashes only — never prompt contents or
+  secret values. Deleting a bot covers its jobs; job-only changes never force
+  bot/container recreation.
 - **MCP servers are opt-in config only; commands never run on the host.**
   `mcp.yaml` (`mcp/v1alpha1` / `McpConfig` / `servers`) defines defaults and
   `bots/<name>.yaml` `mcp.servers` overrides/adds/disables (`enabled: false`).

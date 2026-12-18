@@ -1,23 +1,35 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import {
   agentConfigMetadataForBot,
+  createJob,
+  deleteJob,
   diffPrompts,
   dispatchAlerts,
   FoldInputError,
+  getJob,
+  listJobs,
   loadFold,
   LocalAdapter,
   PlanError,
+  previewJobMutation,
   resolveJobModelPolicies,
   resolveMcpConfig,
   resolveModelPolicies,
   runWatchChecks,
+  updateJob,
 } from "@charterfold/core";
 import type {
   AlertDispatchResult,
   Finding,
   Fold,
   HistoryEntry,
+  JobAutomation,
+  JobMutationRequest,
+  JobMutationResult,
+  JobPatch,
+  JobPreviewResult,
   ModelPolicy,
   PlanAction,
   PromptDiff,
@@ -36,6 +48,10 @@ Commands:
   apply [fold]                   Apply the plan to the selected runtime (explicit)
   prompt diff [fold]             Show desired vs live prompt diffs (read-only)
   prompt restore                 Restore a bot's state and prompts from a backup
+  jobs list [fold]               List job automations (optional --bot filter)
+  jobs get [fold]                Read one job automation by --bot and --job
+  jobs create|update|delete [fold]
+                                 Preview/confirm per-job desired-state CRUD
   history                        Show the local change history
   status [fold]                  Summarize liveness, model/key, run, and drift checks
   watch [fold]                   Run watch checks and dispatch alerts (dry-run by default)
@@ -45,7 +61,24 @@ Options:
   --adapter <id>                 Runtime adapter (default: local)
   --state <dir>                  Local adapter state directory (or CHARTERFOLD_STATE_DIR)
   --secrets-dir <dir>            Source directory for local adapter secret files
-  --bot <name>                   Bot name for prompt diff/restore
+  --bot <name>                   Bot name for prompt diff/restore and jobs
+  --job <name>                   Job name for jobs get/update/delete
+  --schedule <cron>              Job cron schedule (create/update)
+  --prompt <path>                Job prompt path (create/update)
+  --timezone <iana>              Job timezone (update; --clear-timezone to clear)
+  --agent <id>                   Job agent id (update; --clear-agent to clear)
+  --model <provider/model>       Job model override (update; --clear-model to clear)
+  --effort <id>                  Job effort (update; --clear-effort to clear)
+  --runs-in <new|existing>       Job run mode
+  --precheck-command <command>   Shell-free precheck command (with --precheck-arg)
+  --precheck-arg <arg>           Precheck argument (repeatable)
+  --precheck-timeout <seconds>   Precheck timeout in seconds
+  --clear-precheck               Remove precheck from the job
+  --enabled <true|false>         Enable or disable the job
+  --content <text>               New job prompt content (or --content-file <path>)
+  --content-file <path>          Read new job prompt content from a file
+  --preview                      Print a read-only job mutation preview/diff
+  --confirm                      Explicitly confirm a jobs create/update/delete
   --backup <path>                Backup path for prompt restore (default: latest)
   --now <iso>                    Check time for deterministic watch/status runs
   --send-alerts                  Actually send webhook alerts (default: dry-run)
@@ -442,6 +475,344 @@ function printWatch(
   return ok ? 0 : 1;
 }
 
+function printJobsList(fold: Fold, jobs: JobAutomation[], json: boolean): void {
+  if (json) {
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          ok: true,
+          fold: fold.root,
+          jobs,
+          summary: {
+            total: jobs.length,
+            bots: new Set(jobs.map((job) => job.bot)).size,
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    return;
+  }
+  const lines = [`Fold: ${fold.root}`];
+  for (const job of jobs) {
+    lines.push(
+      `JOB ${job.bot}/${job.job} schedule=${JSON.stringify(job.schedule)} prompt=${job.prompt} enabled=${job.enabled} runsIn=${job.runsIn} effectiveModel=${job.effectiveModel ?? "UNRESOLVED"} source=${job.modelSource}`,
+    );
+  }
+  if (jobs.length === 0) lines.push("No jobs declared.");
+  lines.push(`JOBS: ${jobs.length} total`);
+  process.stdout.write(`${lines.join("\n")}\n`);
+}
+
+function printJob(job: JobAutomation, json: boolean): void {
+  if (json) {
+    process.stdout.write(`${JSON.stringify({ ok: true, job }, null, 2)}\n`);
+    return;
+  }
+  process.stdout.write(`${JSON.stringify(job, null, 2)}\n`);
+}
+
+function printJobPreview(preview: JobPreviewResult, json: boolean): void {
+  if (json) {
+    process.stdout.write(`${JSON.stringify({ ok: true, preview }, null, 2)}\n`);
+    return;
+  }
+  const lines = [
+    `JOB ${preview.action} ${preview.bot}/${preview.job} changed=${preview.changed}`,
+  ];
+  if (preview.patch !== null) lines.push(preview.patch.trimEnd());
+  if (preview.promptPatch !== null) lines.push(preview.promptPatch.trimEnd());
+  if (!preview.changed) lines.push("No job changes.");
+  process.stdout.write(`${lines.join("\n")}\n`);
+}
+
+function printJobMutation(result: JobMutationResult, json: boolean): void {
+  if (json) {
+    process.stdout.write(`${JSON.stringify({ ok: true, ...result }, null, 2)}\n`);
+    return;
+  }
+  const lines = [
+    `JOB ${result.action} ${result.bot}/${result.job} changed=${result.changed} backups=${result.backups.length}`,
+  ];
+  for (const backup of result.backups) lines.push(`BACKUP ${backup}`);
+  if (result.changes.length > 0) lines.push(`CHANGES ${result.changes.join(",")}`);
+  process.stdout.write(`${lines.join("\n")}\n`);
+}
+
+function parseBooleanFlag(value: string, name: string): boolean | string {
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return `${name} must be "true" or "false"`;
+}
+
+interface JobsValues {
+  bot?: string;
+  job?: string;
+  schedule?: string;
+  prompt?: string;
+  timezone?: string;
+  agent?: string;
+  model?: string;
+  effort?: string;
+  "runs-in"?: string;
+  "precheck-command"?: string;
+  "precheck-arg"?: string[];
+  "precheck-timeout"?: string;
+  "clear-precheck"?: boolean;
+  "clear-timezone"?: boolean;
+  "clear-agent"?: boolean;
+  "clear-model"?: boolean;
+  "clear-effort"?: boolean;
+  enabled?: string;
+  content?: string;
+  "content-file"?: string;
+  preview: boolean;
+  confirm: boolean;
+  json: boolean;
+  state?: string;
+}
+
+function buildJobFields(values: JobsValues, forCreate: boolean): JobPatch | string {
+  const patch: JobPatch = {};
+  if (values.schedule !== undefined) patch.schedule = values.schedule;
+  if (values.prompt !== undefined) patch.prompt = values.prompt;
+  if (values.timezone !== undefined) patch.timezone = values.timezone;
+  if (values["clear-timezone"]) patch.timezone = null;
+  if (values.agent !== undefined) patch.agent = values.agent;
+  if (values["clear-agent"]) patch.agent = null;
+  if (values.model !== undefined) patch.model = values.model;
+  if (values["clear-model"]) patch.model = null;
+  if (values.effort !== undefined) patch.effort = values.effort;
+  if (values["clear-effort"]) patch.effort = null;
+  if (values["runs-in"] !== undefined) {
+    if (values["runs-in"] !== "new" && values["runs-in"] !== "existing") {
+      return '--runs-in must be "new" or "existing"';
+    }
+    patch.runsIn = values["runs-in"];
+  }
+  if (values.enabled !== undefined) {
+    const parsed = parseBooleanFlag(values.enabled, "--enabled");
+    if (typeof parsed === "string") return parsed;
+    patch.enabled = parsed;
+  }
+  if (values["clear-precheck"]) {
+    patch.precheck = null;
+  } else if (
+    values["precheck-command"] !== undefined ||
+    values["precheck-arg"] !== undefined ||
+    values["precheck-timeout"] !== undefined
+  ) {
+    if (values["precheck-command"] === undefined) {
+      return "--precheck-command is required with precheck arguments or timeout";
+    }
+    const precheck: NonNullable<JobPatch["precheck"]> = {
+      command: values["precheck-command"],
+    };
+    if (values["precheck-arg"] !== undefined && values["precheck-arg"].length > 0) {
+      precheck.args = [...values["precheck-arg"]];
+    }
+    if (values["precheck-timeout"] !== undefined) {
+      const timeout = Number(values["precheck-timeout"]);
+      if (!Number.isInteger(timeout) || timeout <= 0 || timeout > 86400) {
+        return "--precheck-timeout must be an integer 1-86400";
+      }
+      precheck.timeoutSeconds = timeout;
+    }
+    patch.precheck = precheck;
+  }
+  if (values.content !== undefined && values["content-file"] !== undefined) {
+    return "--content and --content-file cannot be combined";
+  }
+  if (values.content !== undefined) patch.promptContent = values.content;
+  if (values["content-file"] !== undefined) {
+    try {
+      patch.promptContent = readFileSync(values["content-file"], "utf8");
+    } catch (error) {
+      return `cannot read --content-file: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+  if (forCreate && values["clear-precheck"]) {
+    // Clearing optional fields on create is a harmless no-op.
+    delete patch.precheck;
+  }
+  return patch;
+}
+
+function jobRequestFromValues(
+  subcommand: string,
+  values: JobsValues,
+): JobMutationRequest | string {
+  if (values.bot === undefined || values.bot === "") return "--bot <name> is required";
+  if (values.job === undefined || values.job === "") return "--job <name> is required";
+  if (subcommand === "delete") {
+    if (
+      values.schedule !== undefined ||
+      values.prompt !== undefined ||
+      values.timezone !== undefined ||
+      values.agent !== undefined ||
+      values.model !== undefined ||
+      values.effort !== undefined ||
+      values["runs-in"] !== undefined ||
+      values["precheck-command"] !== undefined ||
+      values["precheck-arg"] !== undefined ||
+      values["precheck-timeout"] !== undefined ||
+      values.enabled !== undefined ||
+      values.content !== undefined ||
+      values["content-file"] !== undefined
+    ) {
+      return "jobs delete does not accept job fields or content";
+    }
+    return { action: "delete", bot: values.bot, job: values.job };
+  }
+  const patch = buildJobFields(values, subcommand === "create");
+  if (typeof patch === "string") return patch;
+  if (subcommand === "create") {
+    if (patch.schedule === undefined || patch.prompt === undefined) {
+      return "jobs create requires --schedule and --prompt";
+    }
+    return {
+      action: "create",
+      bot: values.bot,
+      job: values.job,
+      ...patch,
+      schedule: patch.schedule,
+      prompt: patch.prompt,
+    };
+  }
+  if (Object.keys(patch).length === 0) {
+    return "jobs update requires at least one field or --content/--content-file";
+  }
+  return { action: "update", bot: values.bot, job: values.job, ...patch };
+}
+
+function runJobsCommand(
+  args: string[],
+  values: JobsValues,
+  options: Parameters<typeof createLocalAdapter>[0] & { now?: string },
+): number {
+  const [subcommand, ...jobArgs] = args;
+  if (subcommand === undefined) {
+    process.stderr.write(`charterfold: missing jobs subcommand\n\n${USAGE}\n`);
+    return 2;
+  }
+  if (subcommand === "list") {
+    if (jobArgs.length > 1) {
+      process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
+      return 2;
+    }
+    const fold = loadFoldOrExit(jobArgs[0]);
+    if (typeof fold === "number") return fold;
+    if (!fold.ok) {
+      printValidation(fold, values.json);
+      return 1;
+    }
+    try {
+      const jobs = listJobs(fold.root, values.bot !== undefined ? { bot: values.bot } : {});
+      printJobsList(fold, jobs, values.json);
+      return 0;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`charterfold: ${message}\n`);
+      return 2;
+    }
+  }
+  if (subcommand === "get") {
+    if (jobArgs.length > 1) {
+      process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
+      return 2;
+    }
+    if (values.bot === undefined || values.job === undefined) {
+      process.stderr.write("charterfold: jobs get requires --bot <name> and --job <name>\n");
+      return 2;
+    }
+    const fold = loadFoldOrExit(jobArgs[0]);
+    if (typeof fold === "number") return fold;
+    if (!fold.ok) {
+      printValidation(fold, values.json);
+      return 1;
+    }
+    try {
+      printJob(getJob(fold.root, values.bot, values.job), values.json);
+      return 0;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`charterfold: ${message}\n`);
+      return 2;
+    }
+  }
+  if (subcommand === "create" || subcommand === "update" || subcommand === "delete") {
+    if (jobArgs.length > 1) {
+      process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
+      return 2;
+    }
+    const fold = loadFoldOrExit(jobArgs[0]);
+    if (typeof fold === "number") return fold;
+    if (!fold.ok) {
+      printValidation(fold, values.json);
+      return 1;
+    }
+    if (values.preview && values.confirm) {
+      process.stderr.write("charterfold: use either --preview or --confirm, not both\n");
+      return 2;
+    }
+    const request = jobRequestFromValues(subcommand, values);
+    if (typeof request === "string") {
+      process.stderr.write(`charterfold: ${request}\n`);
+      return 2;
+    }
+    try {
+      if (values.preview || !values.confirm) {
+        const preview = previewJobMutation(fold.root, request);
+        printJobPreview(preview, values.json);
+        if (!values.confirm && !values.preview) {
+          process.stderr.write(
+            `charterfold: jobs ${subcommand} requires --confirm to write (or --preview for read-only)\n`,
+          );
+          return 2;
+        }
+        return 0;
+      }
+      if (values.state === undefined || values.state.trim() === "") {
+        process.stderr.write(
+          "charterfold: jobs create/update/delete requires --state <dir> (or CHARTERFOLD_STATE_DIR) for backups/history\n",
+        );
+        return 2;
+      }
+      const optionsRoot = { stateRoot: options.state as string };
+      const result =
+        request.action === "create"
+          ? createJob(fold.root, {
+              bot: request.bot,
+              job: request.job,
+              schedule: request.schedule,
+              prompt: request.prompt,
+              ...(request.timezone !== undefined ? { timezone: request.timezone } : {}),
+              ...(request.agent !== undefined ? { agent: request.agent } : {}),
+              ...(request.model !== undefined ? { model: request.model } : {}),
+              ...(request.effort !== undefined ? { effort: request.effort } : {}),
+              ...(request.runsIn !== undefined ? { runsIn: request.runsIn } : {}),
+              ...(request.precheck !== undefined ? { precheck: request.precheck } : {}),
+              ...(request.enabled !== undefined ? { enabled: request.enabled } : {}),
+              ...(request.promptContent !== undefined
+                ? { promptContent: request.promptContent }
+                : {}),
+            }, optionsRoot)
+          : request.action === "update"
+            ? updateJob(fold.root, request.bot, request.job, request, optionsRoot)
+            : deleteJob(fold.root, request.bot, request.job, optionsRoot);
+      printJobMutation(result, values.json);
+      return 0;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`charterfold: ${message}\n`);
+      return error instanceof PlanError ? 2 : 2;
+    }
+  }
+  process.stderr.write(`charterfold: unknown jobs subcommand "${subcommand}"\n\n${USAGE}\n`);
+  return 2;
+}
+
 function printHistory(entries: HistoryEntry[], json: boolean): void {
   if (json) {
     process.stdout.write(`${JSON.stringify({ ok: true, entries }, null, 2)}\n`);
@@ -459,6 +830,8 @@ function printHistory(entries: HistoryEntry[], json: boolean): void {
       what = `edit-model model=${entry.model ?? "-"} backups=${entry.backups.length}`;
     } else if (entry.action === "edit-prompt") {
       what = `edit-prompt bot=${entry.bot ?? "-"} target=${entry.target ?? "-"}${entry.job ? `/${entry.job}` : ""} file=${entry.declared ?? "-"}`;
+    } else if (entry.action === "edit-job") {
+      what = `edit-job bot=${entry.bot ?? "-"} job=${entry.job ?? "-"} action=${entry.jobAction ?? "-"} changes=${(entry.changes ?? []).join(",") || "-"} file=${entry.declared ?? "-"} backups=${entry.backups.length}`;
     } else {
       const kinds = entry.actions.map((action) => action.kind).join(",");
       what = `apply bots=${entry.changedBots.join(",")} actions=${kinds} backups=${entry.backups.length}`;
@@ -522,6 +895,27 @@ async function run(argv: string[]): Promise<number> {
         backup: { type: "string" },
         now: { type: "string" },
         "send-alerts": { type: "boolean", default: false },
+        confirm: { type: "boolean", default: false },
+        preview: { type: "boolean", default: false },
+        job: { type: "string" },
+        schedule: { type: "string" },
+        prompt: { type: "string" },
+        timezone: { type: "string" },
+        agent: { type: "string" },
+        model: { type: "string" },
+        effort: { type: "string" },
+        "runs-in": { type: "string" },
+        "precheck-command": { type: "string" },
+        "precheck-arg": { type: "string", multiple: true },
+        "precheck-timeout": { type: "string" },
+        "clear-precheck": { type: "boolean", default: false },
+        "clear-timezone": { type: "boolean", default: false },
+        "clear-agent": { type: "boolean", default: false },
+        "clear-model": { type: "boolean", default: false },
+        "clear-effort": { type: "boolean", default: false },
+        enabled: { type: "string" },
+        content: { type: "string" },
+        "content-file": { type: "string" },
       },
     });
   } catch (error) {
@@ -540,6 +934,10 @@ async function run(argv: string[]): Promise<number> {
   if (command === undefined) {
     process.stderr.write(`charterfold: missing command\n\n${USAGE}\n`);
     return 2;
+  }
+
+  if (command === "jobs") {
+    return runJobsCommand(args, values as JobsValues, values);
   }
 
   if (

@@ -30,7 +30,23 @@ export type {
   SharedModelEditResult,
 } from "./edit.ts";
 export { compareFindings } from "./findings.ts";
-export { FoldInputError, loadFold } from "./fold.ts";
+export { FoldInputError, loadFold, resolvePrompt } from "./fold.ts";
+export {
+  createJob,
+  deleteJob,
+  getJob,
+  listJobs,
+  previewJobMutation,
+  updateJob,
+} from "./jobs.ts";
+export type {
+  JobAutomation,
+  JobCreateInput,
+  JobMutationRequest,
+  JobMutationResult,
+  JobPatch,
+  JobPreviewResult,
+} from "./jobs.ts";
 export { writeFileInPlace } from "./inplace.ts";
 export type { InPlaceWriteOptions, InPlaceWriteResult } from "./inplace.ts";
 export { LocalAdapter } from "./local.ts";
@@ -77,6 +93,7 @@ export type {
   DriftFinding,
   HistoryAction,
   HistoryEntry,
+  JobMutationAction,
   PlanAction,
   RestoreResult,
   RuntimeBot,

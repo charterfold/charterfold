@@ -68,8 +68,8 @@ monitoring:
   `0-7` (0 and 7 are Sunday). Jobs are independently addressable automation
   resources (stable key `bot/job`): plan emits per-job `create-job` /
   `update-job` / `remove-job` actions without forcing bot create/update, and
-  independent CRUD API/CLI surfaces are tracked in
-  [#30](https://github.com/charterfold/charterfold/issues/30).
+  independent CRUD API/CLI surfaces are implemented in
+  [#30](https://github.com/charterfold/charterfold/issues/30) (see Job automation CRUD).
 - Optional job automation fields: `timezone` (valid IANA timezone), `agent`
   (lowercase identifier), `model` (provider/model exception) and `effort`
   (lowercase identifier), `runsIn` (`new`/`existing`, default `new`), structured
@@ -191,6 +191,75 @@ mcp:
   `charterfold list`, `GET /api/fold`, and the console bot cards; plan emits an
   `update-mcp` action (with server/disabled names) when it changes or is
   removed, and `verify` reports `drift.mcp-config`.
+
+### Job automation CRUD
+
+Each scheduled job is an independent resource keyed by `(bot, job)`; jobs are
+never addressed by list index, and a job key on one bot cannot mutate a
+same-named job on another bot. The CLI and API provide list/create/read/update/
+delete:
+
+- Core `listJobs(fold, { bot? })`, `getJob(fold, bot, job)`,
+  `previewJobMutation(fold, request)`, `createJob`, `updateJob`, `deleteJob`.
+  Results include normalized automation fields (`schedule`, `prompt`,
+  `timezone`, `agent`, `model`, `effort`, `runsIn`, `precheck`, `enabled`),
+  `effectiveModel`/`modelSource`/`effectiveEffort`, and prompt SHA-256.
+- Mutations accept a partial patch of those fields plus `promptContent`
+  (new prompt file text) and support clearing optional fields with `null`.
+  Unknown bots/jobs, duplicate creates, invalid cron/timezone/agent/model/
+  effort/run-mode/precheck shapes, shell-shaped prechecks, unknown or escaping
+  prompt paths, and cross-bot targets fail with `PlanError` before any write.
+  Prompt paths stay confined to the fold; creating a prompt with
+  `promptContent` only creates files inside the fold.
+- Previews are read-only: `previewJobMutation` / `jobs … --preview` /
+  `POST /api/job/preview` return `changed`, `changes`, `before`, `after`, a
+  unified bot-spec `patch` when job fields change, a `promptPatch` when prompt
+  content changes, and old/new SHA-256 hashes. Nothing is written and no backup
+  or history entry is created until an explicit confirmed mutation.
+- Confirmed mutations back up the old bot spec (and prompt file when its
+  content changes) under `<stateRoot>/fold-backups/<timestamp>/...` (`0600`
+  files in `0700` dirs), write atomically with mode preservation, and append an
+  `edit-job` entry to `history.jsonl` containing bot/job/`jobAction`/`changes`/
+  backup paths and hashes only — never prompt contents or secret values.
+  No-op updates return `changed: false` without backups or history.
+- Desired-state CRUD does not touch the runtime directly: the next `plan`
+  emits only the affected per-job actions (`create-job`, `update-job`,
+  `remove-job`, or `write-job-prompt`) and never forces bot create/update or
+  container recreation for a job-only change. Deleting a bot emits `remove-bot`
+  and covers its jobs; job prompt files are left untouched by job delete.
+  Adapters (#8/#9) consume the same per-job actions for runtime pushes.
+
+CLI:
+
+```
+charterfold jobs list [fold] [--bot <name>] [--json]
+charterfold jobs get  [fold] --bot <name> --job <name> [--json]
+charterfold jobs create|update|delete [fold] --bot <name> --job <name> ... [--preview] [--confirm] [--state <dir>] [--json]
+```
+
+`create` requires `--schedule` and `--prompt` (and optionally `--content` /
+`--content-file`, `--timezone`, `--agent`, `--model`, `--effort`, `--runs-in`,
+`--precheck-command`, repeatable `--precheck-arg`, `--precheck-timeout`,
+`--enabled`). `update` accepts the same field flags plus `--clear-timezone`,
+`--clear-agent`, `--clear-model`, `--clear-effort` and `--clear-precheck`.
+Mutating subcommands print the preview and exit `2` unless `--confirm` is
+given; `--confirm` also requires `--state` for backups/history. `--preview`
+prints the read-only preview.
+
+HTTP API (JSON bodies; mutating routes require `{"confirm": true}`):
+
+```
+GET  /api/jobs?bot=<name>           -> { ok, jobs, summary: { total, bots } }
+GET  /api/job?bot=<name>&job=<name> -> { ok, job }
+POST /api/job/preview               -> { action: create|update|delete, bot, job, ...fields, promptContent? } (read-only)
+POST /api/job/create                -> requires confirm + bot/job/schedule/prompt + optional fields/promptContent
+POST /api/job/update                -> requires confirm + bot/job + at least one field or promptContent
+POST /api/job/delete                -> requires confirm + bot/job
+```
+
+All responses derive from core and never contain secret values; unknown
+bots/jobs, duplicates, cross-bot mutations, malformed fields and escaping
+prompt paths return `400` with the validation message.
 
 ### Agent config rendering
 
@@ -394,6 +463,7 @@ charterfold plan  [fold] [--adapter local] --state <dir> [--secrets-dir <dir>] [
 charterfold apply [fold] [--adapter local] --state <dir> [--secrets-dir <dir>] [--json]
 charterfold prompt diff [fold] --state <dir> [--bot <name>] [--json]
 charterfold prompt restore --state <dir> --bot <name> [--backup <path>] [--json]
+charterfold jobs list|get|create|update|delete [fold] ... [--preview] [--confirm] [--state <dir>] [--json]
 charterfold history --state <dir> [--json]
 charterfold status [fold] --state <dir> [--now <iso>] [--json]
 charterfold watch [fold] --state <dir> [--now <iso>] [--send-alerts] [--json]
@@ -432,8 +502,9 @@ charterfold secrets [fold] --state <dir> [--secrets-dir <dir>] [--json]
   path), leaves secrets alone, and records a `restore` history entry.
 - `history` prints local apply/restore/edit entries (`timestamp`, `actor`,
   `action`, `changedBots`, `actions`, `backups`, and optional `bot`/`backup`/
-  `model`/`target`/`job`/`declared`/`oldSha256`/`newSha256`) as JSON or human
-  lines. It never includes secret values or prompt contents.
+  `model`/`target`/`job`/`declared`/`oldSha256`/`newSha256`/`jobAction`/
+  `changes`/`promptOldSha256`/`promptNewSha256`) as JSON or human lines. It
+  never includes secret values or prompt contents.
 - `status` runs the watch checks (liveness, model/key, run history, drift) and
   summarizes findings; `--json` prints
   `{ ok, fold, adapter, findings, summary: { bots, errors, warnings } }`.
@@ -566,6 +637,10 @@ GET  /api/prompt?bot=&target=&job=       -> desired prompt content/sha256
 POST /api/prompt/preview                  -> read-only unified diff for proposed content
 POST /api/prompt/edit                     -> requires {"confirm": true}; saves desired prompt
 POST /api/policy                          -> requires {"confirm": true, "model": "..."}; saves shared model
+GET  /api/jobs?bot=                       -> { ok, jobs (redacted), summary }
+GET  /api/job?bot=&job=                   -> { ok, job }
+POST /api/job/preview                     -> read-only job create/update/delete preview
+POST /api/job/create|update|delete        -> requires {"confirm": true}; per-job CRUD
 ```
 
 - API responses are derived from core and never return secret values; fold
@@ -587,17 +662,19 @@ POST /api/policy                          -> requires {"confirm": true, "model":
   target, edit, preview diff, confirm save). The UI never reimplements
   validation.
 - **Manual fold edits** (`editSharedModel`, `editPrompt`, `previewPromptEdit`,
-  `readPromptContent` in core): edits write only desired-state files inside the
-  fold (`model-policy.yaml` or an existing resolved prompt path selected by bot/
-  target/job, no arbitrary filesystem paths), atomically and with mode
-  preservation. Before overwriting, the old file is backed up under
-  `<stateRoot>/fold-backups/<timestamp>/...` (mode `0600` dirs `0700`, never
-  under the fold, never secret files). Each change appends `edit-model` /
-  `edit-prompt` to `<stateRoot>/history.jsonl` with actor/time/target/file and
-  SHA-256 old/new hashes — no prompt contents or secret values. `charterfold
-  history` renders these entries. Policy/prompt writes from the API require
-  `{"confirm": true}`; preview is read-only. After editing desired state,
-  `plan`/`apply` still carry it to runtime with runtime backups/history.
+  `readPromptContent`, and job CRUD in `jobs.ts`): edits write only
+  desired-state files inside the fold (`model-policy.yaml`, an existing
+  resolved prompt path selected by bot/target/job, or `bots/<name>.yaml` job
+  fields and confined prompt files, no arbitrary filesystem paths), atomically
+  and with mode preservation. Before overwriting, the old file is backed up
+  under `<stateRoot>/fold-backups/<timestamp>/...` (mode `0600` dirs `0700`,
+  never under the fold, never secret files). Each change appends `edit-model` /
+  `edit-prompt` / `edit-job` to `<stateRoot>/history.jsonl` with actor/time/
+  target/file and SHA-256 old/new hashes — no prompt contents or secret values.
+  `charterfold history` renders these entries. Policy/prompt/job writes from
+  the API require `{"confirm": true}`; preview is read-only. After editing
+  desired state, `plan`/`apply` still carry it to runtime with runtime
+  backups/history.
 - Run locally: `npm run build` then
   `npm run server -- --fold <fold> --state <dir> [--secrets-dir <dir>] --port 8787`;
   for console development run the server and `npm run dev:console` (Vite proxies
@@ -683,8 +760,8 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    ([#12](https://github.com/charterfold/charterfold/issues/12)), and opt-in
    shared todo/memory MCP servers with configurable boundaries built on the MCP
    config layer ([#17](https://github.com/charterfold/charterfold/issues/17),
-   [#18](https://github.com/charterfold/charterfold/issues/18)), and independent
-   CRUD API/CLI surfaces for job automations
+   [#18](https://github.com/charterfold/charterfold/issues/18)). Independent
+   per-job automation CRUD API/CLI is implemented in
    ([#30](https://github.com/charterfold/charterfold/issues/30)).
 
 CI runs typecheck, tests, and the site build on every push and PR

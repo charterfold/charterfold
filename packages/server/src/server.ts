@@ -6,23 +6,31 @@ import path from "node:path";
 import {
   agentConfigMetadataForBot,
   AgentConfigError,
+  createJob,
+  deleteJob,
   diffPrompts,
   dispatchAlerts,
   editPrompt,
   editSharedModel,
   FoldInputError,
+  getJob,
+  listJobs,
   loadFold,
   LocalAdapter,
   PlanError,
+  previewJobMutation,
   previewPromptEdit,
   readPromptContent,
   resolveJobModelPolicies,
   resolveMcpConfig,
   resolveModelPolicies,
   runWatchChecks,
+  updateJob,
 } from "@charterfold/core";
 import type {
   Fold,
+  JobMutationRequest,
+  JobPatch,
   LocalAdapter as LocalAdapterType,
   PromptSelector,
 } from "@charterfold/core";
@@ -189,6 +197,90 @@ function selectorFromBody(body: Record<string, unknown>): PromptSelector {
   return selector;
 }
 
+const JOB_PATCH_FIELDS = [
+  "schedule",
+  "prompt",
+  "timezone",
+  "agent",
+  "model",
+  "effort",
+  "runsIn",
+  "precheck",
+  "enabled",
+  "promptContent",
+] as const;
+
+function jobPatchFromBody(body: Record<string, unknown>): JobPatch {
+  const patch: JobPatch = {};
+  for (const field of JOB_PATCH_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
+    const value = body[field];
+    if (field === "promptContent") {
+      if (typeof value !== "string") {
+        throw new RequestError(400, "promptContent must be a string");
+      }
+      patch.promptContent = value;
+      continue;
+    }
+    if (field === "precheck") {
+      if (value !== null && !isRecord(value)) {
+        throw new RequestError(400, "precheck must be an object or null");
+      }
+      (patch as Record<string, unknown>).precheck = value;
+      continue;
+    }
+    if (field === "enabled" && value !== null && typeof value !== "boolean") {
+      throw new RequestError(400, "enabled must be a boolean or null");
+    }
+    if (field === "runsIn" && value !== null && value !== "new" && value !== "existing") {
+      throw new RequestError(400, 'runsIn must be "new", "existing", or null');
+    }
+    if (field !== "enabled" && field !== "runsIn" && value !== null && typeof value !== "string") {
+      throw new RequestError(400, `${field} must be a string or null`);
+    }
+    (patch as Record<string, unknown>)[field] = value;
+  }
+  return patch;
+}
+
+function jobRequestFromBody(body: Record<string, unknown>, actionInput: unknown): JobMutationRequest {
+  if (typeof body.bot !== "string" || body.bot.length === 0) {
+    throw new RequestError(400, "bot is required");
+  }
+  if (typeof body.job !== "string" || body.job.length === 0) {
+    throw new RequestError(400, "job is required");
+  }
+  if (actionInput !== "create" && actionInput !== "update" && actionInput !== "delete") {
+    throw new RequestError(400, 'action must be "create", "update", or "delete"');
+  }
+  if (actionInput === "delete") {
+    for (const field of JOB_PATCH_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(body, field)) {
+        throw new RequestError(400, `delete does not accept ${field}`);
+      }
+    }
+    return { action: "delete", bot: body.bot, job: body.job };
+  }
+  const patch = jobPatchFromBody(body);
+  if (actionInput === "create") {
+    if (typeof body.schedule !== "string" || typeof body.prompt !== "string") {
+      throw new RequestError(400, "schedule and prompt are required when creating a job");
+    }
+    return {
+      action: "create",
+      bot: body.bot,
+      job: body.job,
+      ...patch,
+      schedule: body.schedule,
+      prompt: body.prompt,
+    };
+  }
+  if (Object.keys(patch).length === 0) {
+    throw new RequestError(400, "update requires at least one job field or promptContent");
+  }
+  return { action: "update", bot: body.bot, job: body.job, ...patch };
+}
+
 function adapterError(fold: Fold, adapter: LocalAdapterType): string | null {
   const unsupported = [...new Set(fold.bots.map((bot) => bot.spec.runtime.adapter))].filter(
     (id) => id !== adapter.id,
@@ -350,6 +442,74 @@ async function handleRequest(
     const result = editPrompt(options.foldRoot, selector, body.content, {
       stateRoot: options.stateRoot,
     });
+    sendJson(res, 200, { ok: true, ...result });
+    return;
+  }
+
+  if (pathname === "/api/jobs") {
+    if (method !== "GET") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const bot = url.searchParams.get("bot") ?? undefined;
+    const jobs = listJobs(options.foldRoot, bot !== undefined ? { bot } : {});
+    sendJson(res, 200, {
+      ok: true,
+      jobs,
+      summary: { total: jobs.length, bots: new Set(jobs.map((job) => job.bot)).size },
+    });
+    return;
+  }
+
+  if (pathname === "/api/job") {
+    if (method !== "GET") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const bot = url.searchParams.get("bot");
+    const job = url.searchParams.get("job");
+    if (bot === null || bot === "" || job === null || job === "") {
+      throw new RequestError(400, "bot and job query parameters are required");
+    }
+    const found = getJob(options.foldRoot, bot, job);
+    sendJson(res, 200, { ok: true, job: found });
+    return;
+  }
+
+  if (
+    pathname === "/api/job/preview" ||
+    pathname === "/api/job/create" ||
+    pathname === "/api/job/update" ||
+    pathname === "/api/job/delete"
+  ) {
+    if (method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!isRecord(body)) throw new RequestError(400, "JSON object body is required");
+    if (pathname === "/api/job/preview") {
+      const request = jobRequestFromBody(body, body.action);
+      const preview = previewJobMutation(options.foldRoot, request);
+      sendJson(res, 200, { ok: true, ...preview });
+      return;
+    }
+    if (body.confirm !== true) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Editing jobs requires explicit confirmation: send {"confirm": true}',
+      });
+      return;
+    }
+    const action = pathname.slice("/api/job/".length);
+    const request = jobRequestFromBody(body, action);
+    const editOptions = { stateRoot: options.stateRoot };
+    const result =
+      request.action === "create"
+        ? createJob(options.foldRoot, request, editOptions)
+        : request.action === "update"
+          ? updateJob(options.foldRoot, request.bot, request.job, request, editOptions)
+          : deleteJob(options.foldRoot, request.bot, request.job, editOptions);
     sendJson(res, 200, { ok: true, ...result });
     return;
   }

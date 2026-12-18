@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -501,6 +502,159 @@ test("optional bearer token protects API routes while static console stays publi
       body: JSON.stringify({ confirm: true }),
     });
     assert.equal(applyNoAuth.status, 401);
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("job CRUD API lists, previews read-only, confirm-gates mutations, and backs up desired state", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-api-jobs-"));
+  const foldRoot = path.join(root, "fold");
+  const stateRoot = path.join(root, "state");
+  const secretsDir = path.join(root, "secrets");
+  const CANARY = "api-jobs-secret-canary-value";
+  const handle = await startServer({ foldRoot, stateRoot, secretsDir });
+  try {
+    writeFile(foldRoot, "model-policy.yaml", POLICY);
+    writeFile(foldRoot, "bots/examplebot.yaml", SPEC);
+    writeFile(foldRoot, "prompts/SOUL.md", "# Charter\n");
+    writeFile(foldRoot, "prompts/daily-review.md", "# Job\n");
+    writeFile(secretsDir, "bots/examplebot/provider-key", CANARY);
+    const botFile = path.join(foldRoot, "bots", "examplebot.yaml");
+    const original = readFileSync(botFile, "utf8");
+
+    const list = await request(handle.base, "/api/jobs?bot=examplebot");
+    assert.equal(list.status, 200);
+    assert.equal(list.text.includes(CANARY), false);
+    const jobs = list.body.jobs as Array<Record<string, unknown>>;
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].bot, "examplebot");
+    assert.equal(jobs[0].job, "daily-review");
+    assert.equal(jobs[0].effectiveModel, "provider/example-model");
+
+    const one = await request(handle.base, "/api/job?bot=examplebot&job=daily-review");
+    assert.equal(one.status, 200);
+    assert.equal((one.body.job as Record<string, unknown>).schedule, "0 10 * * *");
+    const unknown = await request(handle.base, "/api/job?bot=examplebot&job=ghost");
+    assert.equal(unknown.status, 400);
+    const crossBot = await request(handle.base, "/api/job?bot=ghost&job=daily-review");
+    assert.equal(crossBot.status, 400);
+
+    const preview = await request(handle.base, "/api/job/preview", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        action: "update",
+        bot: "examplebot",
+        job: "daily-review",
+        schedule: "0 12 * * *",
+        timezone: "Etc/UTC",
+        enabled: false,
+      }),
+    });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.body.changed, true);
+    assert.equal(preview.text.includes(CANARY), false);
+    assert.match(String(preview.body.patch), /0 12 \* \* \*/);
+    assert.deepEqual(preview.body.changes, ["enabled", "schedule", "timezone"]);
+    assert.equal(readFileSync(botFile, "utf8"), original);
+    assert.equal(existsSync(path.join(stateRoot, "history.jsonl")), false);
+
+    const noConfirm = await request(handle.base, "/api/job/update", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        bot: "examplebot",
+        job: "daily-review",
+        schedule: "0 12 * * *",
+      }),
+    });
+    assert.equal(noConfirm.status, 400);
+    assert.match(String(noConfirm.body.error), /explicit confirmation/);
+    assert.equal(readFileSync(botFile, "utf8"), original);
+
+    const updated = await request(handle.base, "/api/job/update", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        confirm: true,
+        bot: "examplebot",
+        job: "daily-review",
+        schedule: "0 12 * * *",
+        timezone: "Etc/UTC",
+        enabled: false,
+      }),
+    });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.body.changed, true);
+    assert.equal(updated.text.includes(CANARY), false);
+    assert.equal((updated.body.backups as string[]).length, 1);
+    const updatedBackups = updated.body.backups as string[];
+    assert.equal(statSync(path.join(stateRoot, updatedBackups[0])).mode & 0o777, 0o600);
+    const historyText = readFileSync(path.join(stateRoot, "history.jsonl"), "utf8");
+    assert.equal(historyText.includes(CANARY), false);
+    assert.equal(historyText.includes("# Job"), false);
+    const historyEntry = JSON.parse(historyText.trim()) as Record<string, unknown>;
+    assert.equal(historyEntry.action, "edit-job");
+    assert.equal(historyEntry.jobAction, "update");
+
+    const created = await request(handle.base, "/api/job/create", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        confirm: true,
+        bot: "examplebot",
+        job: "nightly-audit",
+        schedule: "0 3 * * *",
+        prompt: "prompts/nightly-audit.md",
+        promptContent: "# Audit\n",
+        precheck: { command: "npx", args: ["--version"], timeoutSeconds: 30 },
+        enabled: false,
+      }),
+    });
+    assert.equal(created.status, 200);
+    assert.equal(created.body.changed, true);
+    assert.equal(created.body.action, "create");
+    assert.equal(existsSync(path.join(foldRoot, "prompts", "nightly-audit.md")), true);
+    const createdJob = await request(handle.base, "/api/job?bot=examplebot&job=nightly-audit");
+    assert.equal(createdJob.status, 200);
+    assert.equal((createdJob.body.job as Record<string, unknown>).enabled, false);
+
+    const duplicate = await request(handle.base, "/api/job/create", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        confirm: true,
+        bot: "examplebot",
+        job: "nightly-audit",
+        schedule: "0 4 * * *",
+        prompt: "prompts/nightly-audit.md",
+      }),
+    });
+    assert.equal(duplicate.status, 400);
+    assert.match(String(duplicate.body.error), /already exists/);
+
+    const deleted = await request(handle.base, "/api/job/delete", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true, bot: "examplebot", job: "nightly-audit" }),
+    });
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.body.changed, true);
+    assert.equal(deleted.body.action, "delete");
+    const missing = await request(handle.base, "/api/job?bot=examplebot&job=nightly-audit");
+    assert.equal(missing.status, 400);
+    const deleteUnknown = await request(handle.base, "/api/job/delete", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true, bot: "examplebot", job: "nightly-audit" }),
+    });
+    assert.equal(deleteUnknown.status, 400);
+
+    const fold = await request(handle.base, "/api/fold");
+    assert.equal(fold.body.ok, true);
+    assert.equal(fold.text.includes(CANARY), false);
   } finally {
     await handle.close();
     rmSync(root, { recursive: true, force: true });

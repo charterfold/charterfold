@@ -96,7 +96,8 @@ export interface DriftFinding {
   message: string;
 }
 
-export type HistoryAction = "apply" | "restore" | "edit-model" | "edit-prompt";
+export type HistoryAction = "apply" | "restore" | "edit-model" | "edit-prompt" | "edit-job";
+export type JobMutationAction = "create" | "update" | "delete";
 
 export interface HistoryEntry {
   timestamp: string;
@@ -113,6 +114,10 @@ export interface HistoryEntry {
   declared?: string;
   oldSha256?: string;
   newSha256?: string;
+  jobAction?: JobMutationAction;
+  changes?: string[];
+  promptOldSha256?: string;
+  promptNewSha256?: string;
 }
 
 export interface RestoreResult {

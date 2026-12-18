@@ -1039,3 +1039,205 @@ test("status and watch summarize checks and dispatch dry-run alerts", () => {
     fixture.cleanup();
   }
 });
+
+test("jobs CLI lists, previews, confirms, enables/disables, creates, and deletes automations", () => {
+  const fixture = makeLocalFold({ secrets: true });
+  try {
+    const alphaFile = path.join(fixture.foldRoot, "bots", "examplebot.yaml");
+    const original = readFileSync(alphaFile, "utf8");
+    const list = runCli(["jobs", "list", fixture.foldRoot, "--json"]);
+    assert.equal(list.status, 0);
+    assert.equal(list.stderr, "");
+    assert.equal(list.stdout.includes(CLI_SECRET), false);
+    const listPayload = JSON.parse(list.stdout);
+    assert.equal(listPayload.summary.total, 1);
+    assert.equal(listPayload.jobs[0].bot, "examplebot");
+    assert.equal(listPayload.jobs[0].job, "daily-review");
+    assert.equal(listPayload.jobs[0].effectiveModel, "provider/example-model");
+
+    const filtered = runCli(["jobs", "list", fixture.foldRoot, "--bot", "examplebot", "--json"]);
+    assert.equal(JSON.parse(filtered.stdout).jobs.length, 1);
+    const missingBot = runCli(["jobs", "list", fixture.foldRoot, "--bot", "ghost"]);
+    assert.equal(missingBot.status, 2);
+    assert.match(missingBot.stderr, /Bot "ghost" not found/);
+
+    const get = runCli([
+      "jobs",
+      "get",
+      fixture.foldRoot,
+      "--bot",
+      "examplebot",
+      "--job",
+      "daily-review",
+      "--json",
+    ]);
+    assert.equal(get.status, 0);
+    assert.equal(JSON.parse(get.stdout).job.schedule, "0 10 * * *");
+    const missingJob = runCli([
+      "jobs",
+      "get",
+      fixture.foldRoot,
+      "--bot",
+      "examplebot",
+      "--job",
+      "ghost",
+    ]);
+    assert.equal(missingJob.status, 2);
+    assert.match(missingJob.stderr, /not found on bot/);
+
+    const preview = runCli([
+      "jobs",
+      "update",
+      fixture.foldRoot,
+      "--bot",
+      "examplebot",
+      "--job",
+      "daily-review",
+      "--schedule",
+      "0 11 * * *",
+      "--preview",
+      "--json",
+    ]);
+    assert.equal(preview.status, 0);
+    const previewPayload = JSON.parse(preview.stdout);
+    assert.equal(previewPayload.preview.changed, true);
+    assert.deepEqual(previewPayload.preview.changes, ["schedule"]);
+    assert.equal(preview.stdout.includes(CLI_SECRET), false);
+    assert.equal(readFileSync(alphaFile, "utf8"), original);
+
+    const noConfirm = runCli([
+      "jobs",
+      "update",
+      fixture.foldRoot,
+      "--bot",
+      "examplebot",
+      "--job",
+      "daily-review",
+      "--schedule",
+      "0 11 * * *",
+    ]);
+    assert.equal(noConfirm.status, 2);
+    assert.match(noConfirm.stderr, /requires --confirm/);
+    assert.equal(readFileSync(alphaFile, "utf8"), original);
+
+    const confirmed = runCli([
+      "jobs",
+      "update",
+      fixture.foldRoot,
+      "--bot",
+      "examplebot",
+      "--job",
+      "daily-review",
+      "--schedule",
+      "0 11 * * *",
+      "--enabled",
+      "false",
+      "--precheck-command",
+      "npx",
+      "--precheck-arg=--version",
+      "--precheck-timeout",
+      "30",
+      "--confirm",
+      "--state",
+      fixture.stateRoot,
+      "--json",
+    ]);
+    assert.equal(confirmed.status, 0);
+    assert.equal(confirmed.stdout.includes(CLI_SECRET), false);
+    const confirmedPayload = JSON.parse(confirmed.stdout);
+    assert.equal(confirmedPayload.changed, true);
+    assert.deepEqual(confirmedPayload.changes, ["enabled", "precheck", "schedule"]);
+    assert.equal(confirmedPayload.backups.length, 1);
+    const updated = JSON.parse(
+      runCli([
+        "jobs",
+        "get",
+        fixture.foldRoot,
+        "--bot",
+        "examplebot",
+        "--job",
+        "daily-review",
+        "--json",
+      ]).stdout,
+    ).job;
+    assert.equal(updated.schedule, "0 11 * * *");
+    assert.equal(updated.enabled, false);
+    assert.deepEqual(updated.precheck, {
+      command: "npx",
+      args: ["--version"],
+      timeoutSeconds: 30,
+    });
+    const history = runCli(["history", "--state", fixture.stateRoot, "--json"]);
+    assert.equal(history.status, 0);
+    const historyPayload = JSON.parse(history.stdout);
+    assert.equal(historyPayload.entries.at(-1).action, "edit-job");
+    assert.equal(historyPayload.entries.at(-1).job, "daily-review");
+    assert.equal(history.stdout.includes(CLI_SECRET), false);
+
+    const created = runCli([
+      "jobs",
+      "create",
+      fixture.foldRoot,
+      "--bot",
+      "examplebot",
+      "--job",
+      "nightly-audit",
+      "--schedule",
+      "0 3 * * *",
+      "--prompt",
+      "prompts/nightly-audit.md",
+      "--content",
+      "# Audit\n",
+      "--timezone",
+      "Etc/UTC",
+      "--agent",
+      "opencode",
+      "--effort",
+      "low",
+      "--runs-in",
+      "existing",
+      "--confirm",
+      "--state",
+      fixture.stateRoot,
+      "--json",
+    ]);
+    assert.equal(created.status, 0);
+    assert.equal(JSON.parse(created.stdout).changed, true);
+    assert.equal(
+      readFileSync(path.join(fixture.foldRoot, "prompts", "nightly-audit.md"), "utf8"),
+      "# Audit\n",
+    );
+
+    const afterCreate = runCli(["jobs", "list", fixture.foldRoot, "--json"]);
+    assert.deepEqual(
+      JSON.parse(afterCreate.stdout).jobs.map((job: { job: string }) => job.job),
+      ["daily-review", "nightly-audit"],
+    );
+
+    const deleted = runCli([
+      "jobs",
+      "delete",
+      fixture.foldRoot,
+      "--bot",
+      "examplebot",
+      "--job",
+      "nightly-audit",
+      "--confirm",
+      "--state",
+      fixture.stateRoot,
+      "--json",
+    ]);
+    assert.equal(deleted.status, 0);
+    assert.equal(JSON.parse(deleted.stdout).changed, true);
+    const afterDelete = runCli(["jobs", "list", fixture.foldRoot, "--json"]);
+    assert.deepEqual(
+      JSON.parse(afterDelete.stdout).jobs.map((job: { job: string }) => job.job),
+      ["daily-review"],
+    );
+
+    const plainHistory = runCli(["history", "--state", fixture.stateRoot]);
+    assert.match(plainHistory.stdout, /edit-job bot=examplebot job=daily-review/);
+  } finally {
+    fixture.cleanup();
+  }
+});
