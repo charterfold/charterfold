@@ -314,7 +314,10 @@ never secret values, key contents or extra fields.
 A plan never mutates. An apply backs up state/prompt files before replacing
 them and never emits a secret value in plan/apply output, logs, errors, or
 backups. Live Orca transport (#8) and Docker/SSH adapters (#9) are deferred
-behind this contract.
+behind this contract. See [`PROVISIONING-GAP.md`](PROVISIONING-GAP.md) for the
+provisioning gap analysis between the current model and a full production
+containerized bot deployment (analysis only; those runtime fields are not
+implemented yet).
 
 ## Watch checks
 

@@ -52,7 +52,9 @@ always-on bots**:
 Requires Node 26+. The repo is an npm workspace: `packages/core`
 (`@charterfold/core`) holds the spec schema, fold loader and validation;
 `packages/cli` (`charterfold`) is the CLI; `site/` is the landing/docs site.
-The design brief and contracts live in [`docs/SPEC.md`](docs/SPEC.md).
+The design brief and contracts live in [`docs/SPEC.md`](docs/SPEC.md); the
+[provisioning gap analysis](docs/PROVISIONING-GAP.md) documents what full
+containerized bot provisioning still needs beyond the current local adapter.
 
 ```sh
 npm install

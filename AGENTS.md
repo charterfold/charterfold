@@ -84,15 +84,20 @@ message here.
 - **No live host in tests.** Unit and fixture tests use temp directories and
   fake adapters. Never run `apply` against a real host from a test.
 - **This repo and charterfold.dev are public: never put real homelab inventory
-  in them.** Aster's running bots, their names, hostnames, host placements and
-  inventories are private. Every example, fixture, doc and site snippet uses
-  fictional placeholders (`examplebot`, `example/examplebot`, `host:worker-1`);
-  never copy a live bot spec or host name into the public tree.
+  in them.** Aster's running bots, their names, hostnames, host placements,
+  private service/console names and inventories are private. Every example,
+  fixture, doc and site snippet uses fictional placeholders (`examplebot`,
+  `example/examplebot`, `host:worker-1`, documentation IPs such as
+  `192.0.2.10`); never copy a live bot spec, host name, secret file name or
+  internal service detail into the public tree. Keep provisioning-gap notes
+  generic (`docs/PROVISIONING-GAP.md`) — internal case studies stay in private
+  memory/tasks.
 
 ## Layout
 
 ```
 docs/SPEC.md             Design brief and contracts (source of truth)
+docs/PROVISIONING-GAP.md Provisioning gap analysis (analysis only; no private data)
 scripts/dev.ts           Parallel API + console dev runner (`npm run dev`)
 packages/core/src/       @charterfold/core — spec schema, fold loader, validation, adapters, watch
 packages/cli/src/        charterfold CLI (Node util.parseArgs, --json output)
