@@ -9,7 +9,7 @@ built for long-running bots rather than one-off agents.
 **Status: pre-alpha / scaffold.** The site and design brief are live; the
 runtime and CLI are being designed. Watch the repo or open an issue.
 
-- Site: <https://charterfold.dev> (Pages setup in this repo; DNS pending)
+- Site: <https://charterfold.dev>
 - Issues: <https://github.com/charterfold/charterfold/issues>
 - License: [MIT](LICENSE)
 
@@ -49,8 +49,8 @@ npm run typecheck
 npm run build      # writes dist/
 ```
 
-`site/public/CNAME` contains `charterfold.dev`. Once DNS points at GitHub
-Pages, the site serves at the apex domain:
+`site/public/CNAME` contains `charterfold.dev`. Cloudflare DNS points the apex
+at GitHub Pages (DNS-only records) and `www` at `charterfold.github.io`:
 
 | Type | Name | Value |
 |---|---|---|
