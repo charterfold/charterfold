@@ -6,6 +6,7 @@ import { test } from "node:test";
 import {
   LocalAdapter,
   loadFold,
+  resolveAgentConfigForBot,
   resolveMcpConfig,
 } from "../src/index.ts";
 import type { PlanAction } from "../src/index.ts";
@@ -322,12 +323,23 @@ mcp:
     const updated = loadFold(foldRoot);
     assert.equal(updated.ok, true);
     const updatePlan = adapter.plan(updated, await adapter.inspect());
+    const updatedAgentConfig = resolveAgentConfigForBot(updated, "alpha");
     assert.deepEqual(updatePlan, [
       {
         kind: "update-mcp",
         bot: "alpha",
         servers: [],
         disabled: ["docs", "filesystem"],
+      } as PlanAction,
+      {
+        kind: "update-agent-config",
+        bot: "alpha",
+        profile: updatedAgentConfig.profile,
+        mode: "update",
+        sha256: updatedAgentConfig.sha256,
+        model: updatedAgentConfig.model,
+        servers: updatedAgentConfig.servers,
+        disabled: updatedAgentConfig.disabled,
       } as PlanAction,
     ]);
     assert.equal(

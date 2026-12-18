@@ -1,3 +1,19 @@
+export {
+  AGENT_CONFIG_PROFILES,
+  agentConfigMetadataForBot,
+  AgentConfigError,
+  DEFAULT_AGENT_CONFIG_PROFILE,
+  renderAgentConfig,
+  resolveAgentConfigForBot,
+} from "./agent-config.ts";
+export type {
+  AgentConfigInput,
+  AgentConfigMcpServer,
+  AgentConfigMetadata,
+  AgentConfigSecretEnv,
+  RenderedAgentConfig,
+  ResolvedAgentConfig,
+} from "./agent-config.ts";
 export { isValidCron } from "./cron.ts";
 export {
   editPrompt,
@@ -15,6 +31,8 @@ export type {
 } from "./edit.ts";
 export { compareFindings } from "./findings.ts";
 export { FoldInputError, loadFold } from "./fold.ts";
+export { writeFileInPlace } from "./inplace.ts";
+export type { InPlaceWriteOptions, InPlaceWriteResult } from "./inplace.ts";
 export { LocalAdapter } from "./local.ts";
 export {
   MCP_CONFIG_FILENAME,
@@ -94,6 +112,7 @@ export type {
   WatchFinding,
 } from "./watch.ts";
 export type {
+  AgentConfigProfile,
   BotJobSpec,
   BotSpec,
   Finding,
@@ -110,6 +129,7 @@ export type {
   McpServerEntry,
   ModelPolicy,
   ResolvedPrompt,
+  RuntimeAgentConfig,
   RuntimeContainerSpec,
   RuntimeImageOverride,
   RuntimeImageSpec,

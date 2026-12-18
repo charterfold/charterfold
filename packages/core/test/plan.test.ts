@@ -3,7 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { hashPrompt, loadFold, planFold, PlanError } from "../src/index.ts";
+import {
+  hashPrompt,
+  loadFold,
+  planFold,
+  PlanError,
+  resolveAgentConfigForBot,
+} from "../src/index.ts";
 import type { RuntimeSnapshot } from "../src/index.ts";
 
 const SOUL = "# Charter\n";
@@ -91,6 +97,7 @@ test("plans create actions for a missing bot", () => {
       const fold = loadFold(root);
       assert.equal(fold.ok, true);
       const actions = planFold(fold, { adapter: "local", bots: [] });
+      const agent = resolveAgentConfigForBot(fold, "examplebot");
       assert.deepEqual(actions, [
         {
           kind: "create-bot",
@@ -98,6 +105,16 @@ test("plans create actions for a missing bot", () => {
           adapter: "local",
           placement: "host:worker-1",
           modelPolicy: "shared",
+        },
+        {
+          kind: "update-agent-config",
+          bot: "examplebot",
+          profile: agent.profile,
+          mode: "create",
+          sha256: agent.sha256,
+          model: agent.model,
+          servers: agent.servers,
+          disabled: agent.disabled,
         },
         { kind: "write-charter", bot: "examplebot", mode: "create", sha256: hashPrompt(SOUL) },
         {
@@ -123,7 +140,11 @@ test("plans a no-op when desired and live state match", () => {
     },
     (root) => {
       const fold = loadFold(root);
-      assert.deepEqual(planFold(fold, baseSnapshot()), [{ kind: "no-op", bot: "examplebot" }]);
+      const snapshot = baseSnapshot();
+      const agent = resolveAgentConfigForBot(fold, "examplebot");
+      snapshot.bots[0].agentConfig = { profile: agent.profile, sha256: agent.sha256 };
+      snapshot.bots[0].mcp = { servers: [], disabled: [] };
+      assert.deepEqual(planFold(fold, snapshot), [{ kind: "no-op", bot: "examplebot" }]);
     },
   );
 });
@@ -161,11 +182,22 @@ test("plans updates, removals, and missing secrets deterministically", () => {
         ],
       };
       const actions = planFold(fold, snapshot);
+      const agent = resolveAgentConfigForBot(fold, "examplebot");
       assert.deepEqual(actions, [
         {
           kind: "update-bot",
           bot: "examplebot",
           changes: ["modelPolicy", "placement"],
+        },
+        {
+          kind: "update-agent-config",
+          bot: "examplebot",
+          profile: agent.profile,
+          mode: "update",
+          sha256: agent.sha256,
+          model: agent.model,
+          servers: agent.servers,
+          disabled: agent.disabled,
         },
         { kind: "write-charter", bot: "examplebot", mode: "update", sha256: hashPrompt(SOUL) },
         {

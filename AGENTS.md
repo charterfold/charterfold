@@ -64,13 +64,23 @@ message here.
 - **MCP servers are opt-in config only; commands never run on the host.**
   `mcp.yaml` (`mcp/v1alpha1` / `McpConfig` / `servers`) defines defaults and
   `bots/<name>.yaml` `mcp.servers` overrides/adds/disables (`enabled: false`).
-  Commands are shell-free `command` + `args` arrays (`npx`/`uvx` primary; shell
-  interpreters/metacharacters rejected) executed only inside bot containers at
-  runtime — `validate`/`plan`/`apply` never spawn them. `env` values must be
-  `{secret}` or `{value}`; secret refs must be declared in that bot's
-  `runtime.secrets`. Effective config resolves via `resolveMcpConfig`; plan
-  emits `update-mcp` and drift reports `drift.mcp-config`; never put secret
-  values in MCP config, plan/history/API/console.
+  Commands are shell-free `command` + `args` arrays (`npx`/`uvx` or safe
+  absolute/relative executable paths; shell interpreters/metacharacters/`..`
+  rejected) executed only inside bot containers at runtime —
+  `validate`/`plan`/`apply` never spawn them. `env` values must be `{secret}`
+  or `{value}`; secret refs must be declared in that bot's `runtime.secrets`.
+  Effective config resolves via `resolveMcpConfig`; plan emits `update-mcp` and
+  drift reports `drift.mcp-config`; never put secret values in MCP
+  config, plan/history/API/console.
+- **Agent config is rendered deterministically and written in place.** Core
+  `renderAgentConfig` renders effective model + MCP config into `opencode`
+  (default) or `generic` JSON with `{secret:<name>}` placeholders only; plan
+  emits `update-agent-config` and drift reports `drift.agent-config`. Local
+  adapter stores `bots/<name>/agent-config.json` (mode `0600`) and applies
+  updates through `writeFileInPlace` (truncate/write, no rename, preserving
+  inode and mode, backing up previous content, refusing missing/symlink
+  targets). CLI/API/console expose redacted `agentConfig` metadata only — never
+  secret values.
 - **Manual fold edits are confirm-gated, backed up, and confined.** API/console
   edits use `editSharedModel` / `editPrompt` from core: only `model-policy.yaml`
   or an existing resolved prompt path selected by bot/target/job can be written

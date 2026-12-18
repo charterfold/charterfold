@@ -9,6 +9,7 @@ import type {
   McpRuntimeServer,
   McpServerEntry,
 } from "./types.ts";
+import { isShellFreeExecutable } from "./runtime.ts";
 import { compareText } from "./util.ts";
 
 export const MCP_CONFIG_FILENAME = "mcp.yaml";
@@ -16,8 +17,7 @@ export const MCP_CONFIG_FILENAME = "mcp.yaml";
 const SERVER_NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
 const SECRET_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const COMMAND_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const SHELL_COMMANDS = new Set(["sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh", "env", "sudo"]);
+
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -67,15 +67,11 @@ export function parseMcpServerMap(
     }
     let command: string | undefined;
     if (rawEntry.command !== undefined) {
-      if (
-        !nonEmptyString(rawEntry.command) ||
-        !COMMAND_RE.test(rawEntry.command) ||
-        SHELL_COMMANDS.has(rawEntry.command.toLowerCase())
-      ) {
+      if (!nonEmptyString(rawEntry.command) || !isShellFreeExecutable(rawEntry.command)) {
         error(
           "mcp.command",
           `${field}.command`,
-          "command must be a simple executable name without whitespace or shell operators (npx, uvx, ...); shell interpreters are rejected",
+          "command must be a safe executable name/path without whitespace or shell operators (npx, uvx, /opt/tools/server, ...); shell interpreters are rejected",
         );
       } else {
         command = rawEntry.command;

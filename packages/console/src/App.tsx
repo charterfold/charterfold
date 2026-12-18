@@ -24,6 +24,16 @@ interface McpServerView {
   source: string;
 }
 
+interface AgentConfigView {
+  profile: string;
+  sha256: string | null;
+  model: string | null;
+  modelSource: string;
+  servers: string[];
+  disabled: string[];
+  secretEnv: Array<{ server: string; key: string; secret: string }>;
+}
+
 interface RuntimeView {
   image: { recipe: string; override?: { base?: string; tools?: string[] } } | null;
   container: Record<string, unknown> | null;
@@ -66,6 +76,7 @@ interface BotRow {
     knownHostsSecret?: string;
   }>;
   mcp?: { servers: McpServerView[]; disabled: string[] };
+  agentConfig?: AgentConfigView;
   runtime?: RuntimeView;
 }
 
@@ -110,6 +121,7 @@ interface PlanAction {
   schedule?: string;
   changes?: string[];
   sha256?: string;
+  profile?: string;
 }
 
 interface PlanResponse {
@@ -255,6 +267,8 @@ function formatAction(action: PlanAction): string {
       return `${action.bot}/${action.secret ?? ""} ${action.mode ?? ""}`.trim();
     case "update-mcp":
       return `${action.bot}`;
+    case "update-agent-config":
+      return `${action.bot} (${action.profile ?? "agent"} sha256:${action.sha256?.slice(0, 12) ?? ""})`;
     default:
       return target;
   }
@@ -755,6 +769,45 @@ export default function App() {
                             )}
                           </div>
                         )}
+                      {bot.agentConfig !== undefined && (
+                        <div className="mcp">
+                          <div className="mcp-label">Agent config</div>
+                          <div>
+                            <code>{bot.agentConfig.profile}</code> ·{" "}
+                            {bot.agentConfig.model ?? "unresolved"}{" "}
+                            <span className="source">{bot.agentConfig.modelSource}</span>
+                            {bot.agentConfig.sha256 !== null && (
+                              <>
+                                {" "}
+                                · sha256 <code>{bot.agentConfig.sha256.slice(0, 12)}</code>
+                              </>
+                            )}
+                          </div>
+                          {(bot.agentConfig.servers.length > 0 ||
+                            bot.agentConfig.disabled.length > 0) && (
+                            <div className="mcp-env">
+                              {bot.agentConfig.servers.length > 0 && (
+                                <span>servers: {bot.agentConfig.servers.join(", ")}</span>
+                              )}
+                              {bot.agentConfig.disabled.length > 0 && (
+                                <span>disabled: {bot.agentConfig.disabled.join(", ")}</span>
+                              )}
+                            </div>
+                          )}
+                          {bot.agentConfig.secretEnv.length > 0 && (
+                            <div className="mcp-env">
+                              {bot.agentConfig.secretEnv.map((entry) => (
+                                <span key={`${entry.server}:${entry.key}`}>
+                                  <code>
+                                    {entry.server}.{entry.key}
+                                  </code>{" "}
+                                  → secret:{entry.secret}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
                       {bot.mcp !== undefined &&
                         (bot.mcp.servers.length > 0 || bot.mcp.disabled.length > 0) && (
                           <div className="mcp">

@@ -28,6 +28,8 @@ import type {
   WatchRun,
   WatchSignals,
 } from "./adapter.ts";
+import { resolveAgentConfigForBot } from "./agent-config.ts";
+import { writeFileInPlace } from "./inplace.ts";
 import { mcpRuntimeConfigForBot } from "./mcp.ts";
 import { driftFindings, hashPrompt, hashSecret, PlanError, planFold } from "./plan.ts";
 import { secretScopeFor } from "./secrets.ts";
@@ -37,6 +39,7 @@ import type {
   JobPrecheckSpec,
   McpRuntimeConfig,
   ModelPolicy,
+  RuntimeAgentConfig,
   RuntimeSecretBinding,
 } from "./types.ts";
 import { compareText, isOutside } from "./util.ts";
@@ -86,7 +89,10 @@ interface LocalBotState {
   charter: string;
   jobs: LocalJobState[];
   mcp?: McpRuntimeConfig;
+  agentConfig?: RuntimeAgentConfig;
 }
+
+const AGENT_CONFIG_FILENAME = "agent-config.json";
 
 export interface LocalAdapterOptions {
   root: string;
@@ -248,6 +254,14 @@ export class LocalAdapter implements Adapter {
       };
       if (state.placement !== undefined) bot.placement = state.placement;
       if (state.mcp !== undefined) bot.mcp = state.mcp;
+      if (state.agentConfig !== undefined) {
+        const configFile = path.join(botDir, AGENT_CONFIG_FILENAME);
+        const sha256 =
+          existsSync(configFile) && statSync(configFile).isFile()
+            ? hashPrompt(readFileSync(configFile, "utf8"))
+            : null;
+        bot.agentConfig = { profile: state.agentConfig.profile, sha256 };
+      }
       bots.push(bot);
     }
 
@@ -286,10 +300,14 @@ export class LocalAdapter implements Adapter {
       const botActions = byBot.get(botName) as PlanAction[];
       const botDir = path.join(this.root, "bots", botName);
       const existed = existsSync(botDir);
+      let backupDirAbs: string | undefined;
 
       if (existed) {
         const backup = this.backupBot(botName, stamp);
-        if (backup !== null) backups.push(backup);
+        if (backup !== null) {
+          backups.push(backup);
+          backupDirAbs = path.join(this.root, backup);
+        }
       }
 
       if (botActions.some((action) => action.kind === "remove-bot")) {
@@ -437,6 +455,34 @@ export class LocalAdapter implements Adapter {
             state.mcp = mcpRuntimeConfigForBot(desired, botName);
             applied++;
             break;
+          case "update-agent-config": {
+            const resolved = resolveAgentConfigForBot(desired, botName);
+            if (
+              resolved.sha256 !== action.sha256 ||
+              resolved.profile !== action.profile
+            ) {
+              throw new PlanError(
+                `Stale plan for bot "${botName}" agent config; re-run plan`,
+              );
+            }
+            const target = path.join(botDir, AGENT_CONFIG_FILENAME);
+            if (existsSync(target)) {
+              if (backupDirAbs === undefined) {
+                throw new PlanError(
+                  `Cannot back up existing agent config for bot "${botName}"`,
+                );
+              }
+              writeFileInPlace(target, resolved.content, {
+                backupPath: path.join(backupDirAbs, AGENT_CONFIG_FILENAME),
+              });
+            } else {
+              writeFileSync(target, resolved.content, { mode: 0o600 });
+              chmodSync(target, 0o600);
+            }
+            state.agentConfig = { profile: resolved.profile, sha256: resolved.sha256 };
+            applied++;
+            break;
+          }
           case "remove-bot":
           case "no-op":
             break;
@@ -673,6 +719,14 @@ export class LocalAdapter implements Adapter {
     if (existsSync(backupFiles)) {
       cpSync(backupFiles, liveFiles, { recursive: true });
     }
+    const liveAgentConfig = path.join(botDir, AGENT_CONFIG_FILENAME);
+    const backupAgentConfig = path.join(backupDir, AGENT_CONFIG_FILENAME);
+    if (existsSync(backupAgentConfig)) {
+      cpSync(backupAgentConfig, liveAgentConfig);
+      chmodSync(liveAgentConfig, 0o600);
+    } else if (existsSync(liveAgentConfig)) {
+      unlinkSync(liveAgentConfig);
+    }
 
     const timestamp = this.clock().toISOString();
     this.appendHistory({
@@ -749,6 +803,10 @@ export class LocalAdapter implements Adapter {
     const filesDir = path.join(botDir, "files");
     if (existsSync(filesDir)) {
       cpSync(filesDir, path.join(backupDir, "files"), { recursive: true });
+    }
+    const agentConfigFile = path.join(botDir, AGENT_CONFIG_FILENAME);
+    if (existsSync(agentConfigFile) && statSync(agentConfigFile).isFile()) {
+      cpSync(agentConfigFile, path.join(backupDir, AGENT_CONFIG_FILENAME));
     }
 
     return path.relative(this.root, backupDir).split(path.sep).join("/");

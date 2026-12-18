@@ -149,7 +149,7 @@ test("serves fold, plan, prompt diff, watch, and explicit apply without leaking 
     assert.equal(plan.status, 200);
     assert.equal(plan.text.includes(SECRET_VALUE), false);
     assert.equal((plan.body.actions as Array<{ kind: string }>)[0].kind, "create-bot");
-    assert.equal((plan.body.summary as { changes: number }).changes, 5);
+    assert.equal((plan.body.summary as { changes: number }).changes, 6);
 
     const prompts = await request(handle.base, "/api/prompts");
     assert.equal(prompts.status, 200);
@@ -188,7 +188,7 @@ test("serves fold, plan, prompt diff, watch, and explicit apply without leaking 
     });
     assert.equal(applied.status, 200);
     assert.equal(applied.text.includes(SECRET_VALUE), false);
-    assert.equal(applied.body.applied, 5);
+    assert.equal(applied.body.applied, 6);
     assert.deepEqual(applied.body.changedBots, ["examplebot"]);
     const secretFile = path.join(stateRoot, "bots", "examplebot", "secrets", "provider-key");
     assert.equal(statSync(secretFile).mode & 0o777, 0o600);
@@ -417,6 +417,14 @@ servers:
     env:
       TOKEN:
         secret: provider-key
+  docs:
+    command: /opt/tools/docs-mcp
+    args: ["--stdio"]
+    env:
+      DOCS_TOKEN:
+        secret: provider-key
+      LOG_LEVEL:
+        value: info
 `,
     );
     writeFile(foldRoot, "bots/examplebot.yaml", `${SPEC}mcp:\n  servers:\n    filesystem:\n      enabled: false\n`);
@@ -426,11 +434,24 @@ servers:
     assert.equal(fold.status, 200);
     assert.equal(fold.body.ok, true);
     assert.equal(fold.text.includes("api-secret-value"), false);
-    const mcp = (fold.body.bots as Array<Record<string, unknown>>)[0].mcp as {
+    const bot = (fold.body.bots as Array<Record<string, unknown>>)[0];
+    const mcp = bot.mcp as {
       servers: Array<Record<string, unknown>>;
       disabled: string[];
     };
-    assert.deepEqual(mcp, { servers: [], disabled: ["filesystem"] });
+    assert.deepEqual(mcp.disabled, ["filesystem"]);
+    assert.deepEqual(mcp.servers.map((server) => server.name), ["docs"]);
+    const agentConfig = bot.agentConfig as Record<string, unknown>;
+    assert.equal(agentConfig.profile, "opencode");
+    assert.equal(agentConfig.model, "provider/example-model");
+    assert.equal(agentConfig.modelSource, "shared");
+    assert.deepEqual(agentConfig.servers, ["docs"]);
+    assert.deepEqual(agentConfig.disabled, ["filesystem"]);
+    assert.deepEqual(agentConfig.secretEnv, [
+      { server: "docs", key: "DOCS_TOKEN", secret: "provider-key" },
+    ]);
+    assert.match(String(agentConfig.sha256), /^[0-9a-f]{64}$/);
+    assert.equal(fold.text.includes("api-secret-value"), false);
   } finally {
     await handle.close();
     rmSync(root, { recursive: true, force: true });

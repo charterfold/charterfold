@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { resolveAgentConfigForBot } from "./agent-config.ts";
 import type { DriftFinding, PlanAction, RuntimeJob, RuntimeSnapshot } from "./adapter.ts";
 import {
   mcpConfigsEqual,
@@ -144,6 +145,10 @@ export function planFold(
       desiredMcpConfigs.get(bot.name) ?? { servers: [], disabled: [] },
     );
     const mcpChanged = !mcpConfigsEqual(desiredMcp, live?.mcp);
+    const desiredAgentConfig = resolveAgentConfigForBot(desired, bot.name);
+    const agentConfigChanged =
+      live?.agentConfig?.profile !== desiredAgentConfig.profile ||
+      live?.agentConfig?.sha256 !== desiredAgentConfig.sha256;
     const before = actions.length;
 
     if (live === undefined) {
@@ -163,6 +168,16 @@ export function planFold(
           disabled: desiredMcp.disabled,
         });
       }
+      actions.push({
+        kind: "update-agent-config",
+        bot: bot.name,
+        profile: desiredAgentConfig.profile,
+        mode: "create",
+        sha256: desiredAgentConfig.sha256,
+        model: desiredAgentConfig.model,
+        servers: desiredAgentConfig.servers,
+        disabled: desiredAgentConfig.disabled,
+      });
       actions.push({
         kind: "write-charter",
         bot: bot.name,
@@ -205,6 +220,18 @@ export function planFold(
         bot: bot.name,
         servers: desiredMcp.servers.map((server) => server.name),
         disabled: desiredMcp.disabled,
+      });
+    }
+    if (agentConfigChanged) {
+      actions.push({
+        kind: "update-agent-config",
+        bot: bot.name,
+        profile: desiredAgentConfig.profile,
+        mode: "update",
+        sha256: desiredAgentConfig.sha256,
+        model: desiredAgentConfig.model,
+        servers: desiredAgentConfig.servers,
+        disabled: desiredAgentConfig.disabled,
       });
     }
 
@@ -376,6 +403,13 @@ export function driftFindings(actions: PlanAction[]): DriftFinding[] {
           bot: action.bot,
           code: "drift.mcp-config",
           message: `MCP configuration differs (servers: ${action.servers.join(", ") || "none"}; disabled: ${action.disabled.join(", ") || "none"})`,
+        });
+        break;
+      case "update-agent-config":
+        findings.push({
+          bot: action.bot,
+          code: "drift.agent-config",
+          message: `Agent config differs (profile: ${action.profile}; model: ${action.model}; servers: ${action.servers.join(", ") || "none"}; disabled: ${action.disabled.join(", ") || "none"})`,
         });
         break;
     }

@@ -18,7 +18,7 @@ const NAME_RE = /^[a-z0-9][a-z0-9.-]*$/;
 const INSTANCE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const USER_RE = /^(?:[a-z_][a-z0-9_-]*|[1-9]\d*(?::\d+)?)$/;
 const SIZE_RE = /^\d+(?:b|k|m|g|kb|mb|gb)?$/i;
-const EXEC_RE = /^[A-Za-z0-9/][A-Za-z0-9._/-]*$/;
+const EXEC_RE = /^[A-Za-z0-9./][A-Za-z0-9._/-]*$/;
 const BIND_RE = /^[A-Za-z0-9.:\[\]-]+$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SECRET_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
@@ -37,11 +37,20 @@ function hasSafeSegments(value: string): boolean {
 }
 
 export function isShellFreeExecutable(value: unknown): value is string {
-  if (typeof value !== "string" || !EXEC_RE.test(value) || !hasSafeSegments(value)) {
+  if (typeof value !== "string" || value.length === 0 || value.includes("\0")) return false;
+  if (/\s/.test(value) || !EXEC_RE.test(value)) return false;
+  let rest = value;
+  if (rest.startsWith("./")) rest = rest.slice(2);
+  const parts = rest.split("/");
+  if (rest.startsWith("/")) {
+    parts.shift();
+  }
+  if (parts.length === 0 || parts.some((part) => part === "" || part === "." || part === "..")) {
     return false;
   }
-  const base = (value.split("/").pop() ?? value).toLowerCase();
-  return !SHELL_COMMANDS.has(base);
+  const base = (parts[parts.length - 1] ?? "").toLowerCase();
+  if (base.length === 0 || SHELL_COMMANDS.has(base)) return false;
+  return true;
 }
 
 function errorFinding(

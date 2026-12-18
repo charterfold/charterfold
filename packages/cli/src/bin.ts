@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import {
+  agentConfigMetadataForBot,
   diffPrompts,
   dispatchAlerts,
   FoldInputError,
@@ -145,6 +146,8 @@ function formatAction(action: PlanAction): string {
       return `remove-secret ${action.bot}/${action.secret}`;
     case "update-mcp":
       return `update-mcp ${action.bot} (servers=${action.servers.join(",") || "none"}; disabled=${action.disabled.join(",") || "none"})`;
+    case "update-agent-config":
+      return `update-agent-config ${action.bot} ${action.mode} profile=${action.profile} model=${action.model} servers=${action.servers.join(",") || "none"} sha256:${action.sha256.slice(0, 12)}`;
     case "no-op":
       return `no-op ${action.bot}`;
   }
@@ -261,6 +264,7 @@ function printList(fold: Fold, json: boolean, modelPolicies: ReturnType<typeof r
         };
       }),
       mcp,
+      agentConfig: agentConfigMetadataForBot(fold, policy.bot),
       runtime: {
         image: bot?.spec.runtime.image,
         container: bot?.spec.runtime.container,
@@ -292,8 +296,11 @@ function printList(fold: Fold, json: boolean, modelPolicies: ReturnType<typeof r
     for (const row of rows) {
       const placement = row.placement ?? "-";
       const effective = row.effectiveModel ?? "UNRESOLVED";
+      const agentConfig = row.agentConfig.sha256 !== null
+        ? `${row.agentConfig.profile}:${row.agentConfig.sha256.slice(0, 12)}`
+        : `${row.agentConfig.profile}:unresolved`;
       lines.push(
-        `BOT ${row.name} adapter=${row.adapter} placement=${placement} declared=${describePolicy(row.declared)} effective=${effective} source=${row.policySource} mcp=${row.mcp.servers.map((server) => server.name).join(",") || "-"} disabled=${row.mcp.disabled.join(",") || "-"} image=${row.runtime.image?.recipe ?? "-"}`,
+        `BOT ${row.name} adapter=${row.adapter} placement=${placement} declared=${describePolicy(row.declared)} effective=${effective} source=${row.policySource} mcp=${row.mcp.servers.map((server) => server.name).join(",") || "-"} disabled=${row.mcp.disabled.join(",") || "-"} agentConfig=${agentConfig} image=${row.runtime.image?.recipe ?? "-"}`,
       );
     }
     lines.push(

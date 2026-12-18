@@ -80,6 +80,13 @@ export interface RuntimeImageSpec {
 
 export type RuntimeRestartPolicy = "no" | "always" | "on-failure" | "unless-stopped";
 
+export type AgentConfigProfile = "opencode" | "generic";
+
+export interface RuntimeAgentConfig {
+  profile: AgentConfigProfile;
+  sha256: string | null;
+}
+
 export interface RuntimeContainerSpec {
   name?: string;
   hostname?: string;

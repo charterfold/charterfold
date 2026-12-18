@@ -4,6 +4,8 @@ import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import path from "node:path";
 import {
+  agentConfigMetadataForBot,
+  AgentConfigError,
   diffPrompts,
   dispatchAlerts,
   editPrompt,
@@ -149,6 +151,7 @@ function foldPayload(fold: Fold) {
       secrets: bot.spec.runtime.secrets ?? [],
       secretBindings: bot.spec.runtime.secretBindings ?? [],
       mcp: mcpConfigs.get(bot.name) ?? { servers: [], disabled: [] },
+      agentConfig: agentConfigMetadataForBot(fold, bot.name),
       runtime: {
         image: bot.spec.runtime.image ?? null,
         container: bot.spec.runtime.container ?? null,
@@ -484,7 +487,7 @@ export function createCharterfoldServer(options: ServerOptions): Server {
         sendJson(res, 400, { ok: false, error: error.message });
         return;
       }
-      if (error instanceof PlanError) {
+      if (error instanceof PlanError || error instanceof AgentConfigError) {
         sendJson(res, 400, { ok: false, error: error.message });
         return;
       }

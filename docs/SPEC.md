@@ -175,11 +175,13 @@ mcp:
   bot's effective `servers` (with `source: "default" | "bot"`) and `disabled`
   list.
 - Commands are shell-free `command` + `args` string arrays. `npx` and `uvx`
-  are primary examples; command names cannot contain whitespace or shell
-  operators, and shell interpreters (`sh`, `bash`, `zsh`, `cmd`, ...) are
-  rejected. These commands execute **inside the bot's container at runtime**;
-  `validate`, `plan`, and `apply` never execute MCP commands on the control
-  plane.
+  are primary examples, and safe absolute or relative executable paths such as
+  `/opt/tools/scrapling-mcp`, `./bin/local-mcp`, or `tools/mcp-server` are
+  allowed. Commands cannot contain whitespace, shell metacharacters, `..` or
+  `.` segments, or leading `-`; shell interpreters (`sh`, `bash`, `zsh`, `cmd`,
+  ...) are rejected by basename. These commands execute **inside the bot's
+  container at runtime**; `validate`, `plan`, and `apply` never execute MCP
+  commands on the control plane.
 - `env` values must explicitly be `{"secret": "<name>"}` or
   `{"value": "<string>"}`; bare strings and entries setting both are rejected.
   Secret refs must name a secret declared in that bot's `runtime.secrets`
@@ -189,6 +191,91 @@ mcp:
   `charterfold list`, `GET /api/fold`, and the console bot cards; plan emits an
   `update-mcp` action (with server/disabled names) when it changes or is
   removed, and `verify` reports `drift.mcp-config`.
+
+### Agent config rendering
+
+`renderAgentConfig(profile, { model, mcp })` in `@charterfold/core` is pure and
+deterministic: it renders a bot's effective model policy and effective MCP
+configuration into a JSON agent config document, with canonical server/env
+ordering and identical bytes for identical inputs. Two named profiles ship:
+
+- `opencode` (default) — an `opencode.json`-style document with a `model` and an
+  `mcp` map whose entries have `type: "local"`, `command` as a
+  `[command, ...args]` array, `enabled: true`, and an `environment` map.
+- `generic` — a neutral document with `model` and `mcpServers` entries carrying
+  `command`, `args` and `env`.
+
+Secret environment entries render as `{secret:<name>}` placeholders only; they
+never contain secret values. `{value: ...}` entries render as literal non-secret
+config. Effective model precedence is bot exception over shared policy.
+
+Fictional `opencode`-style example:
+
+```yaml
+# mcp.yaml
+apiVersion: mcp/v1alpha1
+kind: McpConfig
+servers:
+  scraper:
+    command: /opt/tools/scrapling-mcp
+    args: ["--stdio"]
+    env:
+      SCRAPER_TOKEN:
+        secret: provider-key
+      LOG_LEVEL:
+        value: info
+```
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "provider/example-model",
+  "mcp": {
+    "scraper": {
+      "type": "local",
+      "command": ["/opt/tools/scrapling-mcp", "--stdio"],
+      "enabled": true,
+      "environment": {
+        "LOG_LEVEL": "info",
+        "SCRAPER_TOKEN": "{secret:provider-key}"
+      }
+    }
+  }
+}
+```
+
+The `generic` profile renders the same input as:
+
+```json
+{
+  "model": "provider/example-model",
+  "mcpServers": {
+    "scraper": {
+      "command": "/opt/tools/scrapling-mcp",
+      "args": ["--stdio"],
+      "env": {
+        "LOG_LEVEL": "info",
+        "SCRAPER_TOKEN": "{secret:provider-key}"
+      }
+    }
+  }
+}
+```
+
+The local adapter writes this document to `bots/<name>/agent-config.json`
+(mode `0600`) and tracks `{ profile, sha256 }` in `state.json`. Plan emits an
+`update-agent-config` action (`profile`, `mode`, `sha256`, `model`, `servers`,
+`disabled`) when the document is missing or changes (model or MCP drift);
+`verify` reports `drift.agent-config`. Apply verifies the plan's hash, backs up
+the old state/file, and updates an existing file **in place** with
+`writeFileInPlace` — truncate/write through the same inode (no rename) so
+single-file bind mounts keep the container's open handle — while preserving the
+file mode and backing up previous content under `backups/<bot>/<stamp>/`
+(mode `0600`). Missing files, symlinks and directories are refused by the
+in-place helper rather than created or replaced. `charterfold list`,
+`GET /api/fold` and the console expose redacted `agentConfig` metadata
+(`profile`, `sha256`, `model`, `modelSource`, `servers`, `disabled`,
+`secretEnv` names only) — never secret values.
 
 ### Runtime provisioning fields
 
@@ -287,8 +374,10 @@ charterfold secrets [fold] --state <dir> [--secrets-dir <dir>] [--json]
   adapter state root. Each non-empty apply appends a `history.jsonl` entry.
 - `list` prints each bot with adapter, placement, declared policy, effective
   model, `policySource` (`shared`, `bot-exception`, or `unresolved`), effective
-  MCP servers/disabled names, and image recipe; `--json` includes `mcp`,
-  `runtime` (image/container/ports/volumes/env/secretBindings), and `jobs`
+  MCP servers/disabled names, redacted agent config metadata, and image recipe;
+  `--json` includes `mcp`, `agentConfig` (`profile`, `sha256`, `model`,
+  `modelSource`, `servers`, `disabled`, `secretEnv` names only), `runtime`
+  (image/container/ports/volumes/env/secretBindings), and `jobs`
   (schedule/timezone/agent/enabled/runsIn/model/effort/precheck plus
   `effectiveModel` / `modelSource` / `effectiveEffort`) per bot and prints
   `{ ok, fold, bots, summary: { bots, unresolved } }`. Unresolved policy exits `1`.
@@ -342,9 +431,11 @@ interface Adapter {
 
 The `local` reference adapter ships for development, tests, and self-hosting a
 single machine. Its state root contains `bots/<name>/state.json`,
-`bots/<name>/files/<declared prompt path>`, `bots/<name>/secrets/<name>` (files
-`0600` in a `0700` directory), `backups/<name>/<timestamp>/` (old state and
-prompt files before mutation; secrets are not copied into backups), and
+`bots/<name>/files/<declared prompt path>`,
+`bots/<name>/agent-config.json` (mode `0600`; rendered opencode-style config
+with secret placeholders), `bots/<name>/secrets/<name>` (files `0600` in a
+`0700` directory), `backups/<name>/<timestamp>/` (old state, prompt and agent
+config files before mutation; secrets are not copied into backups), and
 `history.jsonl` (mode `0600`; apply/restore audit entries with timestamp, actor,
 changed bots, action summaries and backup paths — no secret values). Secret
 sources resolve from `secretsDir/bots/<bot>/<name>` (per-bot) or
@@ -483,7 +574,9 @@ POST /api/policy                          -> requires {"confirm": true, "model":
 - **Drift is a first-class signal.** Desired state and live state are compared,
   not assumed.
 - **Hostile paths are rejected.** Prompt paths are confined to the fold root;
-  symlink escapes are refused before any file is read or written.
+  symlink escapes are refused before any file is read or written. Agent config
+  rendering and in-place writes refuse symlinks, missing targets and backup
+  paths colliding with the target, and keep secret values out of rendered files.
 
 ## Non-goals
 
@@ -512,7 +605,10 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    env) and secret injection bindings ([#23](https://github.com/charterfold/charterfold/issues/23),
    [#24](https://github.com/charterfold/charterfold/issues/24)); scheduled job
    automation fields and per-job independent plan actions
-   ([#25](https://github.com/charterfold/charterfold/issues/25)); live Orca
+   ([#25](https://github.com/charterfold/charterfold/issues/25)); deterministic
+   model/MCP agent-config rendering, in-place bind-mount-safe writes and
+   `update-agent-config` drift
+   ([#26](https://github.com/charterfold/charterfold/issues/26)); live Orca
    transport ([#8](https://github.com/charterfold/charterfold/issues/8)) and
    Docker/SSH adapters ([#9](https://github.com/charterfold/charterfold/issues/9))
    are left undone.

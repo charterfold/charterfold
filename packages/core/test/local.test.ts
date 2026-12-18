@@ -76,7 +76,7 @@ test("applies a fold, secures secrets, backs up changes, and converges to no-op"
     const initialActions = adapter.plan(fold, await adapter.inspect());
     assert.equal(initialActions[0].kind, "create-bot");
     const result = await adapter.apply(fold, initialActions);
-    assert.equal(result.applied, 5);
+    assert.equal(result.applied, 6);
     assert.deepEqual(result.changedBots, ["examplebot"]);
     assert.deepEqual(result.backups, []);
     assert.equal(JSON.stringify(result).includes(SECRET_VALUE), false);
@@ -302,7 +302,7 @@ shared:
     assert.equal(rotationResult.backups.length, 1);
     const backupDir = path.join(stateRoot, rotationResult.backups[0]);
     assert.equal(existsSync(path.join(backupDir, "secrets")), false);
-    assert.deepEqual(readdirSync(backupDir).sort(), ["files", "state.json"]);
+    assert.deepEqual(readdirSync(backupDir).sort(), ["agent-config.json", "files", "state.json"]);
     const rotatedSecret = path.join(
       stateRoot,
       "bots",

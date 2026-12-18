@@ -1,4 +1,11 @@
-import type { Fold, JobPrecheckSpec, McpRuntimeConfig, ModelPolicy } from "./types.ts";
+import type {
+  AgentConfigProfile,
+  Fold,
+  JobPrecheckSpec,
+  McpRuntimeConfig,
+  ModelPolicy,
+  RuntimeAgentConfig,
+} from "./types.ts";
 
 export interface RuntimePrompt {
   sha256: string | null;
@@ -29,6 +36,7 @@ export interface RuntimeBot {
   modelPolicy: ModelPolicy;
   secrets: RuntimeSecret[];
   mcp?: McpRuntimeConfig;
+  agentConfig?: RuntimeAgentConfig;
   prompts: {
     charter: RuntimePrompt;
     jobs: RuntimeJob[];
@@ -64,6 +72,16 @@ export type PlanAction =
   | { kind: "write-secret"; bot: string; secret: string; mode: "create" | "update" }
   | { kind: "remove-secret"; bot: string; secret: string }
   | { kind: "update-mcp"; bot: string; servers: string[]; disabled: string[] }
+  | {
+      kind: "update-agent-config";
+      bot: string;
+      profile: AgentConfigProfile;
+      mode: "create" | "update";
+      sha256: string;
+      model: string;
+      servers: string[];
+      disabled: string[];
+    }
   | { kind: "no-op"; bot: string };
 
 export interface ApplyResult {

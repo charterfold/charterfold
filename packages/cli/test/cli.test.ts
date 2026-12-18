@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { editPrompt, editSharedModel } from "@charterfold/core";
+import { editPrompt, editSharedModel, loadFold, resolveAgentConfigForBot } from "@charterfold/core";
 
 const BIN = fileURLToPath(new URL("../src/bin.ts", import.meta.url));
 const REPO_ROOT = path.resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -286,7 +286,7 @@ test("apply --json applies, secures secrets, and is idempotent", () => {
     assert.equal(first.stdout.includes(CLI_SECRET), false);
     const payload = JSON.parse(first.stdout);
     assert.equal(payload.ok, true);
-    assert.equal(payload.applied, 5);
+    assert.equal(payload.applied, 6);
     assert.deepEqual(payload.changedBots, ["examplebot"]);
     assert.deepEqual(payload.backups, []);
     assert.equal(existsSync(path.join(fixture.stateRoot, "bots", "examplebot", "state.json")), true);
@@ -528,12 +528,21 @@ servers:
   filesystem:
     command: npx
     args: ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"]
+    env:
+      FS_TOKEN:
+        secret: provider-key
+      LOG_LEVEL:
+        value: info
 `,
     );
     const json = runCli(["list", fixture.foldRoot, "--json"]);
     assert.equal(json.status, 0);
     const payload = JSON.parse(json.stdout);
     assert.equal(payload.ok, true);
+    const resolvedAgentConfig = resolveAgentConfigForBot(
+      loadFold(fixture.foldRoot),
+      "examplebot",
+    );
     assert.deepEqual(payload.bots, [
       {
         name: "examplebot",
@@ -566,11 +575,23 @@ servers:
               name: "filesystem",
               command: "npx",
               args: ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"],
-              env: [],
+              env: [
+                { key: "FS_TOKEN", secret: "provider-key" },
+                { key: "LOG_LEVEL", value: "info" },
+              ],
               source: "default",
             },
           ],
           disabled: [],
+        },
+        agentConfig: {
+          profile: resolvedAgentConfig.profile,
+          sha256: resolvedAgentConfig.sha256,
+          model: resolvedAgentConfig.model,
+          modelSource: resolvedAgentConfig.modelSource,
+          servers: resolvedAgentConfig.servers,
+          disabled: resolvedAgentConfig.disabled,
+          secretEnv: resolvedAgentConfig.secretEnv,
         },
         runtime: {
           image: {
@@ -592,12 +613,18 @@ servers:
       },
     ]);
     assert.deepEqual(payload.summary, { bots: 1, unresolved: 0 });
+    assert.deepEqual(payload.bots[0].agentConfig.secretEnv, [
+      { server: "filesystem", key: "FS_TOKEN", secret: "provider-key" },
+    ]);
+    assert.equal(json.stdout.includes(CLI_SECRET), false);
 
     const human = runCli(["list", fixture.foldRoot]);
     assert.equal(human.status, 0);
     assert.match(
       human.stdout,
-      /BOT examplebot adapter=local placement=host:worker-1 declared=shared effective=provider\/example-model source=shared mcp=filesystem disabled=- image=example-runtime/,
+      new RegExp(
+        `BOT examplebot adapter=local placement=host:worker-1 declared=shared effective=provider/example-model source=shared mcp=filesystem disabled=- agentConfig=opencode:${resolvedAgentConfig.sha256.slice(0, 12)} image=example-runtime`,
+      ),
     );
     assert.match(human.stdout, /POLICY: 1 resolved, 0 unresolved/);
 
