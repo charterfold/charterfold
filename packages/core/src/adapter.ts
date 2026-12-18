@@ -10,12 +10,17 @@ export interface RuntimeJob {
   prompt: RuntimePrompt;
 }
 
+export interface RuntimeSecret {
+  name: string;
+  sha256: string | null;
+}
+
 export interface RuntimeBot {
   name: string;
   adapter: string;
   placement?: string;
   modelPolicy: ModelPolicy;
-  secrets: string[];
+  secrets: RuntimeSecret[];
   prompts: {
     charter: RuntimePrompt;
     jobs: RuntimeJob[];

@@ -55,7 +55,7 @@ test("diffs prompts, records history without secrets, and restores backups", asy
     writeFile(foldRoot, "bots/examplebot.yaml", SPEC);
     writeFile(foldRoot, "prompts/SOUL.md", SOUL);
     writeFile(foldRoot, "prompts/daily-review.md", JOB);
-    writeFileSync(path.join(secretsDir, "provider-key"), SECRET_VALUE);
+    writeFile(secretsDir, "bots/examplebot/provider-key", SECRET_VALUE);
 
     let now = new Date("2026-12-18T16:00:00Z");
     const adapter = new LocalAdapter({

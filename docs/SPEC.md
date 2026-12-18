@@ -92,11 +92,38 @@ shared:
   `bot-exception`; `shared` resolves from `model-policy.yaml` with source
   `shared`; without a shared policy it reports `unresolved`.
 
+### Secrets scoping
+
+Bots declare secret names in `runtime.secrets`; values never live in the fold.
+Optional `secrets.yaml` at the fold root opts secret names into shared use:
+
+```yaml
+apiVersion: secrets/v1alpha1
+kind: SecretsPolicy
+shared:
+  - name: org-token
+    allowBots: [bot-a, bot-b]
+```
+
+- Per-bot secrets are the default: a secret name declared by one bot is scoped
+  to that bot's source path and cannot be read by another bot.
+- Two bots declaring the same non-shared secret name is an error
+  (`secret.name-conflict`); add it to `secrets.yaml` `shared` with an explicit
+  `allowBots` list or use distinct names.
+- A bot declaring a shared name outside its allow list errors
+  (`secret.not-allowed`); allow-list entries naming unknown bots error
+  (`secret.unknown-bot`).
+- Operator source files live outside the fold under the configured secrets
+  directory using `<secretsDir>/bots/<bot>/<name>` for per-bot secrets and
+  `<secretsDir>/shared/<name>` for shared secrets. Adapters copy them into
+  runtime state as `0600` files inside `0700` directories, never on argv, and
+  never copy them into backups/history/logs.
+
 ### Fold loading
 
 `loadFold(root)` discovers `bots/*.yaml` and `bots/*.yml` sorted by filename,
-parses each spec and optional `model-policy.yaml`, resolves prompt references,
-and returns deterministic findings. Validation reports **all** findings rather
+parses each spec and optional `model-policy.yaml`/`secrets.yaml`, resolves prompt
+references, and returns deterministic findings. Validation reports **all** findings rather
 than stopping at the first error. Finding codes are stable for tests and
 `--json` consumers. A missing `bots/` directory is an error
 (`fold.bots-missing`); an empty one is the warning `fold.no-bots`. Validation
@@ -119,6 +146,7 @@ charterfold prompt restore --state <dir> --bot <name> [--backup <path>] [--json]
 charterfold history --state <dir> [--json]
 charterfold status [fold] --state <dir> [--now <iso>] [--json]
 charterfold watch [fold] --state <dir> [--now <iso>] [--send-alerts] [--json]
+charterfold secrets [fold] --state <dir> [--secrets-dir <dir>] [--json]
 ```
 
 - `fold` defaults to `.`.
@@ -160,6 +188,11 @@ charterfold watch [fold] --state <dir> [--now <iso>] [--send-alerts] [--json]
   `options.webhooks` in core) with a timeout, logging and swallowing sink
   failures. `--json` adds an `alerts` array and `summary.alerts`; sink failures
   never crash the command.
+- `secrets` lists per-bot/shared secret metadata (name, scope, source/runtime
+  presence, status `in-sync`/`rotate`/`missing-source`/`missing-runtime`/
+  `unconfigured`/`orphan`, and SHA-256 fingerprints only) — never secret values.
+  `--json` prints `{ ok, fold, adapter, secrets, summary }`; human output prints
+  one `SECRET` line per row and a `SECRETS:` summary.
 - `--adapter` defaults to `local`; `--state` (or `CHARTERFOLD_STATE_DIR`) is
   required for the local adapter; `--secrets-dir` supplies source files for
   declared secret names. In v0 all bots in the fold must target the selected
@@ -188,8 +221,13 @@ single machine. Its state root contains `bots/<name>/state.json`,
 `0600` in a `0700` directory), `backups/<name>/<timestamp>/` (old state and
 prompt files before mutation; secrets are not copied into backups), and
 `history.jsonl` (mode `0600`; apply/restore audit entries with timestamp, actor,
-changed bots, action summaries and backup paths — no secret values). It tracks
-secret presence by name; content rotation detection is deferred (#10).
+changed bots, action summaries and backup paths — no secret values). Secret
+sources resolve from `secretsDir/bots/<bot>/<name>` (per-bot) or
+`secretsDir/shared/<name>` (explicitly shared). Snapshots store only
+`{ name, sha256 }` secret fingerprints; `plan` emits `write-secret` mode
+`update` when source and runtime fingerprints differ (rotation), and `apply`
+atomically replaces the scoped file preserving `0600`/`0700`. Missing sources
+are errors at plan/apply time (reported separately by `secrets` status).
 
 `signals()` reads an optional `<state>/watch.json` fixture for the local
 reference adapter:
@@ -259,6 +297,7 @@ GET  /api/fold      -> { ok, bots, findings, summary }   (also /api/validate)
 GET  /api/plan      -> { ok, actions, summary: { changes, noOps } }
 GET  /api/prompts   -> { ok, diffs, summary }
 GET  /api/watch     -> { ok, findings, alerts (dry-run), summary }
+GET  /api/secrets   -> { ok, secrets (redacted metadata/fingerprints), summary }
 POST /api/apply     -> requires JSON body {"confirm": true}; explicit apply
 ```
 
@@ -270,8 +309,9 @@ POST /api/apply     -> requires JSON body {"confirm": true}; explicit apply
   `127.0.0.1` by default, and should only be exposed behind the operator's own
   reverse proxy/auth.
 - The console lists bots with effective model policy/source, shows plan actions
-  with an explicit review → confirm apply step, renders prompt diffs, and shows
-  watch findings/alerts. The UI never reimplements validation.
+  with an explicit review → confirm apply step, renders prompt diffs, shows
+  watch findings/alerts, and displays redacted secret metadata/fingerprints. The
+  UI never reimplements validation.
 - Run locally: `npm run build` then
   `npm run server -- --fold <fold> --state <dir> [--secrets-dir <dir>] --port 8787`;
   for console development run the server and `npm run dev:console` (Vite proxies
@@ -310,11 +350,12 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    ([#1](https://github.com/charterfold/charterfold/issues/1),
    [#2](https://github.com/charterfold/charterfold/issues/2)).
 2. **Adapters + plan/apply** — adapter contract, pure `planFold` engine, `local`
-   reference adapter, read-only plan, reviewable apply with backups and secure
-   secret files ([#3](https://github.com/charterfold/charterfold/issues/3));
-   live Orca transport ([#8](https://github.com/charterfold/charterfold/issues/8)),
+   reference adapter, read-only plan, reviewable apply with backups ([#3](https://github.com/charterfold/charterfold/issues/3));
+   per-bot/shared secrets scoping, hash-only rotation fingerprints and redacted
+   `secrets` status ([#20](https://github.com/charterfold/charterfold/issues/20),
+   [#10](https://github.com/charterfold/charterfold/issues/10)); live Orca
+   transport ([#8](https://github.com/charterfold/charterfold/issues/8)) and
    Docker/SSH adapters ([#9](https://github.com/charterfold/charterfold/issues/9))
-   and secret rotation ([#10](https://github.com/charterfold/charterfold/issues/10))
    are left undone.
 3. **Prompt + model governance** — shared/exception model policy resolution,
    prompt diffs, backup restore, local change history, bot listing with effective
@@ -352,7 +393,6 @@ and not lost in PR prose:
 
 - [#8](https://github.com/charterfold/charterfold/issues/8) — live Orca runtime transport
 - [#9](https://github.com/charterfold/charterfold/issues/9) — Docker and SSH runtime adapters
-- [#10](https://github.com/charterfold/charterfold/issues/10) — secret content rotation detection
 - [#13](https://github.com/charterfold/charterfold/issues/13) — review-gated bulk rewrite agent
 - [#14](https://github.com/charterfold/charterfold/issues/14) — prompt evaluation and smoke-run harness
 - [#16](https://github.com/charterfold/charterfold/issues/16) — browser-level console UI tests and screenshots

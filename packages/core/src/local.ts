@@ -27,7 +27,8 @@ import type {
   WatchRun,
   WatchSignals,
 } from "./adapter.ts";
-import { driftFindings, hashPrompt, PlanError, planFold } from "./plan.ts";
+import { driftFindings, hashPrompt, hashSecret, PlanError, planFold } from "./plan.ts";
+import { secretScopeFor } from "./secrets.ts";
 import type { Fold, ModelPolicy } from "./types.ts";
 import { compareText, isOutside } from "./util.ts";
 
@@ -52,6 +53,17 @@ export interface LocalAdapterOptions {
   secretsDir?: string;
   clock?: () => Date;
   actor?: string;
+}
+
+export interface SecretStatusRow {
+  bot: string;
+  name: string;
+  scope: "bot" | "shared" | "orphan";
+  sourceStatus: "present" | "missing" | "unconfigured" | "undeclared";
+  sourceSha256: string | null;
+  runtimeStatus: "present" | "missing";
+  runtimeSha256: string | null;
+  status: "in-sync" | "rotate" | "missing-source" | "missing-runtime" | "unconfigured" | "orphan";
 }
 
 function errorMessage(error: unknown): string {
@@ -167,8 +179,11 @@ export class LocalAdapter implements Adapter {
       const secrets = existsSync(secretsDirectory)
         ? readdirSync(secretsDirectory, { withFileTypes: true })
             .filter((entry) => entry.isFile())
-            .map((entry) => entry.name)
-            .sort(compareText)
+            .map((entry) => ({
+              name: entry.name,
+              sha256: hashSecret(readFileSync(path.join(secretsDirectory, entry.name))),
+            }))
+            .sort((a, b) => compareText(a.name, b.name))
         : [];
       const bot: RuntimeBot = {
         name,
@@ -188,7 +203,7 @@ export class LocalAdapter implements Adapter {
   }
 
   plan(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[] {
-    return planFold(desired, snapshot);
+    return planFold(desired, snapshot, { secretFingerprints: this.secretFingerprints(desired) });
   }
 
   async apply(desired: Fold, actions: PlanAction[]): Promise<ApplyResult> {
@@ -335,9 +350,11 @@ export class LocalAdapter implements Adapter {
             if (this.secretsDir === undefined) {
               throw new PlanError("LocalAdapter requires secretsDir to apply secrets");
             }
-            const source = path.join(this.secretsDir, action.secret);
-            if (isOutside(this.secretsDir, source) || !existsSync(source) || !statSync(source).isFile()) {
-              throw new PlanError(`Secret source is missing for "${action.secret}"`);
+            const source = this.secretSourcePath(desired, botName, action.secret);
+            if (!existsSync(source) || !statSync(source).isFile()) {
+              throw new PlanError(
+                `Secret source is missing for "${action.secret}" on bot "${botName}"`,
+              );
             }
             const content = readFileSync(source);
             const target = secretFile(botDir, action.secret);
@@ -379,6 +396,74 @@ export class LocalAdapter implements Adapter {
   async verify(desired: Fold): Promise<DriftFinding[]> {
     const snapshot = await this.inspect();
     return driftFindings(this.plan(desired, snapshot));
+  }
+
+  async secretStatus(fold: Fold): Promise<SecretStatusRow[]> {
+    const snapshot = await this.inspect();
+    const liveBots = new Map(snapshot.bots.map((bot) => [bot.name, bot]));
+    const rows: SecretStatusRow[] = [];
+    const desiredByBot = new Map<string, Set<string>>();
+    const sortedBots = [...fold.bots].sort((a, b) => compareText(a.name, b.name));
+    for (const bot of sortedBots) {
+      const names = [...(bot.spec.runtime.secrets ?? [])].sort(compareText);
+      desiredByBot.set(bot.name, new Set(names));
+      const liveBot = liveBots.get(bot.name);
+      for (const name of names) {
+        const scope = secretScopeFor(fold, bot.name, name);
+        let sourceStatus: SecretStatusRow["sourceStatus"] = "unconfigured";
+        let sourceSha256: string | null = null;
+        if (this.secretsDir !== undefined) {
+          const source = this.secretSourcePath(fold, bot.name, name);
+          if (existsSync(source) && statSync(source).isFile()) {
+            sourceStatus = "present";
+            sourceSha256 = hashSecret(readFileSync(source));
+          } else {
+            sourceStatus = "missing";
+          }
+        }
+        const liveSecret = liveBot?.secrets.find((entry) => entry.name === name);
+        const runtimeStatus: SecretStatusRow["runtimeStatus"] =
+          liveSecret !== undefined ? "present" : "missing";
+        const runtimeSha256 = liveSecret?.sha256 ?? null;
+        let status: SecretStatusRow["status"];
+        if (sourceStatus === "missing") status = "missing-source";
+        else if (sourceStatus === "unconfigured") status = "unconfigured";
+        else if (runtimeStatus === "missing") status = "missing-runtime";
+        else if (sourceSha256 === runtimeSha256) status = "in-sync";
+        else status = "rotate";
+        rows.push({
+          bot: bot.name,
+          name,
+          scope,
+          sourceStatus,
+          sourceSha256,
+          runtimeStatus,
+          runtimeSha256,
+          status,
+        });
+      }
+    }
+    const sortedLive = [...snapshot.bots].sort((a, b) => compareText(a.name, b.name));
+    for (const liveBot of sortedLive) {
+      const desired = desiredByBot.get(liveBot.name) ?? new Set<string>();
+      for (const secret of [...liveBot.secrets].sort((a, b) => compareText(a.name, b.name))) {
+        if (desired.has(secret.name)) continue;
+        rows.push({
+          bot: liveBot.name,
+          name: secret.name,
+          scope: "orphan",
+          sourceStatus: "undeclared",
+          sourceSha256: null,
+          runtimeStatus: "present",
+          runtimeSha256: secret.sha256,
+          status: "orphan",
+        });
+      }
+    }
+    rows.sort(
+      (a, b) => compareText(a.bot, b.bot) || compareText(a.name, b.name),
+    );
+    return rows;
   }
 
   async readPrompt(bot: string, declared: string): Promise<string | null> {
@@ -532,6 +617,40 @@ export class LocalAdapter implements Adapter {
       backup: backupRel,
     });
     return { bot, backup: backupRel, actor: this.actor, timestamp };
+  }
+
+  private secretSourcePath(fold: Fold, botName: string, secretName: string): string {
+    if (this.secretsDir === undefined) {
+      throw new PlanError("LocalAdapter requires secretsDir to resolve secret sources");
+    }
+    const scope = secretScopeFor(fold, botName, secretName);
+    const candidate =
+      scope === "shared"
+        ? path.join(this.secretsDir, "shared", secretName)
+        : path.join(this.secretsDir, "bots", botName, secretName);
+    if (isOutside(this.secretsDir, candidate)) {
+      throw new PlanError(`Secret source path escapes secrets directory: "${secretName}"`);
+    }
+    return candidate;
+  }
+
+  private secretFingerprints(fold: Fold): Record<string, Record<string, string>> | undefined {
+    if (this.secretsDir === undefined) return undefined;
+    const fingerprints: Record<string, Record<string, string>> = {};
+    for (const bot of fold.bots) {
+      const names = bot.spec.runtime.secrets ?? [];
+      if (names.length === 0) continue;
+      const botFingerprints: Record<string, string> = {};
+      for (const name of names) {
+        const source = this.secretSourcePath(fold, bot.name, name);
+        if (!existsSync(source) || !statSync(source).isFile()) {
+          throw new PlanError(`Secret source is missing for "${name}" on bot "${bot.name}"`);
+        }
+        botFingerprints[name] = hashSecret(readFileSync(source));
+      }
+      fingerprints[bot.name] = botFingerprints;
+    }
+    return fingerprints;
   }
 
   private appendHistory(entry: HistoryEntry): void {

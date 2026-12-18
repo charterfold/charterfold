@@ -277,6 +277,57 @@ dd {
   margin-top: 0;
 }
 
+.secret-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.secret-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  padding: 0.45rem 0;
+  border-top: 1px solid var(--line);
+  font-size: 0.84rem;
+}
+
+.secret-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.secret-row > div {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-right: auto;
+}
+
+.secret-row code {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--ink-soft);
+}
+
+.badge.status-rotate,
+.badge.status-missing-source,
+.badge.status-missing-runtime,
+.badge.status-orphan {
+  background: var(--rust);
+  color: var(--paper);
+  border-color: var(--rust);
+}
+
+.badge.status-unconfigured {
+  background: var(--paper-2);
+  color: var(--ink-soft);
+}
+
 .action-list,
 .finding-list {
   list-style: none;

@@ -15,6 +15,14 @@ export function hashPrompt(content: string): string {
   return createHash("sha256").update(content, "utf8").digest("hex");
 }
 
+export function hashSecret(content: Buffer): string {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+export interface PlanOptions {
+  secretFingerprints?: Record<string, Record<string, string>>;
+}
+
 function policyEqual(a: ModelPolicy, b: ModelPolicy): boolean {
   if (typeof a === "string" || typeof b === "string") return a === b;
   return a.model === b.model;
@@ -43,7 +51,11 @@ function promptFileHash(path: string | null): string {
   return hashPrompt(readFileSync(path, "utf8"));
 }
 
-export function planFold(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[] {
+export function planFold(
+  desired: Fold,
+  snapshot: RuntimeSnapshot,
+  options: PlanOptions = {},
+): PlanAction[] {
   if (!desired.ok) {
     throw new PlanError("Cannot plan an invalid fold; run 'charterfold validate' first");
   }
@@ -159,14 +171,21 @@ export function planFold(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[]
       }
     }
 
-    const liveSecrets = new Set(live.secrets);
+    const liveSecrets = new Map(live.secrets.map((secret) => [secret.name, secret]));
+    const expectedFingerprints = options.secretFingerprints?.[bot.name];
     for (const secret of secrets) {
-      if (!liveSecrets.has(secret)) {
+      const liveSecret = liveSecrets.get(secret);
+      if (liveSecret === undefined) {
         actions.push({ kind: "write-secret", bot: bot.name, secret, mode: "create" });
+      } else {
+        const expected = expectedFingerprints?.[secret];
+        if (expected !== undefined && liveSecret.sha256 !== expected) {
+          actions.push({ kind: "write-secret", bot: bot.name, secret, mode: "update" });
+        }
       }
     }
     const desiredSecretNames = new Set(secrets);
-    for (const liveSecret of [...live.secrets].sort(compareText)) {
+    for (const liveSecret of [...liveSecrets.keys()].sort(compareText)) {
       if (!desiredSecretNames.has(liveSecret)) {
         actions.push({ kind: "remove-secret", bot: bot.name, secret: liveSecret });
       }

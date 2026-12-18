@@ -79,7 +79,7 @@ function healthySnapshot(): RuntimeSnapshot {
         adapter: "local",
         placement: "host:worker-1",
         modelPolicy: "shared",
-        secrets: ["provider-key"],
+        secrets: [{ name: "provider-key", sha256: "live-secret-hash" }],
         prompts: {
           charter: { sha256: hashPrompt(SOUL) },
           jobs: [

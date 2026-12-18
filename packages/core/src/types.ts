@@ -66,6 +66,11 @@ export interface SharedModelPolicy {
   model: string;
 }
 
+export interface SharedSecret {
+  name: string;
+  allowBots: string[];
+}
+
 export interface Fold {
   root: string;
   botFiles: string[];
@@ -73,4 +78,5 @@ export interface Fold {
   findings: Finding[];
   ok: boolean;
   sharedModelPolicy?: SharedModelPolicy;
+  sharedSecrets?: SharedSecret[];
 }

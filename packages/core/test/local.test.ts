@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -11,7 +12,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { loadFold, LocalAdapter, PlanError } from "../src/index.ts";
+import { hashSecret, loadFold, LocalAdapter, PlanError } from "../src/index.ts";
 
 const SOUL = "# Charter\n";
 const JOB = "# Job\n";
@@ -63,7 +64,7 @@ test("applies a fold, secures secrets, backs up changes, and converges to no-op"
     writePrompt(foldRoot, "bots/examplebot.yaml", localSpec("examplebot", { secrets: ["provider-key"] }));
     writePrompt(foldRoot, "prompts/SOUL.md", SOUL);
     writePrompt(foldRoot, "prompts/daily-review.md", JOB);
-    writeFileSync(path.join(secretsDir, "provider-key"), SECRET_VALUE);
+    writePrompt(secretsDir, "bots/examplebot/provider-key", SECRET_VALUE);
 
     let now = new Date("2026-12-18T16:00:00Z");
     const adapter = new LocalAdapter({ root: stateRoot, secretsDir, clock: () => now });
@@ -90,7 +91,9 @@ test("applies a fold, secures secrets, backs up changes, and converges to no-op"
 
     const afterCreate = await adapter.inspect();
     assert.equal(afterCreate.bots.length, 1);
-    assert.deepEqual(afterCreate.bots[0].secrets, ["provider-key"]);
+    assert.deepEqual(afterCreate.bots[0].secrets, [
+      { name: "provider-key", sha256: hashSecret(Buffer.from(SECRET_VALUE)) },
+    ]);
     assert.deepEqual(await adapter.verify(fold), []);
 
     const steadyActions = adapter.plan(fold, afterCreate);
@@ -204,5 +207,140 @@ test("rejects applying secrets without a source directory or missing source file
     rmSync(stateRoot, { recursive: true, force: true });
     rmSync(stateRoot2, { recursive: true, force: true });
     rmSync(emptySecretsDir, { recursive: true, force: true });
+  }
+});
+
+test("rotates secrets by fingerprint, scopes shared secrets, and reports redacted status", async () => {
+  const foldRoot = mkdtempSync(path.join(os.tmpdir(), "charterfold-local-secrets-fold-"));
+  const stateRoot = mkdtempSync(path.join(os.tmpdir(), "charterfold-local-secrets-state-"));
+  const secretsDir = mkdtempSync(path.join(os.tmpdir(), "charterfold-local-secrets-src-"));
+  const V1 = "secret-v1-canary-abc";
+  const V2 = "secret-v2-canary-xyz";
+  const SHARED = "shared-org-canary-123";
+  try {
+    writePrompt(foldRoot, "model-policy.yaml", MODEL_POLICY);
+    writePrompt(
+      foldRoot,
+      "secrets.yaml",
+      `apiVersion: secrets/v1alpha1
+kind: SecretsPolicy
+shared:
+  - name: org-token
+    allowBots: [alpha, beta]
+`,
+    );
+    writePrompt(
+      foldRoot,
+      "bots/alpha.yaml",
+      localSpec("alpha", { secrets: ["provider-key", "org-token"] }),
+    );
+    writePrompt(foldRoot, "bots/beta.yaml", localSpec("beta", { secrets: ["org-token"] }));
+    writePrompt(foldRoot, "prompts/SOUL.md", SOUL);
+    writePrompt(foldRoot, "prompts/daily-review.md", JOB);
+    writePrompt(secretsDir, "bots/alpha/provider-key", V1);
+    writePrompt(secretsDir, "shared/org-token", SHARED);
+
+    let now = new Date("2026-12-18T17:00:00Z");
+    const adapter = new LocalAdapter({
+      root: stateRoot,
+      secretsDir,
+      clock: () => now,
+      actor: "tester",
+    });
+    const fold = loadFold(foldRoot);
+    assert.equal(fold.ok, true);
+    assert.deepEqual(fold.sharedSecrets, [{ name: "org-token", allowBots: ["alpha", "beta"] }]);
+
+    const before = await adapter.secretStatus(fold);
+    assert.equal(before.length, 3);
+    assert.equal(
+      before.every((row) => row.status === "missing-runtime" && row.sourceStatus === "present"),
+      true,
+    );
+    assert.equal(
+      before.find((row) => row.bot === "alpha" && row.name === "org-token")?.scope,
+      "shared",
+    );
+
+    await adapter.apply(fold, adapter.plan(fold, await adapter.inspect()));
+    const status = await adapter.secretStatus(fold);
+    assert.equal(
+      status.every((row) => row.status === "in-sync" && row.runtimeStatus === "present"),
+      true,
+    );
+    assert.equal(JSON.stringify(status).includes(V1), false);
+    assert.equal(JSON.stringify(status).includes(SHARED), false);
+    assert.equal(
+      status.find((row) => row.bot === "alpha" && row.name === "provider-key")?.scope,
+      "bot",
+    );
+    const alphaSecret = path.join(stateRoot, "bots", "alpha", "secrets", "org-token");
+    const betaSecret = path.join(stateRoot, "bots", "beta", "secrets", "org-token");
+    assert.equal(readFileSync(alphaSecret, "utf8"), SHARED);
+    assert.equal(readFileSync(betaSecret, "utf8"), SHARED);
+    assert.equal(statSync(alphaSecret).mode & 0o777, 0o600);
+    assert.equal(statSync(path.dirname(alphaSecret)).mode & 0o777, 0o700);
+
+    now = new Date("2026-12-18T17:05:00Z");
+    writePrompt(secretsDir, "bots/alpha/provider-key", V2);
+    const rotating = await adapter.secretStatus(fold);
+    const rotateRow = rotating.find(
+      (row) => row.bot === "alpha" && row.name === "provider-key",
+    );
+    assert.equal(rotateRow?.status, "rotate");
+    assert.equal(rotateRow?.sourceSha256, hashSecret(Buffer.from(V2)));
+    assert.notEqual(rotateRow?.sourceSha256, rotateRow?.runtimeSha256);
+
+    const rotationPlan = adapter.plan(fold, await adapter.inspect());
+    assert.deepEqual(rotationPlan, [
+      { kind: "write-secret", bot: "alpha", secret: "provider-key", mode: "update" },
+      { kind: "no-op", bot: "beta" },
+    ]);
+    const rotationResult = await adapter.apply(fold, rotationPlan);
+    assert.equal(rotationResult.applied, 1);
+    assert.equal(JSON.stringify(rotationResult).includes(V2), false);
+    assert.equal(rotationResult.backups.length, 1);
+    const backupDir = path.join(stateRoot, rotationResult.backups[0]);
+    assert.equal(existsSync(path.join(backupDir, "secrets")), false);
+    assert.deepEqual(readdirSync(backupDir).sort(), ["files", "state.json"]);
+    const rotatedSecret = path.join(
+      stateRoot,
+      "bots",
+      "alpha",
+      "secrets",
+      "provider-key",
+    );
+    assert.equal(readFileSync(rotatedSecret, "utf8"), V2);
+    assert.equal(statSync(rotatedSecret).mode & 0o777, 0o600);
+    assert.equal(readFileSync(betaSecret, "utf8"), SHARED);
+    assert.equal(
+      (await adapter.secretStatus(fold)).find(
+        (row) => row.bot === "alpha" && row.name === "provider-key",
+      )?.status,
+      "in-sync",
+    );
+    const serializedHistory = JSON.stringify(adapter.listHistory());
+    assert.equal(serializedHistory.includes(V1), false);
+    assert.equal(serializedHistory.includes(V2), false);
+    assert.equal(serializedHistory.includes(SHARED), false);
+
+    writePrompt(foldRoot, "bots/beta.yaml", localSpec("beta"));
+    const updatedFold = loadFold(foldRoot);
+    assert.equal(updatedFold.ok, true);
+    const orphanRows = await adapter.secretStatus(updatedFold);
+    const orphan = orphanRows.find((row) => row.bot === "beta" && row.name === "org-token");
+    assert.equal(orphan?.scope, "orphan");
+    assert.equal(orphan?.sourceStatus, "undeclared");
+    assert.equal(orphan?.status, "orphan");
+    assert.deepEqual(adapter.plan(updatedFold, await adapter.inspect()), [
+      { kind: "no-op", bot: "alpha" },
+      { kind: "remove-secret", bot: "beta", secret: "org-token" },
+    ]);
+    await adapter.apply(updatedFold, adapter.plan(updatedFold, await adapter.inspect()));
+    assert.equal(existsSync(betaSecret), false);
+  } finally {
+    rmSync(foldRoot, { recursive: true, force: true });
+    rmSync(stateRoot, { recursive: true, force: true });
+    rmSync(secretsDir, { recursive: true, force: true });
   }
 });

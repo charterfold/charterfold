@@ -2,13 +2,19 @@ export { isValidCron } from "./cron.ts";
 export { compareFindings } from "./findings.ts";
 export { FoldInputError, loadFold } from "./fold.ts";
 export { LocalAdapter } from "./local.ts";
-export { driftFindings, hashPrompt, PlanError, planFold } from "./plan.ts";
+export { driftFindings, hashPrompt, hashSecret, PlanError, planFold } from "./plan.ts";
 export {
   MODEL_POLICY_FILENAME,
   parseModelPolicy,
   resolveModelPolicies,
 } from "./policy.ts";
 export { diffPrompts } from "./prompt.ts";
+export {
+  parseSecretsPolicy,
+  SECRETS_POLICY_FILENAME,
+  secretScopeFor,
+  validateSecretsScopes,
+} from "./secrets.ts";
 export { parseBotSpec } from "./spec.ts";
 export {
   DEFAULT_WATCH_CHECKS,
@@ -29,18 +35,21 @@ export type {
   RuntimeBot,
   RuntimeJob,
   RuntimePrompt,
+  RuntimeSecret,
   RuntimeSnapshot,
   WatchBotSignals,
   WatchKeyStatus,
   WatchRun,
   WatchSignals,
 } from "./adapter.ts";
-export type { LocalAdapterOptions } from "./local.ts";
+export type { LocalAdapterOptions, SecretStatusRow } from "./local.ts";
+export type { ParsedSecretsPolicy } from "./secrets.ts";
 export type {
   EffectiveModelPolicy,
   ModelPolicySource,
   ParsedModelPolicy,
 } from "./policy.ts";
+export type { PlanOptions } from "./plan.ts";
 export type { PromptDiff, PromptDiffOptions, PromptTarget } from "./prompt.ts";
 export type {
   AlertDispatchResult,
@@ -60,4 +69,5 @@ export type {
   ModelPolicy,
   ResolvedPrompt,
   SharedModelPolicy,
+  SharedSecret,
 } from "./types.ts";

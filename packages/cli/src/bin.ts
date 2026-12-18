@@ -36,6 +36,7 @@ Commands:
   history                        Show the local change history
   status [fold]                  Summarize liveness, model/key, run, and drift checks
   watch [fold]                   Run watch checks and dispatch alerts (dry-run by default)
+  secrets [fold]                 Show redacted per-bot/shared secret status and fingerprints
 
 Options:
   --adapter <id>                 Runtime adapter (default: local)
@@ -500,7 +501,8 @@ async function run(argv: string[]): Promise<number> {
     command === "plan" ||
     command === "apply" ||
     command === "status" ||
-    command === "watch"
+    command === "watch" ||
+    command === "secrets"
   ) {
     if (args.length > 1) {
       process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
@@ -533,6 +535,43 @@ async function run(argv: string[]): Promise<number> {
     }
 
     try {
+      if (command === "secrets") {
+        const rows = await adapter.secretStatus(fold);
+        const summary = {
+          total: rows.length,
+          inSync: rows.filter((row) => row.status === "in-sync").length,
+          rotate: rows.filter((row) => row.status === "rotate").length,
+          missingSource: rows.filter((row) => row.status === "missing-source").length,
+          missingRuntime: rows.filter((row) => row.status === "missing-runtime").length,
+          unconfigured: rows.filter((row) => row.status === "unconfigured").length,
+          orphan: rows.filter((row) => row.status === "orphan").length,
+        };
+        if (values.json) {
+          process.stdout.write(
+            `${JSON.stringify(
+              { ok: true, fold: fold.root, adapter: adapter.id, secrets: rows, summary },
+              null,
+              2,
+            )}\n`,
+          );
+        } else {
+          const lines = [
+            `Fold: ${fold.root} (${fold.bots.length} ${fold.bots.length === 1 ? "bot" : "bots"})`,
+          ];
+          for (const row of rows) {
+            const fingerprint = row.sourceSha256 ?? row.runtimeSha256 ?? "-";
+            lines.push(
+              `SECRET ${row.bot}/${row.name} scope=${row.scope} source=${row.sourceStatus} runtime=${row.runtimeStatus} status=${row.status} fp=${fingerprint.slice(0, 12)}`,
+            );
+          }
+          if (rows.length === 0) lines.push("No secrets declared.");
+          lines.push(
+            `SECRETS: ${summary.inSync} in-sync, ${summary.rotate} rotate, ${summary.missingSource} missing-source, ${summary.missingRuntime} missing-runtime, ${summary.unconfigured} unconfigured, ${summary.orphan} orphan`,
+          );
+          process.stdout.write(`${lines.join("\n")}\n`);
+        }
+        return 0;
+      }
       if (command === "status" || command === "watch") {
         let now = new Date();
         if (values.now !== undefined) {

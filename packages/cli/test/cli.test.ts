@@ -115,7 +115,8 @@ monitoring:
   writeFileSync(path.join(foldRoot, "prompts", "SOUL.md"), "# Charter\n");
   writeFileSync(path.join(foldRoot, "prompts", "daily-review.md"), "# Job\n");
   if (options.secrets) {
-    writeFileSync(path.join(secretsDir, "provider-key"), CLI_SECRET);
+    mkdirSync(path.join(secretsDir, "bots", "examplebot"), { recursive: true });
+    writeFileSync(path.join(secretsDir, "bots", "examplebot", "provider-key"), CLI_SECRET);
   }
   return {
     foldRoot,
@@ -322,6 +323,126 @@ test("apply --json applies, secures secrets, and is idempotent", () => {
   }
 });
 
+test("secrets command exposes redacted fingerprints and detects rotation", () => {
+  const fixture = makeLocalFold({ secrets: true });
+  try {
+    const applied = runCli([
+      "apply",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+    ]);
+    assert.equal(applied.status, 0);
+
+    const initial = runCli([
+      "secrets",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--json",
+    ]);
+    assert.equal(initial.status, 0);
+    assert.equal(initial.stdout.includes(CLI_SECRET), false);
+    const payload = JSON.parse(initial.stdout);
+    assert.equal(payload.secrets.length, 1);
+    assert.equal(payload.secrets[0].bot, "examplebot");
+    assert.equal(payload.secrets[0].name, "provider-key");
+    assert.equal(payload.secrets[0].scope, "bot");
+    assert.equal(payload.secrets[0].sourceStatus, "present");
+    assert.equal(payload.secrets[0].runtimeStatus, "present");
+    assert.equal(payload.secrets[0].status, "in-sync");
+    assert.match(payload.secrets[0].sourceSha256, /^[0-9a-f]{64}$/);
+    assert.deepEqual(payload.summary, {
+      total: 1,
+      inSync: 1,
+      rotate: 0,
+      missingSource: 0,
+      missingRuntime: 0,
+      unconfigured: 0,
+      orphan: 0,
+    });
+
+    const human = runCli([
+      "secrets",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+    ]);
+    assert.equal(human.status, 0);
+    assert.match(
+      human.stdout,
+      /SECRET examplebot\/provider-key scope=bot source=present runtime=present status=in-sync fp=[0-9a-f]{12}/,
+    );
+    assert.equal(human.stdout.includes(CLI_SECRET), false);
+
+    const rotated = "cli-rotated-secret-value-2";
+    writeFileSync(
+      path.join(fixture.secretsDir, "bots", "examplebot", "provider-key"),
+      rotated,
+    );
+    const plan = runCli([
+      "plan",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--json",
+    ]);
+    assert.equal(plan.status, 0);
+    assert.equal(plan.stdout.includes(rotated), false);
+    assert.deepEqual(JSON.parse(plan.stdout).actions, [
+      { kind: "write-secret", bot: "examplebot", secret: "provider-key", mode: "update" },
+    ]);
+
+    const rotateStatus = runCli([
+      "secrets",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--json",
+    ]);
+    assert.equal(rotateStatus.status, 0);
+    assert.equal(JSON.parse(rotateStatus.stdout).secrets[0].status, "rotate");
+
+    const applyRotated = runCli([
+      "apply",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--json",
+    ]);
+    assert.equal(applyRotated.status, 0);
+    assert.equal(applyRotated.stdout.includes(rotated), false);
+    assert.equal(JSON.parse(applyRotated.stdout).applied, 1);
+    assert.equal(
+      readFileSync(
+        path.join(fixture.stateRoot, "bots", "examplebot", "secrets", "provider-key"),
+        "utf8",
+      ),
+      rotated,
+    );
+
+    const unconfigured = runCli(["secrets", fixture.foldRoot, "--state", fixture.stateRoot, "--json"]);
+    assert.equal(unconfigured.status, 0);
+    const unconfiguredPayload = JSON.parse(unconfigured.stdout);
+    assert.equal(unconfiguredPayload.secrets[0].sourceStatus, "unconfigured");
+    assert.equal(unconfiguredPayload.secrets[0].status, "unconfigured");
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test("plan and apply reject missing state, unsupported adapters, invalid folds, and missing secrets", () => {
   const fixture = makeLocalFold({ secrets: false });
   const stateRoot = path.join(fixture.stateRoot, "unused");
@@ -359,7 +480,7 @@ test("plan and apply reject missing state, unsupported adapters, invalid folds, 
 
     const missingSource = makeLocalFold({ secrets: true });
     try {
-      rmSync(path.join(missingSource.secretsDir, "provider-key"));
+      rmSync(path.join(missingSource.secretsDir, "bots", "examplebot", "provider-key"));
       const failed = runCli([
         "apply",
         missingSource.foldRoot,

@@ -9,9 +9,10 @@ provisioning, versioned prompt and model governance, and operations monitoring
 built for long-running bots rather than one-off agents.
 
 **Status: pre-alpha.** The site, [design brief](docs/SPEC.md), v0 fold validation
-CLI, `plan`/`apply` with the `local` reference adapter, model policy resolution,
-prompt diff/restore/history, watch checks with dry-run/optional webhook alerts,
-the HTTP API + React console, and the official Docker image are live; live
+CLI, `plan`/`apply` with the `local` reference adapter, per-bot/shared secrets
+with hash-only rotation, model policy resolution, prompt diff/restore/history,
+watch checks with dry-run/optional webhook alerts, the HTTP API + React console,
+and the official Docker image are live; live
 Orca/Docker/SSH adapters, the review-gated prompt agent, provision templates,
 and opt-in shared todo/memory MCP servers are next. Watch the repo or open an
 issue.
@@ -76,7 +77,17 @@ npm run charterfold -- history --state /tmp/charterfold-state
 # Watch checks (liveness/model/keys/runs/drift); alerts are dry-run by default
 npm run charterfold -- status examples/localbot --state /tmp/charterfold-state --json
 npm run charterfold -- watch examples/localbot --state /tmp/charterfold-state
+
+# Redacted secret metadata/fingerprints (values never printed)
+npm run charterfold -- secrets examples/localbot --state /tmp/charterfold-state --secrets-dir /path/to/secrets
 ```
+
+Secrets are per-bot by default and sourced outside the fold under
+`<secretsDir>/bots/<bot>/<name>`; shared secrets require an explicit
+`secrets.yaml` (`shared: [{ name, allowBots }]`) and source at
+`<secretsDir>/shared/<name>`. `plan`/`apply` compare SHA-256 fingerprints to
+detect rotation and report `write-secret` update without ever exposing values;
+`secrets` shows names, scope, presence/status and fingerprints only.
 
 `validate` exits `0` when valid (warnings allowed), `1` on validation errors,
 and `2` on usage or unreadable-input errors. `plan` is read-only; `apply` backs
@@ -119,7 +130,8 @@ docker run --rm -v "$PWD/examples/localbot:/fold:ro" \
   -v charterfold-state:/state \
   ghcr.io/charterfold/charterfold:main apply /fold
 
-# With declared secrets, mount their source files read-only
+# With declared secrets, mount the source tree read-only:
+#   /secrets/bots/<bot>/<name> for per-bot, /secrets/shared/<name> for shared
 docker run --rm -v /path/to/fold:/fold:ro \
   -v charterfold-state:/state -v /path/to/secrets:/secrets:ro \
   ghcr.io/charterfold/charterfold:main apply /fold --secrets-dir /secrets
@@ -168,7 +180,8 @@ npm run dev:console
 ```
 
 API endpoints: `GET /api/health`, `/api/fold`, `/api/validate`, `/api/plan`,
-`/api/prompts`, `/api/watch`, and `POST /api/apply` (explicit confirmation).
+`/api/prompts`, `/api/watch`, `/api/secrets`, and `POST /api/apply` (explicit
+confirmation).
 The console lists bots with effective model policy/source, shows plan actions
 with a review → confirm apply flow, renders prompt diffs, and displays watch
 findings and dry-run alerts, using the Charterfold brand tokens on desktop and

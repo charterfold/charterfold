@@ -88,8 +88,9 @@ export const modelKeyCheck: WatchCheck = {
 
       const live = liveBots.get(bot.name);
       const desiredSecrets = bot.spec.runtime.secrets ?? [];
+      const liveSecretNames = new Set(live?.secrets.map((secret) => secret.name) ?? []);
       for (const secret of desiredSecrets) {
-        const snapshotMissing = live !== undefined && !live.secrets.includes(secret);
+        const snapshotMissing = live !== undefined && !liveSecretNames.has(secret);
         const signalMissing =
           signal?.keys !== undefined &&
           !signal.keys.some((key) => key.name === secret && key.present);

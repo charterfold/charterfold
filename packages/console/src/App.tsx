@@ -89,6 +89,23 @@ interface ApplyResponse {
   backups: string[];
 }
 
+interface SecretRow {
+  bot: string;
+  name: string;
+  scope: string;
+  sourceStatus: string;
+  runtimeStatus: string;
+  status: string;
+  sourceSha256: string | null;
+  runtimeSha256: string | null;
+}
+
+interface SecretsResponse {
+  ok: boolean;
+  secrets: SecretRow[];
+  summary: { total: number; inSync: number; rotate: number; missingSource: number; orphan: number };
+}
+
 async function getJson<T>(url: string): Promise<T> {
   const response = await fetch(url);
   const data = (await response.json().catch(() => null)) as (T & { error?: string }) | null;
@@ -130,6 +147,7 @@ export default function App() {
   const [plan, setPlan] = useState<PlanResponse | null>(null);
   const [prompts, setPrompts] = useState<PromptsResponse | null>(null);
   const [watch, setWatch] = useState<WatchResponse | null>(null);
+  const [secrets, setSecrets] = useState<SecretsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -143,18 +161,21 @@ export default function App() {
       const foldData = await getJson<FoldResponse>("/api/fold");
       setFold(foldData);
       if (foldData.ok) {
-        const [planData, promptData, watchData] = await Promise.all([
+        const [planData, promptData, watchData, secretData] = await Promise.all([
           getJson<PlanResponse>("/api/plan"),
           getJson<PromptsResponse>("/api/prompts"),
           getJson<WatchResponse>("/api/watch"),
+          getJson<SecretsResponse>("/api/secrets"),
         ]);
         setPlan(planData);
         setPrompts(promptData);
         setWatch(watchData);
+        setSecrets(secretData);
       } else {
         setPlan(null);
         setPrompts(null);
         setWatch(null);
+        setSecrets(null);
       }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -318,6 +339,37 @@ export default function App() {
                     </article>
                   ))}
                 </div>
+              )}
+            </section>
+
+            <section className="panel" id="secrets">
+              <div className="panel-head">
+                <h2>Secrets</h2>
+                <span className="count">{secrets?.summary.total ?? 0} declared</span>
+              </div>
+              {secrets !== null && secrets.secrets.length === 0 && (
+                <p className="muted">No secrets declared.</p>
+              )}
+              {secrets !== null && secrets.secrets.length > 0 && (
+                <ul className="secret-list">
+                  {secrets.secrets.map((row, index) => (
+                    <li className="secret-row" key={index}>
+                      <div>
+                        <strong>
+                          {row.bot}/{row.name}
+                        </strong>
+                        <span className="source">{row.scope}</span>
+                      </div>
+                      <span>
+                        source {row.sourceStatus} · runtime {row.runtimeStatus}
+                      </span>
+                      <span className={`badge status-${row.status}`}>{row.status}</span>
+                      <code>
+                        {row.sourceSha256?.slice(0, 12) ?? row.runtimeSha256?.slice(0, 12) ?? "—"}
+                      </code>
+                    </li>
+                  ))}
+                </ul>
               )}
             </section>
 

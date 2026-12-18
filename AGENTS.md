@@ -32,6 +32,15 @@ message here.
   (`apiVersion: policy/v1alpha1`, `kind: ModelPolicy`, `shared.model`); explicit
   `{ model }` exceptions win with source `bot-exception`. Keep `model-policy.yaml`
   in test fixtures that use shared policies.
+- **Secrets are per-bot by default; shared use is explicit.** Bot specs list
+  secret names only. `secrets.yaml` (`secrets/v1alpha1` / `SecretsPolicy` /
+  `shared: [{ name, allowBots }]`) opts shared names in for an explicit bot
+  allow list; duplicate non-shared names error `secret.name-conflict`, sharing
+  outside allowBots errors `secret.not-allowed`. Local sources live under
+  `<secretsDir>/bots/<bot>/<name>` or `<secretsDir>/shared/<name>`; snapshots
+  store only `{ name, sha256 }` fingerprints and rotation plans emit
+  `write-secret` update. Never expose values in backups/history/plan/apply/logs/
+  CLI/API/console/errors — tests use canary values to enforce this.
 - **Prompt restores and history are auditable and secret-free.** `prompt diff`
   compares desired vs live `readPrompt` content via SHA-256/patch; `prompt restore`
   only restores from `backups/<bot>/` (latest by default), never touches secrets,
@@ -96,9 +105,9 @@ Dockerfile               Node 26 runtime image (non-root node user, /state defau
   building; the console is served by the server from `packages/console/dist`.
 - **Only the `local` reference adapter is wired to `plan`/`apply` today.** Live
   Orca transport is deferred to issue #8 (`left-undone`); Docker/SSH runtime
-  adapters to #9; secret rotation to #10. The local adapter state root stores
-  `bots/`, `files/`, `secrets/` and `backups/`; it applies secrets from
-  `--secrets-dir` and tracks presence only.
+  adapters to #9. The local adapter state root stores `bots/`, `files/`,
+  `secrets/` and `backups/`; it resolves per-bot/shared secret sources from
+  `--secrets-dir` and compares hash-only fingerprints for rotation.
 - **The Docker image publishes from `main` only.** `.github/workflows/ghcr-publish.yml`
   builds `linux/amd64` + `linux/arm64`, pushes `ghcr.io/charterfold/charterfold`
   with `latest`, `main` and `sha-<short>` tags, and attaches provenance using

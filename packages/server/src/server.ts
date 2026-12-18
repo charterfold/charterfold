@@ -201,6 +201,7 @@ async function handleRequest(
     pathname === "/api/plan" ||
     pathname === "/api/prompts" ||
     pathname === "/api/watch" ||
+    pathname === "/api/secrets" ||
     pathname === "/api/apply"
   ) {
     if (pathname === "/api/apply" ? method !== "POST" : method !== "GET") {
@@ -272,6 +273,21 @@ async function handleRequest(
         missingDesired: diffs.filter((diff) => diff.status === "missing-desired").length,
       };
       sendJson(res, 200, { ok: true, diffs, summary });
+      return;
+    }
+
+    if (pathname === "/api/secrets") {
+      const rows = await adapter.secretStatus(fold);
+      const summary = {
+        total: rows.length,
+        inSync: rows.filter((row) => row.status === "in-sync").length,
+        rotate: rows.filter((row) => row.status === "rotate").length,
+        missingSource: rows.filter((row) => row.status === "missing-source").length,
+        missingRuntime: rows.filter((row) => row.status === "missing-runtime").length,
+        unconfigured: rows.filter((row) => row.status === "unconfigured").length,
+        orphan: rows.filter((row) => row.status === "orphan").length,
+      };
+      sendJson(res, 200, { ok: true, secrets: rows, summary });
       return;
     }
 

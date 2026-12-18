@@ -145,7 +145,7 @@ test("plans updates, removals, and missing secrets deterministically", () => {
             adapter: "local",
             placement: "host:old",
             modelPolicy: { model: "provider/old-model" },
-            secrets: ["stale-secret"],
+            secrets: [{ name: "stale-secret", sha256: "old-hash" }],
             prompts: {
               charter: { sha256: "old-charter" },
               jobs: [

@@ -3,8 +3,20 @@ import path from "node:path";
 import { parseDocument } from "yaml";
 import { compareFindings } from "./findings.ts";
 import { MODEL_POLICY_FILENAME, parseModelPolicy } from "./policy.ts";
+import {
+  parseSecretsPolicy,
+  SECRETS_POLICY_FILENAME,
+  validateSecretsScopes,
+} from "./secrets.ts";
 import { parseBotSpec } from "./spec.ts";
-import type { Finding, Fold, LoadedBot, ResolvedPrompt, SharedModelPolicy } from "./types.ts";
+import type {
+  Finding,
+  Fold,
+  LoadedBot,
+  ResolvedPrompt,
+  SharedModelPolicy,
+  SharedSecret,
+} from "./types.ts";
 import { compareText, isOutside } from "./util.ts";
 
 export class FoldInputError extends Error {
@@ -358,6 +370,65 @@ export function loadFold(rootInput: string): Fold {
     });
   }
 
+  let sharedSecrets: SharedSecret[] = [];
+  const secretsPolicyFile = path.join(root, SECRETS_POLICY_FILENAME);
+  if (existsSync(secretsPolicyFile)) {
+    let source: string | undefined;
+    try {
+      source = readFileSync(secretsPolicyFile, "utf8");
+    } catch (error) {
+      findings.push({
+        code: "secrets.read-error",
+        severity: "error",
+        field: SECRETS_POLICY_FILENAME,
+        message: `Cannot read ${SECRETS_POLICY_FILENAME}: ${errorMessage(error)}`,
+      });
+    }
+    if (source !== undefined) {
+      let document: ReturnType<typeof parseDocument> | undefined;
+      try {
+        document = parseDocument(source, { strict: true });
+      } catch (error) {
+        findings.push({
+          code: "secrets.yaml-error",
+          severity: "error",
+          field: SECRETS_POLICY_FILENAME,
+          message: `Invalid YAML in ${SECRETS_POLICY_FILENAME}: ${errorMessage(error)}`,
+        });
+      }
+      if (document !== undefined) {
+        if (document.errors.length > 0) {
+          for (const yamlError of document.errors) {
+            findings.push({
+              code: "secrets.yaml-error",
+              severity: "error",
+              field: SECRETS_POLICY_FILENAME,
+              message: `Invalid YAML in ${SECRETS_POLICY_FILENAME}: ${yamlError.message}`,
+            });
+          }
+        } else {
+          let rawPolicy: unknown = undefined;
+          try {
+            rawPolicy = document.toJS();
+          } catch (error) {
+            findings.push({
+              code: "secrets.yaml-error",
+              severity: "error",
+              field: SECRETS_POLICY_FILENAME,
+              message: `Invalid YAML in ${SECRETS_POLICY_FILENAME}: ${errorMessage(error)}`,
+            });
+          }
+          if (rawPolicy !== undefined) {
+            const parsed = parseSecretsPolicy(rawPolicy);
+            findings.push(...parsed.findings);
+            sharedSecrets = parsed.sharedSecrets;
+          }
+        }
+      }
+    }
+  }
+  validateSecretsScopes(bots, sharedSecrets, findings);
+
   findings.sort(compareFindings);
 
   const fold: Fold = {
@@ -368,5 +439,6 @@ export function loadFold(rootInput: string): Fold {
     ok: !findings.some((finding) => finding.severity === "error"),
   };
   if (sharedModelPolicy !== undefined) fold.sharedModelPolicy = sharedModelPolicy;
+  if (sharedSecrets.length > 0) fold.sharedSecrets = sharedSecrets;
   return fold;
 }

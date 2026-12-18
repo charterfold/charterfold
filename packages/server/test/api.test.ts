@@ -79,8 +79,7 @@ test("serves fold, plan, prompt diff, watch, and explicit apply without leaking 
     writeFile(foldRoot, "bots/examplebot.yaml", SPEC);
     writeFile(foldRoot, "prompts/SOUL.md", "# Charter\n");
     writeFile(foldRoot, "prompts/daily-review.md", "# Job\n");
-    mkdirSync(secretsDir, { recursive: true });
-    writeFileSync(path.join(secretsDir, "provider-key"), SECRET_VALUE);
+    writeFile(secretsDir, "bots/examplebot/provider-key", SECRET_VALUE);
 
     const health = await request(handle.base, "/api/health");
     assert.equal(health.status, 200);
@@ -152,6 +151,50 @@ test("serves fold, plan, prompt diff, watch, and explicit apply without leaking 
 
     const planAfter = await request(handle.base, "/api/plan");
     assert.equal((planAfter.body.summary as { changes: number }).changes, 0);
+
+    const secretsInSync = await request(handle.base, "/api/secrets");
+    assert.equal(secretsInSync.status, 200);
+    assert.equal(secretsInSync.text.includes(SECRET_VALUE), false);
+    const secretRows = secretsInSync.body.secrets as Array<Record<string, unknown>>;
+    assert.equal(secretRows.length, 1);
+    assert.equal(secretRows[0].bot, "examplebot");
+    assert.equal(secretRows[0].scope, "bot");
+    assert.equal(secretRows[0].status, "in-sync");
+    assert.match(String(secretRows[0].sourceSha256), /^[0-9a-f]{64}$/);
+    assert.match(String(secretRows[0].runtimeSha256), /^[0-9a-f]{64}$/);
+
+    const ROTATED = "api-rotated-secret-value";
+    writeFile(secretsDir, "bots/examplebot/provider-key", ROTATED);
+    const rotatePlan = await request(handle.base, "/api/plan");
+    assert.equal(rotatePlan.text.includes(ROTATED), false);
+    assert.deepEqual(rotatePlan.body.actions, [
+      { kind: "write-secret", bot: "examplebot", secret: "provider-key", mode: "update" },
+    ]);
+    const rotateStatus = await request(handle.base, "/api/secrets");
+    assert.equal(rotateStatus.text.includes(ROTATED), false);
+    assert.equal((rotateStatus.body.secrets as Array<{ status: string }>)[0].status, "rotate");
+    const rotatedApply = await request(handle.base, "/api/apply", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true }),
+    });
+    assert.equal(rotatedApply.status, 200);
+    assert.equal(rotatedApply.body.applied, 1);
+    assert.equal(rotatedApply.text.includes(ROTATED), false);
+    assert.equal(rotatedApply.text.includes(SECRET_VALUE), false);
+    assert.equal(
+      (await request(handle.base, "/api/secrets")).body.secrets instanceof Array,
+      true,
+    );
+    assert.equal(
+      ((await request(handle.base, "/api/secrets")).body.secrets as Array<{ status: string }>)[0]
+        .status,
+      "in-sync",
+    );
+    assert.equal(
+      ((await request(handle.base, "/api/plan")).body.summary as { changes: number }).changes,
+      0,
+    );
 
     writeFileSync(
       path.join(stateRoot, "watch.json"),
