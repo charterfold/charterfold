@@ -74,6 +74,7 @@ message here.
 
 ```
 docs/SPEC.md             Design brief and contracts (source of truth)
+scripts/dev.ts           Parallel API + console dev runner (`npm run dev`)
 packages/core/src/       @charterfold/core — spec schema, fold loader, validation, adapters, watch
 packages/cli/src/        charterfold CLI (Node util.parseArgs, --json output)
 packages/server/src/     @charterfold/server — Node 26 node:http JSON API + static console serving
@@ -103,6 +104,13 @@ Dockerfile               Node 26 runtime image (non-root node user, /state defau
   prompts/watch/apply all derive from core. Console never reimplements validation.
 - **Root `npm run build` builds site + console.** CI/Pages depend on both
   building; the console is served by the server from `packages/console/dist`.
+- **Dev entry points:** `npm run dev` (`scripts/dev.ts`) runs the API server and
+  console Vite dev server in parallel with prefixed output and signal cleanup
+  (default fold `examples/localbot`, state `.charterfold/state` — gitignored);
+  `npm run dev:docs` runs the landing/docs site; `npm run dev:console` and
+  `npm run server` run each alone. Extra `npm run dev -- <args>` go to the API
+  server; set `CHARTERFOLD_DEV_FOLD`/`CHARTERFOLD_DEV_STATE`/
+  `CHARTERFOLD_DEV_SECRETS_DIR` to override dev defaults.
 - **Only the `local` reference adapter is wired to `plan`/`apply` today.** Live
   Orca transport is deferred to issue #8 (`left-undone`); Docker/SSH runtime
   adapters to #9. The local adapter state root stores `bots/`, `files/`,

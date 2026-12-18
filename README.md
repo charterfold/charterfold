@@ -54,6 +54,9 @@ The design brief and contracts live in [`docs/SPEC.md`](docs/SPEC.md).
 
 ```sh
 npm install
+npm run dev        # API + console in parallel (fold: examples/localbot, state: .charterfold/state)
+npm run dev:docs   # landing/docs site only
+npm run dev:console # console only (API server must run separately)
 npm test
 npm run typecheck
 npm run build
@@ -171,13 +174,24 @@ secret values; `POST /api/apply` requires an explicit `{"confirm": true}` body.
 ```sh
 npm run build   # builds the site and the console
 
-# Serve API + built console at http://127.0.0.1:8787
-npm run server -- --fold examples/localbot --state /tmp/charterfold-state --port 8787
+# API + console dev servers in parallel (Vite proxies /api to the API server)
+npm run dev
 
-# Console development (Vite proxies /api to the server)
-npm run server -- --fold examples/localbot --state /tmp/charterfold-state &
+# Individual processes or production-like built console
+npm run server -- --fold examples/localbot --state /tmp/charterfold-state --port 8787
 npm run dev:console
+
+# Landing/docs site
+npm run dev:docs
 ```
+
+`npm run dev` serves the API on `http://127.0.0.1:8787` and the console Vite dev
+server (usually `http://localhost:5173`), defaulting to `examples/localbot` and
+`.charterfold/state`; override with `--fold`, `--state`, or env vars
+`CHARTERFOLD_DEV_FOLD`, `CHARTERFOLD_DEV_STATE`, `CHARTERFOLD_DEV_SECRETS_DIR`.
+Extra arguments passed to `npm run dev -- ...` go to the API server. The API has
+no authentication/RBAC in v0, so keep it on loopback or behind your own
+authenticated reverse proxy.
 
 API endpoints: `GET /api/health`, `/api/fold`, `/api/validate`, `/api/plan`,
 `/api/prompts`, `/api/watch`, `/api/secrets`, and `POST /api/apply` (explicit
@@ -196,9 +210,9 @@ GitHub Actions builds it and deploys it to GitHub Pages on pushes to `main`.
 
 ```sh
 npm install
-npm run dev        # local dev server
+npm run dev:docs   # local docs/site dev server
 npm run typecheck
-npm run build      # writes dist/
+npm run build      # writes dist/ (site + console)
 ```
 
 `site/public/CNAME` contains `charterfold.dev`. Cloudflare DNS points the apex
