@@ -30,7 +30,12 @@ import type {
 import { mcpRuntimeConfigForBot } from "./mcp.ts";
 import { driftFindings, hashPrompt, hashSecret, PlanError, planFold } from "./plan.ts";
 import { secretScopeFor } from "./secrets.ts";
-import type { Fold, McpRuntimeConfig, ModelPolicy } from "./types.ts";
+import type {
+  Fold,
+  McpRuntimeConfig,
+  ModelPolicy,
+  RuntimeSecretBinding,
+} from "./types.ts";
 import { compareText, isOutside } from "./util.ts";
 
 interface LocalJobState {
@@ -66,6 +71,7 @@ export interface SecretStatusRow {
   runtimeStatus: "present" | "missing";
   runtimeSha256: string | null;
   status: "in-sync" | "rotate" | "missing-source" | "missing-runtime" | "unconfigured" | "orphan";
+  binding?: RuntimeSecretBinding;
 }
 
 function errorMessage(error: unknown): string {
@@ -438,7 +444,7 @@ export class LocalAdapter implements Adapter {
         else if (runtimeStatus === "missing") status = "missing-runtime";
         else if (sourceSha256 === runtimeSha256) status = "in-sync";
         else status = "rotate";
-        rows.push({
+        const row: SecretStatusRow = {
           bot: bot.name,
           name,
           scope,
@@ -447,7 +453,10 @@ export class LocalAdapter implements Adapter {
           runtimeStatus,
           runtimeSha256,
           status,
-        });
+        };
+        const binding = bot.spec.runtime.secretBindings?.find((entry) => entry.secret === name);
+        if (binding !== undefined) row.binding = { ...binding };
+        rows.push(row);
       }
     }
     const sortedLive = [...snapshot.bots].sort((a, b) => compareText(a.name, b.name));

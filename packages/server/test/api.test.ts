@@ -28,6 +28,17 @@ runtime:
   placement: host:worker-1
   secrets:
     - provider-key
+  image:
+    recipe: example-runtime
+  ports:
+    - publish: 8787
+      target: 8787
+  secretBindings:
+    - secret: provider-key
+      targetDir: /run/secrets
+      fileName: provider_key
+      consumer: env-at-startup
+      envName: PROVIDER_API_KEY
 modelPolicy: shared
 prompts:
   charter: prompts/SOUL.md
@@ -97,6 +108,22 @@ test("serves fold, plan, prompt diff, watch, and explicit apply without leaking 
     assert.equal(bots[0].policySource, "shared");
     assert.deepEqual(bots[0].secrets, ["provider-key"]);
     assert.deepEqual(bots[0].jobs, [{ name: "daily-review", schedule: "0 10 * * *" }]);
+    assert.deepEqual(bots[0].secretBindings, [
+      {
+        secret: "provider-key",
+        targetDir: "/run/secrets",
+        fileName: "provider_key",
+        readOnly: true,
+        consumer: "env-at-startup",
+        envName: "PROVIDER_API_KEY",
+      },
+    ]);
+    assert.deepEqual((bots[0].runtime as Record<string, unknown>).image, {
+      recipe: "example-runtime",
+    });
+    assert.deepEqual((bots[0].runtime as Record<string, unknown>).ports, [
+      { publish: 8787, target: 8787, protocol: "tcp" },
+    ]);
 
     const validation = await request(handle.base, "/api/validate");
     assert.equal(validation.status, 200);
@@ -163,6 +190,14 @@ test("serves fold, plan, prompt diff, watch, and explicit apply without leaking 
     assert.equal(secretRows[0].status, "in-sync");
     assert.match(String(secretRows[0].sourceSha256), /^[0-9a-f]{64}$/);
     assert.match(String(secretRows[0].runtimeSha256), /^[0-9a-f]{64}$/);
+    assert.deepEqual(secretRows[0].binding, {
+      secret: "provider-key",
+      targetDir: "/run/secrets",
+      fileName: "provider_key",
+      readOnly: true,
+      consumer: "env-at-startup",
+      envName: "PROVIDER_API_KEY",
+    });
 
     const ROTATED = "api-rotated-secret-value";
     writeFile(secretsDir, "bots/examplebot/provider-key", ROTATED);

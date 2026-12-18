@@ -176,6 +176,56 @@ mcp:
   `update-mcp` action (with server/disabled names) when it changes or is
   removed, and `verify` reports `drift.mcp-config`.
 
+### Runtime provisioning fields
+
+Optional fields under `runtime` describe a production container deployment
+without executing anything during `validate`/`plan`. Live adapters (#8/#9) will
+consume them; the local reference adapter ignores them with the warning
+`runtime.local-ignored`.
+
+- `runtime.image`: recipe name shorthand or
+  `{ recipe: <name>, override?: { base?: <image-ref>, tools?: [<profile>...] } }`.
+  Recipes are pinned runtime/toolchain definitions; `override.base` replaces the
+  recipe's image reference and `override.tools` replaces its tool-profile list.
+- `runtime.container`: optional container policy — `name`, `hostname`,
+  `instanceId`, non-root `user`, `restart` (`no`/`always`/`on-failure`/
+  `unless-stopped`), `shmSize`, `memoryMax`, `memorySwapMax` (sizes such as
+  `1gb`/`512mb`/`0`), shell-free `command`/`args` (shell interpreters rejected).
+- `runtime.ports`: list of `{ bind?, publish, target, protocol? }` with
+  integers 1–65535, protocol `tcp`/`udp`, duplicate host-binding checks, and
+  host/container parity required for `adapter: orca` (`runtime.port.parity`).
+- `runtime.volumes`: list of `{ type?: "bind"|"volume", source, target, readOnly? }`
+  with absolute container targets, no `..` segments, duplicate-target checks,
+  absolute host paths for bind mounts, and safe identifiers for named volumes.
+- `runtime.env`: non-secret environment mapping with safe env keys and string
+  values without NUL; secrets belong in `secretBindings`, not here.
+- Unknown fields under these mappings produce `runtime.unknown-field`; malformed
+  entries produce stable `runtime.*` findings.
+
+### Secret injection bindings
+
+`runtime.secretBindings` maps declared `runtime.secrets` names onto runtime
+credentials without ever carrying values. Each entry has:
+
+- `secret`: a declared secret name (per-bot or explicitly shared);
+- `targetDir`: absolute container directory, no `..` segments;
+- `fileName`: safe filename without slashes; destination paths must not collide;
+- `readOnly`: must be `true` (default `true`; `false` is rejected);
+- `consumer`: one of
+  - `env-at-startup` with `envName` (read once into process environment by the
+    entrypoint; must not collide with another binding or `runtime.env`);
+  - `wrapper` with optional `wrapperKind` (`gh`, `git`, `gh-git`, default
+    `gh-git`) for on-demand CLI/git credential helpers;
+  - `ssh-deploy-key` with `knownHostsSecret` naming another declared secret.
+
+Only one binding per secret is allowed. Unknown secret refs, duplicate
+destinations, wrong consumer fields, and undeclared/self-referential known-hosts
+secrets produce stable `runtime.secret-binding.*` findings. Generic secret-free
+wrapper/entrypoint templates live in `templates/runtime/`. Secret values are
+never placed in specs, plan/apply JSON, history, logs, errors, API or console;
+`charterfold secrets` and `/api/secrets` include the binding metadata alongside
+fingerprints only.
+
 ### Fold loading
 
 `loadFold(root)` discovers `bots/*.yaml` and `bots/*.yml` sorted by filename,
@@ -222,8 +272,9 @@ charterfold secrets [fold] --state <dir> [--secrets-dir <dir>] [--json]
   Backups are taken before any mutation and reported as paths relative to the
   adapter state root. Each non-empty apply appends a `history.jsonl` entry.
 - `list` prints each bot with adapter, placement, declared policy, effective
-  model, `policySource` (`shared`, `bot-exception`, or `unresolved`), and
-  effective MCP servers/disabled names; `--json` includes `mcp` per bot and
+  model, `policySource` (`shared`, `bot-exception`, or `unresolved`), effective
+  MCP servers/disabled names, and image recipe; `--json` includes `mcp` and
+  `runtime` (image/container/ports/volumes/env/secretBindings) per bot and
   prints `{ ok, fold, bots, summary: { bots, unresolved } }`. Unresolved policy
   exits `1`.
 - `prompt diff` compares desired prompt files with live runtime prompts and
@@ -441,7 +492,10 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    `secrets` status ([#20](https://github.com/charterfold/charterfold/issues/20),
    [#10](https://github.com/charterfold/charterfold/issues/10)); default/per-bot
    MCP server configuration with `npx`/`uvx` command+args and secret env refs
-   ([#19](https://github.com/charterfold/charterfold/issues/19)); live Orca
+   ([#19](https://github.com/charterfold/charterfold/issues/19)); runtime
+   provisioning schema (image recipe/override, container policy, ports, volumes,
+   env) and secret injection bindings ([#23](https://github.com/charterfold/charterfold/issues/23),
+   [#24](https://github.com/charterfold/charterfold/issues/24)); live Orca
    transport ([#8](https://github.com/charterfold/charterfold/issues/8)) and
    Docker/SSH adapters ([#9](https://github.com/charterfold/charterfold/issues/9))
    are left undone.

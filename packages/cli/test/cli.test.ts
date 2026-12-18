@@ -79,7 +79,7 @@ prompts:
 
 const CLI_SECRET = "cli-secret-value-xyz";
 
-function makeLocalFold(options: { secrets?: boolean } = {}) {
+function makeLocalFold(options: { secrets?: boolean; runtimeExtra?: string } = {}) {
   const base = mkdtempSync(path.join(os.tmpdir(), "charterfold-cli-local-"));
   const foldRoot = path.join(base, "fold");
   const stateRoot = path.join(base, "state");
@@ -101,7 +101,7 @@ metadata:
 runtime:
   adapter: local
   placement: host:worker-1
-${secretsLine}modelPolicy: shared
+${options.runtimeExtra ?? ""}${secretsLine}modelPolicy: shared
 prompts:
   charter: prompts/SOUL.md
   jobs:
@@ -501,8 +501,24 @@ test("plan and apply reject missing state, unsupported adapters, invalid folds, 
   }
 });
 
-test("list shows bots with effective model policy, MCP config, and source", () => {
-  const fixture = makeLocalFold();
+test("list shows bots with effective model policy, MCP config, runtime, and source", () => {
+  const fixture = makeLocalFold({
+    secrets: true,
+    runtimeExtra: `  image:
+    recipe: example-runtime
+    override:
+      base: example/runtime:1.2.3
+  ports:
+    - publish: 8787
+      target: 8787
+  secretBindings:
+    - secret: provider-key
+      targetDir: /run/secrets
+      fileName: provider_key
+      consumer: env-at-startup
+      envName: PROVIDER_API_KEY
+`,
+  });
   try {
     writeFileSync(
       path.join(fixture.foldRoot, "mcp.yaml"),
@@ -539,6 +555,23 @@ servers:
           ],
           disabled: [],
         },
+        runtime: {
+          image: {
+            recipe: "example-runtime",
+            override: { base: "example/runtime:1.2.3" },
+          },
+          ports: [{ publish: 8787, target: 8787, protocol: "tcp" }],
+          secretBindings: [
+            {
+              secret: "provider-key",
+              targetDir: "/run/secrets",
+              fileName: "provider_key",
+              readOnly: true,
+              consumer: "env-at-startup",
+              envName: "PROVIDER_API_KEY",
+            },
+          ],
+        },
       },
     ]);
     assert.deepEqual(payload.summary, { bots: 1, unresolved: 0 });
@@ -547,9 +580,30 @@ servers:
     assert.equal(human.status, 0);
     assert.match(
       human.stdout,
-      /BOT examplebot adapter=local placement=host:worker-1 declared=shared effective=provider\/example-model source=shared mcp=filesystem disabled=-/,
+      /BOT examplebot adapter=local placement=host:worker-1 declared=shared effective=provider\/example-model source=shared mcp=filesystem disabled=- image=example-runtime/,
     );
     assert.match(human.stdout, /POLICY: 1 resolved, 0 unresolved/);
+
+    const secrets = runCli([
+      "secrets",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--json",
+    ]);
+    assert.equal(secrets.status, 0);
+    assert.equal(secrets.stdout.includes(CLI_SECRET), false);
+    const secretPayload = JSON.parse(secrets.stdout);
+    assert.deepEqual(secretPayload.secrets[0].binding, {
+      secret: "provider-key",
+      targetDir: "/run/secrets",
+      fileName: "provider_key",
+      readOnly: true,
+      consumer: "env-at-startup",
+      envName: "PROVIDER_API_KEY",
+    });
   } finally {
     fixture.cleanup();
   }

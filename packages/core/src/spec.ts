@@ -1,6 +1,17 @@
 import { isValidCron } from "./cron.ts";
 import { parseMcpServerMap } from "./mcp.ts";
-import type { BotJobSpec, BotSpec, Finding, ModelPolicy } from "./types.ts";
+import { parseRuntimeProvisioning } from "./runtime.ts";
+import type {
+  BotJobSpec,
+  BotSpec,
+  Finding,
+  ModelPolicy,
+  RuntimeContainerSpec,
+  RuntimeImageSpec,
+  RuntimePortSpec,
+  RuntimeSecretBinding,
+  RuntimeVolumeSpec,
+} from "./types.ts";
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
 const ADAPTER_RE = /^[a-z0-9][a-z0-9._-]*$/;
@@ -88,6 +99,12 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
   let adapter = "";
   let placement: string | undefined;
   let secrets: string[] | undefined;
+  let image: RuntimeImageSpec | undefined;
+  let container: RuntimeContainerSpec | undefined;
+  let ports: RuntimePortSpec[] | undefined;
+  let volumes: RuntimeVolumeSpec[] | undefined;
+  let env: Record<string, string> | undefined;
+  let secretBindings: RuntimeSecretBinding[] | undefined;
   if (!isRecord(raw.runtime)) {
     error("spec.runtime", "runtime", "runtime mapping is required");
   } else {
@@ -134,6 +151,18 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
         if (valid) secrets = runtime.secrets.map((secret) => secret as string);
       }
     }
+    const provisioning = parseRuntimeProvisioning(runtime, {
+      adapter,
+      bot: expectedName,
+      declaredSecrets: secrets,
+    });
+    findings.push(...provisioning.findings);
+    image = provisioning.image;
+    container = provisioning.container;
+    ports = provisioning.ports;
+    volumes = provisioning.volumes;
+    env = provisioning.env;
+    secretBindings = provisioning.secretBindings;
   }
 
   let modelPolicy: ModelPolicy | undefined;
@@ -265,7 +294,7 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
     }
   }
 
-  if (findings.length > 0) {
+  if (findings.some((finding) => finding.severity === "error")) {
     return { spec: null, findings };
   }
 
@@ -276,6 +305,12 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
   const runtime: BotSpec["runtime"] = { adapter };
   if (placement !== undefined) runtime.placement = placement;
   if (secrets !== undefined) runtime.secrets = secrets;
+  if (image !== undefined) runtime.image = image;
+  if (container !== undefined) runtime.container = container;
+  if (ports !== undefined) runtime.ports = ports;
+  if (volumes !== undefined) runtime.volumes = volumes;
+  if (env !== undefined) runtime.env = env;
+  if (secretBindings !== undefined) runtime.secretBindings = secretBindings;
 
   const spec: BotSpec = {
     apiVersion: "bots/v1alpha1",

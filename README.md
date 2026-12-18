@@ -96,6 +96,15 @@ Secrets are per-bot by default and sourced outside the fold under
 detect rotation and report `write-secret` update without ever exposing values;
 `secrets` shows names, scope, presence/status and fingerprints only.
 
+Runtime provisioning fields (`runtime.image` recipe + override, `container`,
+`ports`, `volumes`, non-secret `env`, and `secretBindings` for injected
+credentials) are validated and exposed in `list`/API/console today; live
+adapters apply them later ([#8](https://github.com/charterfold/charterfold/issues/8),
+[#9](https://github.com/charterfold/charterfold/issues/9)). The local reference
+adapter warns and ignores provisioning fields (`runtime.local-ignored`). Generic
+secret-free wrapper templates live in
+[`templates/runtime/`](templates/runtime/README.md).
+
 MCP servers are opt-in via `mcp.yaml` defaults and per-bot `mcp.servers`
 overrides/additions/disables (`enabled: false`). Use shell-free `command` +
 `args` arrays (`npx -y <package> ...` or `uvx <package> ...`); these commands
@@ -283,6 +292,7 @@ packages/server/         @charterfold/server — Node 26 JSON API + static conso
 packages/console/        @charterfold/console — React + Vite console (brand tokens, responsive)
 examples/examplebot/     Fictional example fold (orca adapter spec)
 examples/localbot/       Fictional example fold for the local reference adapter
+templates/runtime/       Generic secret-free wrapper/entrypoint templates
 Dockerfile               Node 26 runtime image (non-root, /state volume default)
 .github/workflows/       CI, GHCR publish, and GitHub Pages deploy
 site/                    React + Vite landing/docs site

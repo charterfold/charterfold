@@ -126,7 +126,15 @@ function foldPayload(fold: Fold) {
       policySource: policy?.source ?? "unresolved",
       jobs: bot.spec.prompts.jobs.map((job) => ({ name: job.name, schedule: job.schedule })),
       secrets: bot.spec.runtime.secrets ?? [],
+      secretBindings: bot.spec.runtime.secretBindings ?? [],
       mcp: mcpConfigs.get(bot.name) ?? { servers: [], disabled: [] },
+      runtime: {
+        image: bot.spec.runtime.image ?? null,
+        container: bot.spec.runtime.container ?? null,
+        ports: bot.spec.runtime.ports ?? [],
+        volumes: bot.spec.runtime.volumes ?? [],
+        env: bot.spec.runtime.env ?? {},
+      },
     };
   });
   const errors = fold.findings.filter((finding) => finding.severity === "error").length;

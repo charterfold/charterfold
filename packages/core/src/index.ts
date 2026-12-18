@@ -41,6 +41,7 @@ export {
   secretScopeFor,
   validateSecretsScopes,
 } from "./secrets.ts";
+export { parseRuntimeProvisioning } from "./runtime.ts";
 export { parseBotSpec } from "./spec.ts";
 export {
   DEFAULT_WATCH_CHECKS,
@@ -72,6 +73,10 @@ export type {
 export type { LocalAdapterOptions, SecretStatusRow } from "./local.ts";
 export type { ParsedSecretsPolicy } from "./secrets.ts";
 export type {
+  RuntimeProvisioningParseOptions,
+  RuntimeProvisioningParseResult,
+} from "./runtime.ts";
+export type {
   EffectiveModelPolicy,
   ModelPolicySource,
   ParsedModelPolicy,
@@ -101,6 +106,15 @@ export type {
   McpServerEntry,
   ModelPolicy,
   ResolvedPrompt,
+  RuntimeContainerSpec,
+  RuntimeImageOverride,
+  RuntimeImageSpec,
+  RuntimePortSpec,
+  RuntimeRestartPolicy,
+  RuntimeSecretBinding,
+  RuntimeVolumeSpec,
+  SecretConsumerKind,
+  SecretWrapperKind,
   SharedModelPolicy,
   SharedSecret,
 } from "./types.ts";

@@ -24,6 +24,14 @@ interface McpServerView {
   source: string;
 }
 
+interface RuntimeView {
+  image: { recipe: string; override?: { base?: string; tools?: string[] } } | null;
+  container: Record<string, unknown> | null;
+  ports: Array<{ bind?: string; publish: number; target: number; protocol?: string }>;
+  volumes: Array<{ source: string; target: string; readOnly?: boolean }>;
+  env: Record<string, string>;
+}
+
 interface BotRow {
   name: string;
   file: string;
@@ -34,7 +42,18 @@ interface BotRow {
   policySource: string;
   jobs: Array<{ name: string; schedule: string }>;
   secrets: string[];
+  secretBindings?: Array<{
+    secret: string;
+    targetDir: string;
+    fileName: string;
+    readOnly: boolean;
+    consumer: string;
+    envName?: string;
+    wrapperKind?: string;
+    knownHostsSecret?: string;
+  }>;
   mcp?: { servers: McpServerView[]; disabled: string[] };
+  runtime?: RuntimeView;
 }
 
 interface FoldResponse {
@@ -129,6 +148,16 @@ interface ApplyResponse {
   backups: string[];
 }
 
+interface SecretBindingView {
+  targetDir: string;
+  fileName: string;
+  readOnly: boolean;
+  consumer: string;
+  envName?: string;
+  wrapperKind?: string;
+  knownHostsSecret?: string;
+}
+
 interface SecretRow {
   bot: string;
   name: string;
@@ -138,6 +167,7 @@ interface SecretRow {
   status: string;
   sourceSha256: string | null;
   runtimeSha256: string | null;
+  binding?: SecretBindingView;
 }
 
 interface SecretsResponse {
@@ -175,6 +205,18 @@ async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
   if (data === null) throw new Error(`Invalid JSON response from ${url}`);
   return data;
+}
+
+function secretBindingText(binding: SecretBindingView | undefined): string {
+  if (binding === undefined) return "";
+  const consumer = binding.envName
+    ? `${binding.consumer}(${binding.envName})`
+    : binding.wrapperKind
+      ? `${binding.consumer}(${binding.wrapperKind})`
+      : binding.knownHostsSecret
+        ? `${binding.consumer}(${binding.knownHostsSecret})`
+        : binding.consumer;
+  return `→ ${binding.targetDir}/${binding.fileName} · ${consumer}`;
 }
 
 function formatPolicy(policy: Policy): string {
@@ -626,6 +668,71 @@ export default function App() {
                           ))}
                         </div>
                       )}
+                      {bot.runtime !== undefined &&
+                        (bot.runtime.image !== null ||
+                          bot.runtime.container !== null ||
+                          bot.runtime.ports.length > 0 ||
+                          bot.runtime.volumes.length > 0 ||
+                          Object.keys(bot.runtime.env).length > 0) && (
+                          <div className="mcp">
+                            <div className="mcp-label">Runtime</div>
+                            {bot.runtime.image !== null && (
+                              <div>
+                                image: <code>{bot.runtime.image.recipe}</code>
+                                {bot.runtime.image.override?.base !== undefined && (
+                                  <>
+                                    {" "}
+                                    base override <code>{bot.runtime.image.override.base}</code>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                            {bot.runtime.container !== null && (
+                              <div className="mcp-env">
+                                {Object.entries(bot.runtime.container)
+                                  .filter(([, value]) => value !== undefined)
+                                  .map(([key, value]) => (
+                                    <span key={key}>
+                                      <code>{key}</code>={String(value)}
+                                    </span>
+                                  ))}
+                              </div>
+                            )}
+                            {bot.runtime.ports.length > 0 && (
+                              <div className="mcp-env">
+                                {bot.runtime.ports.map((port, index) => (
+                                  <span key={index}>
+                                    <code>
+                                      {port.bind ? `${port.bind}:` : ""}
+                                      {port.publish}:{port.target}/{port.protocol ?? "tcp"}
+                                    </code>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {bot.runtime.volumes.length > 0 && (
+                              <div className="mcp-env">
+                                {bot.runtime.volumes.map((volume, index) => (
+                                  <span key={index}>
+                                    <code>
+                                      {volume.source}:{volume.target}
+                                      {volume.readOnly ? ":ro" : ""}
+                                    </code>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {Object.keys(bot.runtime.env).length > 0 && (
+                              <div className="mcp-env">
+                                {Object.entries(bot.runtime.env).map(([key, value]) => (
+                                  <span key={key}>
+                                    <code>{key}</code>={value}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       {bot.mcp !== undefined &&
                         (bot.mcp.servers.length > 0 || bot.mcp.disabled.length > 0) && (
                           <div className="mcp">
@@ -746,6 +853,9 @@ export default function App() {
                       <code>
                         {row.sourceSha256?.slice(0, 12) ?? row.runtimeSha256?.slice(0, 12) ?? "—"}
                       </code>
+                      {secretBindingText(row.binding) !== "" && (
+                        <code>{secretBindingText(row.binding)}</code>
+                      )}
                     </li>
                   ))}
                 </ul>

@@ -55,6 +55,59 @@ export interface McpRuntimeConfig {
   disabled: string[];
 }
 
+export interface RuntimeImageOverride {
+  base?: string;
+  tools?: string[];
+}
+
+export interface RuntimeImageSpec {
+  recipe: string;
+  override?: RuntimeImageOverride;
+}
+
+export type RuntimeRestartPolicy = "no" | "always" | "on-failure" | "unless-stopped";
+
+export interface RuntimeContainerSpec {
+  name?: string;
+  hostname?: string;
+  instanceId?: string;
+  user?: string;
+  restart?: RuntimeRestartPolicy;
+  shmSize?: string;
+  memoryMax?: string;
+  memorySwapMax?: string;
+  command?: string;
+  args?: string[];
+}
+
+export interface RuntimePortSpec {
+  bind?: string;
+  publish: number;
+  target: number;
+  protocol?: "tcp" | "udp";
+}
+
+export interface RuntimeVolumeSpec {
+  type?: "bind" | "volume";
+  source: string;
+  target: string;
+  readOnly?: boolean;
+}
+
+export type SecretConsumerKind = "env-at-startup" | "wrapper" | "ssh-deploy-key";
+export type SecretWrapperKind = "gh" | "git" | "gh-git";
+
+export interface RuntimeSecretBinding {
+  secret: string;
+  targetDir: string;
+  fileName: string;
+  readOnly: boolean;
+  consumer: SecretConsumerKind;
+  envName?: string;
+  wrapperKind?: SecretWrapperKind;
+  knownHostsSecret?: string;
+}
+
 export interface BotSpec {
   apiVersion: "bots/v1alpha1";
   kind: "Bot";
@@ -67,6 +120,12 @@ export interface BotSpec {
     adapter: string;
     placement?: string;
     secrets?: string[];
+    image?: RuntimeImageSpec;
+    container?: RuntimeContainerSpec;
+    ports?: RuntimePortSpec[];
+    volumes?: RuntimeVolumeSpec[];
+    env?: Record<string, string>;
+    secretBindings?: RuntimeSecretBinding[];
   };
   modelPolicy: ModelPolicy;
   prompts: {

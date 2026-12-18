@@ -41,6 +41,18 @@ message here.
   store only `{ name, sha256 }` fingerprints and rotation plans emit
   `write-secret` update. Never expose values in backups/history/plan/apply/logs/
   CLI/API/console/errors — tests use canary values to enforce this.
+- **Runtime provisioning schema is declarative and validated only.** `runtime`
+  optionally carries `image` (recipe + `override.base`/`override.tools`),
+  `container` (non-root user, restart, sizes, shell-free command/args),
+  `ports` (Orca adapter requires host/container parity), `volumes`, non-secret
+  `env`, and `secretBindings`. Bindings map declared secret names to
+  `targetDir`/`fileName`/`readOnly: true` and consumers `env-at-startup`
+  (unique `envName`), `wrapper` (`gh`/`git`/`gh-git`), or `ssh-deploy-key`
+  (`knownHostsSecret` must be another declared secret). Secret values never go
+  in any provisioning field; local adapter ignores provisioning fields with a
+  `runtime.local-ignored` warning. Source layout stays
+  `<secretsDir>/bots/<bot>/<name>` / `<secretsDir>/shared/<name>`; generic
+  wrapper templates live in `templates/runtime/`.
 - **MCP servers are opt-in config only; commands never run on the host.**
   `mcp.yaml` (`mcp/v1alpha1` / `McpConfig` / `servers`) defines defaults and
   `bots/<name>.yaml` `mcp.servers` overrides/adds/disables (`enabled: false`).

@@ -239,6 +239,14 @@ function printList(fold: Fold, json: boolean, modelPolicies: ReturnType<typeof r
       effectiveModel: policy.model,
       policySource: policy.source,
       mcp,
+      runtime: {
+        image: bot?.spec.runtime.image,
+        container: bot?.spec.runtime.container,
+        ports: bot?.spec.runtime.ports,
+        volumes: bot?.spec.runtime.volumes,
+        env: bot?.spec.runtime.env,
+        secretBindings: bot?.spec.runtime.secretBindings,
+      },
     };
   });
   const unresolved = rows.filter((row) => row.policySource === "unresolved").length;
@@ -263,7 +271,7 @@ function printList(fold: Fold, json: boolean, modelPolicies: ReturnType<typeof r
       const placement = row.placement ?? "-";
       const effective = row.effectiveModel ?? "UNRESOLVED";
       lines.push(
-        `BOT ${row.name} adapter=${row.adapter} placement=${placement} declared=${describePolicy(row.declared)} effective=${effective} source=${row.policySource} mcp=${row.mcp.servers.map((server) => server.name).join(",") || "-"} disabled=${row.mcp.disabled.join(",") || "-"}`,
+        `BOT ${row.name} adapter=${row.adapter} placement=${placement} declared=${describePolicy(row.declared)} effective=${effective} source=${row.policySource} mcp=${row.mcp.servers.map((server) => server.name).join(",") || "-"} disabled=${row.mcp.disabled.join(",") || "-"} image=${row.runtime.image?.recipe ?? "-"}`,
       );
     }
     lines.push(
@@ -570,8 +578,12 @@ async function run(argv: string[]): Promise<number> {
           ];
           for (const row of rows) {
             const fingerprint = row.sourceSha256 ?? row.runtimeSha256 ?? "-";
+            const bindingText =
+              row.binding !== undefined
+                ? ` binding=${row.binding.targetDir}/${row.binding.fileName}:${row.binding.consumer}`
+                : "";
             lines.push(
-              `SECRET ${row.bot}/${row.name} scope=${row.scope} source=${row.sourceStatus} runtime=${row.runtimeStatus} status=${row.status} fp=${fingerprint.slice(0, 12)}`,
+              `SECRET ${row.bot}/${row.name} scope=${row.scope} source=${row.sourceStatus} runtime=${row.runtimeStatus} status=${row.status} fp=${fingerprint.slice(0, 12)}${bindingText}`,
             );
           }
           if (rows.length === 0) lines.push("No secrets declared.");
