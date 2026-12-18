@@ -1,0 +1,294 @@
+const REPO = "https://github.com/charterfold/charterfold";
+const NPM = "https://www.npmjs.com/org/charterfold";
+
+const pillars = [
+  {
+    n: "01",
+    title: "Provision",
+    body: "Declare a bot once. Charterfold plans and applies an isolated runtime: its container, port, state, schedules and mode-0600 secret files. No hand-built Dockerfiles per bot, no copied keys.",
+    points: ["Declarative Bot specs", "Isolated containers + file secrets", "plan → apply → verify"],
+  },
+  {
+    n: "02",
+    title: "Prompt",
+    body: "Keep every bot's charter and job prompts versioned, reviewed and aligned. Edit with diffs and rollback, or let the prompt agent inspect and propose batch rewrites — one request per bot, reviewed before apply.",
+    points: ["Versioned charters + automation prompts", "Bulk review / rewrite with approval", "One shared model policy + drift visibility"],
+  },
+  {
+    n: "03",
+    title: "Watch",
+    body: "Know when a bot stops being healthy before its work silently rots. Charterfold watches the things generic uptime checks miss: stale dispatched runs, key/model mismatches, prompt drift and secret permissions.",
+    points: ["Liveness + model catalog / key checks", "Stale runs + run history", "Charter ↔ job prompt drift alerts"],
+  },
+];
+
+const concepts = [
+  ["Bot", "A named, always-on agent identity: purpose, repo, GitHub identity, runtime and prompts."],
+  ["Charter", "The bot's SOUL.md — its behavioural charter and guardrails."],
+  ["Jobs", "Scheduled prompts that run inside the bot's container, each with its own cadence and checks."],
+  ["Fold", "A managed group of bots on one or more hosts — the flock you tend."],
+  ["Adapter", "How Charterfold talks to a runtime: Orca first, then Docker/SSH and more."],
+  ["Drift", "The difference between what you declared and what is actually running."],
+];
+
+const roadmap = [
+  { phase: "Now", items: ["Name, org, domain", "Public landing + docs scaffold", "Design brief"] },
+  { phase: "MVP", items: ["Bot spec + plan/apply", "Docker/SSH + Orca adapters", "Prompt library + shared model policy", "Liveness, runs + drift monitors"] },
+  { phase: "Later", items: ["GitOps reconciliation", "Prompt evals + smoke runs", "Kubernetes adapter", "Cost & budget alerts"] },
+];
+
+const specExample = `apiVersion: bots/v1alpha1
+kind: Bot
+metadata:
+  name: examplebot
+  repo: example/examplebot
+  githubIdentity: examplebot
+runtime:
+  adapter: orca
+  placement: host:worker-1
+modelPolicy: shared
+prompts:
+  charter: prompts/SOUL.md
+  jobs:
+    - name: existing-issue-work
+      schedule: "0 10 * * *"
+      prompt: prompts/existing-issue-work.md
+monitoring:
+  staleRunMinutes: 360
+  alerts: [webhook:ops]`;
+
+export default function App() {
+  return (
+    <div className="page">
+      <header className="site-header">
+        <a className="wordmark" href="#top" aria-label="Charterfold home">
+          charterfold
+        </a>
+        <nav aria-label="Primary">
+          <a href="#brief">Brief</a>
+          <a href="#pillars">What it does</a>
+          <a href="#docs">Docs</a>
+          <a href="#roadmap">Roadmap</a>
+          <a className="nav-ext" href={REPO} target="_blank" rel="noreferrer">
+            GitHub ↗
+          </a>
+        </nav>
+      </header>
+
+      <main id="top">
+        <section className="hero">
+          <div className="hero-copy">
+            <p className="eyebrow">Self-hosted bot operations</p>
+            <h1>
+              Provision, prompt, and watch your <em>bot flock</em>.
+            </h1>
+            <p className="lede">
+              Charterfold is a self-hosted control plane for always-on agent bots. Declare a bot once,
+              give it its own container and secrets, keep its prompts and model policy under review, and
+              know when its runs drift or stall — without handing your keys to a SaaS.
+            </p>
+            <div className="hero-actions">
+              <a className="btn primary" href={REPO} target="_blank" rel="noreferrer">
+                Follow on GitHub
+              </a>
+              <a className="btn ghost" href="#docs">
+                Read the brief
+              </a>
+            </div>
+            <div className="status-row">
+              <span className="badge">Pre-alpha</span>
+              <span>Design + scaffold underway · MIT</span>
+            </div>
+          </div>
+          <aside className="hero-panel" aria-label="Charterfold at a glance">
+            <div className="panel-label">What lives in a fold</div>
+            <ul>
+              <li>
+                <span>runtime</span>
+                <strong>one isolated container per bot</strong>
+              </li>
+              <li>
+                <span>secrets</span>
+                <strong>0600 files on your host</strong>
+              </li>
+              <li>
+                <span>prompts</span>
+                <strong>charters + job prompts, versioned</strong>
+              </li>
+              <li>
+                <span>models</span>
+                <strong>one shared policy, explicit exceptions</strong>
+              </li>
+              <li>
+                <span>watches</span>
+                <strong>liveness · runs · prompt drift</strong>
+              </li>
+            </ul>
+          </aside>
+        </section>
+
+        <section id="brief" className="section split">
+          <div>
+            <p className="eyebrow">The brief</p>
+            <h2>Bots are becoming long-lived coworkers. Operations haven't caught up.</h2>
+          </div>
+          <div className="prose">
+            <p>
+              A serious always-on bot is more than a prompt and a cron. It has a runtime, its own
+              credentials, a charter, scheduled job instructions, a model choice, and a history of runs
+              that either succeed or quietly fail.
+            </p>
+            <p>
+              Today those pieces live in six directories, a handful of shell scripts and a dashboard
+              that is only watching the last run. <strong>Charterfold makes the bot the unit of
+              operations</strong>: declared in Git, provisioned by an adapter, prompted from one
+              reviewed surface, and watched continuously.
+            </p>
+            <p>
+              It is built for homelabs and small teams who want to own the machines, the keys and the
+              prompts — not rent a bot platform.
+            </p>
+          </div>
+        </section>
+
+        <section id="pillars" className="section">
+          <p className="eyebrow">Three jobs, one plane</p>
+          <div className="pillars">
+            {pillars.map((p) => (
+              <article className="pillar" key={p.n}>
+                <div className="pillar-n">{p.n}</div>
+                <h3>{p.title}</h3>
+                <p>{p.body}</p>
+                <ul>
+                  {p.points.map((pt) => (
+                    <li key={pt}>{pt}</li>
+                  ))}
+                </ul>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        <section id="docs" className="section docs">
+          <div className="docs-intro">
+            <p className="eyebrow">Docs · v0 concepts</p>
+            <h2>Small vocabulary, clear boundaries.</h2>
+            <p className="prose">
+              Charterfold keeps desired state in{" "}
+              <code>bots/&lt;name&gt;.yaml</code> plus plain Markdown prompts, and reconciles it
+              against live runtimes through a small adapter interface. The console and CLI speak the
+              same HTTP API, so an agent can drive it too.
+            </p>
+          </div>
+
+          <div className="docs-grid">
+            <div className="concepts">
+              {concepts.map(([term, def]) => (
+                <div className="concept" key={term}>
+                  <dt>{term}</dt>
+                  <dd>{def}</dd>
+                </div>
+              ))}
+            </div>
+            <div className="code-card">
+              <div className="code-head">
+                <span>bots/examplebot.yaml</span>
+                <span className="code-dots" aria-hidden="true">
+                  ● ● ●
+                </span>
+              </div>
+              <pre>
+                <code>{specExample}</code>
+              </pre>
+            </div>
+          </div>
+
+          <div className="principles">
+            <div>
+              <h3>Principles</h3>
+              <ul>
+                <li>
+                  <strong>Self-hosted by default.</strong> Runs on your box, talks to your machines.
+                </li>
+                <li>
+                  <strong>Own keys and subscriptions.</strong> Bring your own provider accounts; no
+                  shared vendor key.
+                </li>
+                <li>
+                  <strong>Review before apply.</strong> Prompt and model changes are diffed, backed up
+                  and explicit.
+                </li>
+                <li>
+                  <strong>Runtime-agnostic.</strong> Orca first, Docker/SSH next — adapters keep the core
+                  honest.
+                </li>
+                <li>
+                  <strong>Drift is a first-class signal.</strong> Desired state and live state are
+                  compared, not assumed.
+                </li>
+              </ul>
+            </div>
+            <div>
+              <h3>Explicitly not</h3>
+              <ul>
+                <li>Not a hosted bot SaaS and not a model gateway.</li>
+                <li>Not a general agent framework or workflow DAG builder.</li>
+                <li>Not a replacement for your coding agent or for Git.</li>
+                <li>Not a secret manager — secrets stay file-based or in your vault.</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <section id="roadmap" className="section">
+          <p className="eyebrow">Roadmap</p>
+          <h2>From scaffold to a usable fold.</h2>
+          <div className="roadmap">
+            {roadmap.map((r) => (
+              <div className="road-step" key={r.phase}>
+                <div className="road-phase">{r.phase}</div>
+                <ul>
+                  {r.items.map((it) => (
+                    <li key={it}>{it}</li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+          <div className="callout">
+            <p>
+              Charterfold is being built in the open. Watch the repo, read the design notes in the
+              README, or open an issue with what you want an always-on bot to do.
+            </p>
+            <div className="hero-actions">
+              <a className="btn primary" href={REPO} target="_blank" rel="noreferrer">
+                github.com/charterfold
+              </a>
+              <a className="btn ghost" href={`${REPO}/issues`} target="_blank" rel="noreferrer">
+                Issues
+              </a>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer className="site-footer">
+        <div>
+          <span className="wordmark small">charterfold</span>
+          <span className="footer-tag">Tend your bot flock.</span>
+        </div>
+        <div className="footer-links">
+          <a href={REPO} target="_blank" rel="noreferrer">
+            GitHub
+          </a>
+          <a href={NPM} target="_blank" rel="noreferrer">
+            npm
+          </a>
+          <a href={`${REPO}/blob/main/LICENSE`} target="_blank" rel="noreferrer">
+            MIT
+          </a>
+        </div>
+      </footer>
+    </div>
+  );
+}

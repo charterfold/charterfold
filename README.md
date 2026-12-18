@@ -1,0 +1,72 @@
+# Charterfold
+
+> Provision, prompt, and watch your bot flock.
+
+Charterfold is a self-hosted control plane for always-on agent bots: declarative
+provisioning, versioned prompt and model governance, and operations monitoring
+built for long-running bots rather than one-off agents.
+
+**Status: pre-alpha / scaffold.** The site and design brief are live; the
+runtime and CLI are being designed. Watch the repo or open an issue.
+
+- Site: <https://charterfold.dev> (Pages setup in this repo; DNS pending)
+- Issues: <https://github.com/charterfold/charterfold/issues>
+- License: [MIT](LICENSE)
+
+## The wedge
+
+Most tooling covers one slice: agent runtimes (OpenClaw, Hermes, Orca),
+deployment dashboards, prompt evaluation/observability, or enterprise
+governance. Charterfold sits at the operations layer for **self-hosted,
+always-on bots**:
+
+1. **Provision** — declare a bot once; plan and apply its container, state,
+   port, schedules and `0600` secret files.
+2. **Prompt** — keep each bot's `SOUL.md` charter and scheduled-job prompts
+   versioned, reviewed and aligned; change the shared model policy from one
+   place; use the review-gated prompt agent for bulk rewrites.
+3. **Watch** — liveness, run history and stale-run detection, model/key
+   consistency, secret modes, and charter ↔ job-prompt drift, with alerts.
+
+## Principles
+
+- Self-hosted by default; runs on your machines.
+- Bring your own provider keys/subscriptions; no shared vendor key.
+- Review before apply: prompt/model changes are diffed, backed up, explicit.
+- Runtime-agnostic through adapters (Orca first, Docker/SSH next).
+- Drift between desired state (Git) and live state is a first-class signal.
+- Not a hosted SaaS, not a model gateway, not an agent framework.
+
+## Site
+
+The landing/docs site is a React + TypeScript + Vite app in [`site/`](site/).
+GitHub Actions builds it and deploys it to GitHub Pages on pushes to `main`.
+
+```sh
+npm install
+npm run dev        # local dev server
+npm run typecheck
+npm run build      # writes dist/
+```
+
+`site/public/CNAME` contains `charterfold.dev`. Once DNS points at GitHub
+Pages, the site serves at the apex domain:
+
+| Type | Name | Value |
+|---|---|---|
+| A | `@` | `185.199.108.153`, `185.199.109.153`, `185.199.110.153`, `185.199.111.153` |
+| AAAA | `@` | `2606:50c0:8000::153`, `2606:50c0:8001::153`, `2606:50c0:8002::153`, `2606:50c0:8003::153` |
+| CNAME | `www` | `charterfold.github.io` |
+
+Use DNS-only (unproxied) records for GitHub Pages unless you have a reason to
+proxy.
+
+## Repository layout
+
+```
+site/                    React + Vite landing/docs site
+  public/CNAME           GitHub Pages custom domain
+  src/                   site source
+.github/workflows/       GitHub Pages deploy workflow
+LICENSE                  MIT
+```
