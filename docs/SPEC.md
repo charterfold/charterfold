@@ -329,9 +329,9 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    time-series metrics store, auto-remediation, hosted alerting.
 5. **Console + HTTP API** — Node 26 JSON API and brand-token React console over
    the shared core, explicit confirm apply, read-only plan/prompts/watch views
-   ([#6](https://github.com/charterfold/charterfold/issues/6)); packaging the
-   API/console in the Docker image ([#15](https://github.com/charterfold/charterfold/issues/15))
-   and browser-level UI tests ([#16](https://github.com/charterfold/charterfold/issues/16))
+   ([#6](https://github.com/charterfold/charterfold/issues/6)), packaged in the
+   Docker image via `server` mode ([#15](https://github.com/charterfold/charterfold/issues/15));
+   browser-level UI tests ([#16](https://github.com/charterfold/charterfold/issues/16))
    are left undone.
 6. **Later** — GitOps reconciliation, prompt evals + smoke runs, cost/budget
    alerts, Kubernetes adapter, provision templates for common bot workloads
@@ -355,5 +355,4 @@ and not lost in PR prose:
 - [#10](https://github.com/charterfold/charterfold/issues/10) — secret content rotation detection
 - [#13](https://github.com/charterfold/charterfold/issues/13) — review-gated bulk rewrite agent
 - [#14](https://github.com/charterfold/charterfold/issues/14) — prompt evaluation and smoke-run harness
-- [#15](https://github.com/charterfold/charterfold/issues/15) — console/API server in the Docker image
 - [#16](https://github.com/charterfold/charterfold/issues/16) — browser-level console UI tests and screenshots

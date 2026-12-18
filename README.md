@@ -102,7 +102,8 @@ The official image is published to GitHub Container Registry on every push to
 with provenance attestation: `ghcr.io/charterfold/charterfold:main` (also
 `:latest`; commit tags use `sha-<short>`). The container runs as an unprivileged
 `node` user, expects folds mounted at `/fold`, uses `/state` as the default
-`CHARTERFOLD_STATE_DIR`, and ships no secrets.
+`CHARTERFOLD_STATE_DIR`, and ships no secrets. The entrypoint keeps the CLI
+commands and adds a `server` mode that serves the API and built console.
 
 ```sh
 # Validate a fold (read-only)
@@ -122,13 +123,22 @@ docker run --rm -v "$PWD/examples/localbot:/fold:ro" \
 docker run --rm -v /path/to/fold:/fold:ro \
   -v charterfold-state:/state -v /path/to/secrets:/secrets:ro \
   ghcr.io/charterfold/charterfold:main apply /fold --secrets-dir /secrets
+
+# Console + HTTP API (published only on host loopback; no auth/RBAC in v0)
+docker run --rm -p 127.0.0.1:8787:8787 \
+  -v "$PWD/examples/localbot:/fold:ro" \
+  -v charterfold-state:/state \
+  ghcr.io/charterfold/charterfold:main server --fold /fold --host 0.0.0.0 --port 8787
+# open http://127.0.0.1:8787
 ```
 
-The image currently ships the `local` reference adapter; live Orca/Docker/SSH
-adapters are tracked in [#8](https://github.com/charterfold/charterfold/issues/8)
-and [#9](https://github.com/charterfold/charterfold/issues/9). On the first
-publish, the new GHCR package starts private — open the package page on GitHub
-→ Package settings → Change visibility → Public (a one-time author step).
+The `server` command serves `/api/*` and the built console; keep the published
+port on host loopback or put your own authenticated reverse proxy in front. The
+image ships the `local` reference adapter; live Orca/Docker/SSH adapters are
+tracked in [#8](https://github.com/charterfold/charterfold/issues/8) and
+[#9](https://github.com/charterfold/charterfold/issues/9). On the first publish,
+the new GHCR package starts private — open the package page on GitHub → Package
+settings → Change visibility → Public (a one-time author step).
 
 Local build:
 
@@ -162,10 +172,9 @@ API endpoints: `GET /api/health`, `/api/fold`, `/api/validate`, `/api/plan`,
 The console lists bots with effective model policy/source, shows plan actions
 with a review → confirm apply flow, renders prompt diffs, and displays watch
 findings and dry-run alerts, using the Charterfold brand tokens on desktop and
-mobile widths. The Docker image currently ships the CLI only; console/API
-container packaging is tracked in
-[#15](https://github.com/charterfold/charterfold/issues/15), and browser-level
-console tests in [#16](https://github.com/charterfold/charterfold/issues/16).
+mobile widths. The published Docker image also serves the console/API via its
+`server` mode (see Docker above); browser-level console tests are tracked in
+[#16](https://github.com/charterfold/charterfold/issues/16).
 
 ## Site
 

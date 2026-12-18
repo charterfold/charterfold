@@ -104,8 +104,11 @@ Dockerfile               Node 26 runtime image (non-root node user, /state defau
   with `latest`, `main` and `sha-<short>` tags, and attaches provenance using
   only `GITHUB_TOKEN` — never publish on pull requests or with a PAT. Keep the
   runtime image non-root and secret-free; folds mount at `/fold`, state
-  defaults to `/state` (`CHARTERFOLD_STATE_DIR`). New GHCR packages start
-  private; the author flips visibility to Public once.
+  defaults to `/state` (`CHARTERFOLD_STATE_DIR`). The multi-stage Dockerfile
+  builds console assets and includes core/cli/server; its Node entrypoint
+  preserves all CLI commands and adds `server` mode serving `/api/*` + the
+  built console. New GHCR packages start private; the author flips visibility
+  to Public once.
 
 ## Testing
 
