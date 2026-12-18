@@ -159,7 +159,9 @@ docker run --rm -p 127.0.0.1:8787:8787 \
 ```
 
 The `server` command serves `/api/*` and the built console; keep the published
-port on host loopback or put your own authenticated reverse proxy in front. The
+port on host loopback or put your own authenticated reverse proxy in front. For
+token-gated access inside the container, mount a token file read-only and pass
+`--token-file /run/secrets/charterfold-token` (or set `CHARTERFOLD_API_TOKEN`). The
 image ships the `local` reference adapter; live Orca/Docker/SSH adapters are
 tracked in [#8](https://github.com/charterfold/charterfold/issues/8) and
 [#9](https://github.com/charterfold/charterfold/issues/9). On the first publish,
@@ -178,15 +180,23 @@ docker run --rm -v "$PWD/examples/localbot:/fold:ro" \
 
 The self-hosted console (`packages/console`) talks to the JSON API
 (`packages/server`) on the same core domain model. The server binds `127.0.0.1`
-by default and has **no authentication/RBAC in v0** — expose it only on loopback
-or behind your own authenticated reverse proxy. API responses never return
-secret values; `POST /api/apply` requires an explicit `{"confirm": true}` body.
+by default; multi-user RBAC/OAuth is out of scope for v0. For LAN/tunnel
+exposure, set an optional bearer token with `CHARTERFOLD_API_TOKEN` or
+`--token-file <path>` (prefer these over putting secrets in argv): all `/api/*`
+routes then require `Authorization: Bearer <token>`, while the static console
+stays loadable and prompts for the token (stored only in browser session
+storage). API responses never return secret values; `POST /api/apply` requires
+an explicit `{"confirm": true}` body.
 
 ```sh
 npm run build   # builds the site and the console
 
 # API + console dev servers in parallel (Vite proxies /api to the API server)
 npm run dev
+
+# Optional token gate for exposed server mode (env or 0600 file; no argv token)
+# CHARTERFOLD_API_TOKEN=... npm run server -- --fold examples/localbot --state /tmp/charterfold-state
+# npm run server -- --fold examples/localbot --state /tmp/charterfold-state --token-file /path/to/token
 
 # Individual processes or production-like built console
 npm run server -- --fold examples/localbot --state /tmp/charterfold-state --port 8787

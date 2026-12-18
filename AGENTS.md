@@ -116,11 +116,17 @@ Dockerfile               Node 26 runtime image (non-root node user, /state defau
 - **The CLI and console speak the same domain model** from `@charterfold/core`;
   keep policy and parsing out of UI/CLI/API adapters. Console favicon is copied
   unchanged from the Penpot mark (`site/public/favicon.svg`).
-- **API is loopback-first and secret-free.** `@charterfold/server` binds
-  `127.0.0.1` by default and has no auth/RBAC in v0 (non-goal); never return
-  secret values, stacks or raw file paths in errors. `POST /api/apply` requires
-  JSON `{"confirm": true}` and applies only the local adapter; validation/plan/
-  prompts/watch/apply all derive from core. Console never reimplements validation.
+- **API is loopback-first, secret-free, and optionally token-gated.**
+  `@charterfold/server` binds `127.0.0.1` by default; no
+  multi-user RBAC/OAuth in v0 (non-goal). Optional bearer token comes from
+  `CHARTERFOLD_API_TOKEN` or `--token-file <path>` (never accept secrets via
+  argv); when set, all `/api/*` routes require `Authorization: Bearer` using
+  constant-time SHA-256 digest comparison, static console assets stay public,
+  and the console stores the token only in browser sessionStorage. Never return
+  secret/token values, stacks or raw file paths in errors. `POST /api/apply`
+  requires JSON `{"confirm": true}` and applies only the local adapter;
+  validation/plan/prompts/watch/apply all derive from core. Console never
+  reimplements validation.
 - **Root `npm run build` builds site + console.** CI/Pages depend on both
   building; the console is served by the server from `packages/console/dist`.
 - **Dev entry points:** `npm run dev` (`scripts/dev.ts`) runs the API server and

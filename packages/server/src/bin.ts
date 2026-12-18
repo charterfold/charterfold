@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createCharterfoldServer } from "./server.ts";
@@ -16,10 +17,12 @@ Options:
   --console-dir <dir>   Built console directory (default: packages/console/dist)
   --host <host>         Bind host (default: 127.0.0.1)
   --port <port>         Bind port (default: 8787)
+  --token-file <path>   Require Bearer token from a file (or CHARTERFOLD_API_TOKEN)
   --help, -h            Show this help
 
-The API has no authentication and is intended for loopback or a private network
-behind your own reverse proxy. It never returns secret values.`;
+By default the API binds loopback and has no auth; if exposed, set a token via
+CHARTERFOLD_API_TOKEN or --token-file (avoid putting secrets in argv). It never
+returns secret values.`;
 
 function fail(message: string): never {
   process.stderr.write(`charterfold-server: ${message}\n`);
@@ -40,6 +43,7 @@ try {
       "console-dir": { type: "string" },
       host: { type: "string" },
       port: { type: "string" },
+      "token-file": { type: "string" },
     },
   });
 } catch (error) {
@@ -63,11 +67,26 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
   fail(`invalid --port: ${portText}`);
 }
 
+let token = process.env.CHARTERFOLD_API_TOKEN;
+if (parsed.values["token-file"] !== undefined) {
+  try {
+    token = readFileSync(parsed.values["token-file"], "utf8").trim();
+  } catch (error) {
+    fail(`cannot read token file: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (token.length === 0) fail("token file is empty");
+}
+if (token !== undefined) {
+  token = token.trim();
+  if (token.length === 0) token = undefined;
+}
+
 const server = createCharterfoldServer({
   foldRoot,
   stateRoot,
   secretsDir: parsed.values["secrets-dir"],
   consoleDir: parsed.values["console-dir"] ?? DEFAULT_CONSOLE_DIR,
+  token,
 });
 
 server.listen(port, host, () => {

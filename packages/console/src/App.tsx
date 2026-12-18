@@ -146,8 +146,29 @@ interface SecretsResponse {
   summary: { total: number; inSync: number; rotate: number; missingSource: number; orphan: number };
 }
 
-async function getJson<T>(url: string): Promise<T> {
-  const response = await fetch(url);
+let apiToken =
+  typeof sessionStorage !== "undefined" ? sessionStorage.getItem("charterfold-token") ?? "" : "";
+
+function setApiToken(token: string): void {
+  apiToken = token;
+  if (typeof sessionStorage === "undefined") return;
+  if (token === "") sessionStorage.removeItem("charterfold-token");
+  else sessionStorage.setItem("charterfold-token", token);
+}
+
+async function apiFetch(url: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  if (apiToken !== "") headers.set("Authorization", `Bearer ${apiToken}`);
+  const response = await fetch(url, { ...init, headers });
+  if (response.status === 401 && typeof window !== "undefined") {
+    window.dispatchEvent(new Event("charterfold-unauthorized"));
+  }
+  return response;
+}
+
+async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await apiFetch(url, init);
+  if (response.status === 401) throw new Error("Authentication required");
   const data = (await response.json().catch(() => null)) as (T & { error?: string }) | null;
   if (!response.ok) {
     throw new Error(data?.error ?? `Request failed (${response.status})`);
@@ -208,6 +229,15 @@ export default function App() {
   const [editConfirming, setEditConfirming] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
   const [editMessage, setEditMessage] = useState<string | null>(null);
+  const [token, setToken] = useState(apiToken);
+  const [tokenInput, setTokenInput] = useState("");
+  const [authRequired, setAuthRequired] = useState(false);
+
+  useEffect(() => {
+    const onUnauthorized = () => setAuthRequired(true);
+    window.addEventListener("charterfold-unauthorized", onUnauthorized);
+    return () => window.removeEventListener("charterfold-unauthorized", onUnauthorized);
+  }, []);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -234,7 +264,9 @@ export default function App() {
         setSecrets(null);
       }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      if (!(caught instanceof Error && caught.message === "Authentication required")) {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      }
     } finally {
       setLoading(false);
     }
@@ -302,7 +334,7 @@ export default function App() {
     setError(null);
     setModelMessage(null);
     try {
-      const response = await fetch("/api/policy", {
+      const response = await apiFetch("/api/policy", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ confirm: true, model: modelInput }),
@@ -331,7 +363,7 @@ export default function App() {
     setError(null);
     setEditMessage(null);
     try {
-      const response = await fetch("/api/prompt/preview", {
+      const response = await apiFetch("/api/prompt/preview", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -360,7 +392,7 @@ export default function App() {
     setEditSaving(true);
     setError(null);
     try {
-      const response = await fetch("/api/prompt/edit", {
+      const response = await apiFetch("/api/prompt/edit", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -395,7 +427,7 @@ export default function App() {
     setApplying(true);
     setError(null);
     try {
-      const response = await fetch("/api/apply", {
+      const response = await apiFetch("/api/apply", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ confirm: true }),
@@ -428,6 +460,20 @@ export default function App() {
         </div>
         <div className="top-actions">
           <span className="pill">local adapter</span>
+          {token !== "" && <span className="pill">token set</span>}
+          {token !== "" && (
+            <button
+              className="btn ghost"
+              onClick={() => {
+                setApiToken("");
+                setToken("");
+                setAuthRequired(false);
+                void loadAll();
+              }}
+            >
+              Forget token
+            </button>
+          )}
           <button className="btn ghost" onClick={() => void loadAll()} disabled={loading}>
             {loading ? "Refreshing…" : "Refresh"}
           </button>
@@ -435,6 +481,47 @@ export default function App() {
       </header>
 
       <main>
+        {authRequired && (
+          <section className="panel auth-panel">
+            <div className="panel-head">
+              <h2>API token required</h2>
+              <span className="badge bad">401</span>
+            </div>
+            <div className="editor-row">
+              <input
+                type="password"
+                aria-label="API token"
+                placeholder="Bearer token"
+                value={tokenInput}
+                onChange={(event) => setTokenInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter") return;
+                  setApiToken(tokenInput.trim());
+                  setToken(tokenInput.trim());
+                  setTokenInput("");
+                  setAuthRequired(false);
+                  void loadAll();
+                }}
+              />
+              <button
+                className="btn primary"
+                onClick={() => {
+                  setApiToken(tokenInput.trim());
+                  setToken(tokenInput.trim());
+                  setTokenInput("");
+                  setAuthRequired(false);
+                  void loadAll();
+                }}
+                disabled={tokenInput.trim() === ""}
+              >
+                Use token
+              </button>
+            </div>
+            <p className="muted small">
+              Stored in this browser session only; sent as <code>Authorization: Bearer</code>.
+            </p>
+          </section>
+        )}
         {error !== null && (
           <div className="alert error" role="alert">
             {error}

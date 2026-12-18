@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
@@ -28,6 +29,7 @@ export interface ServerOptions {
   stateRoot: string;
   secretsDir?: string;
   consoleDir?: string;
+  token?: string;
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -58,15 +60,31 @@ function baseHeaders(): Record<string, string> {
   };
 }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  payload: unknown,
+  extraHeaders: Record<string, string> = {},
+): void {
   const body = `${JSON.stringify(payload)}\n`;
   res.writeHead(status, {
     ...baseHeaders(),
+    ...extraHeaders,
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
     "content-length": Buffer.byteLength(body),
   });
   res.end(body);
+}
+
+function isAuthorized(req: IncomingMessage, token: string): boolean {
+  const header = req.headers.authorization;
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
+  const provided = header.slice("Bearer ".length).trim();
+  if (provided.length === 0) return false;
+  const expectedDigest = createHash("sha256").update(token, "utf8").digest();
+  const providedDigest = createHash("sha256").update(provided, "utf8").digest();
+  return timingSafeEqual(expectedDigest, providedDigest);
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
@@ -208,6 +226,15 @@ async function handleRequest(
       }
     }
     sendJson(res, 404, { ok: false, error: "Not found" });
+    return;
+  }
+
+  if (
+    options.token !== undefined &&
+    options.token.length > 0 &&
+    !isAuthorized(req, options.token)
+  ) {
+    sendJson(res, 401, { ok: false, error: "Unauthorized" }, { "www-authenticate": "Bearer" });
     return;
   }
 

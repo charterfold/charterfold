@@ -386,6 +386,55 @@ servers:
   }
 });
 
+test("optional bearer token protects API routes while static console stays public", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-api-token-"));
+  const consoleDir = path.join(root, "dist");
+  mkdirSync(consoleDir, { recursive: true });
+  writeFileSync(path.join(consoleDir, "index.html"), "<h1>Console</h1>");
+  const token = "test-bearer-token-value";
+  const handle = await startServer({
+    foldRoot: path.join(root, "fold"),
+    stateRoot: path.join(root, "state"),
+    consoleDir,
+    token,
+  });
+  try {
+    const staticIndex = await fetch(`${handle.base}/`);
+    assert.equal(staticIndex.status, 200);
+    assert.equal(await staticIndex.text(), "<h1>Console</h1>");
+
+    const noAuth = await request(handle.base, "/api/health");
+    assert.equal(noAuth.status, 401);
+    assert.equal(noAuth.body.error, "Unauthorized");
+    assert.equal(noAuth.text.includes(token), false);
+    const noAuthResponse = await fetch(`${handle.base}/api/health`);
+    assert.equal(noAuthResponse.headers.get("www-authenticate"), "Bearer");
+
+    const wrong = await request(handle.base, "/api/health", {
+      headers: { authorization: "Bearer wrong-token" },
+    });
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.text.includes(token), false);
+
+    const valid = await request(handle.base, "/api/health", {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(valid.status, 200);
+    assert.equal(valid.body.ok, true);
+    assert.equal(valid.text.includes(token), false);
+
+    const applyNoAuth = await request(handle.base, "/api/apply", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true }),
+    });
+    assert.equal(applyNoAuth.status, 401);
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("serves built console assets and rejects path escapes", async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-console-static-"));
   const consoleDir = path.join(root, "dist");

@@ -368,9 +368,14 @@ POST /api/policy                          -> requires {"confirm": true, "model":
   validation failures on action endpoints return `400` with the same findings
   payload. Unknown routes `404`, wrong methods `405`, malformed or oversized
   bodies `400`/`413`; unexpected errors return a generic `500` with no stack.
-- The API has **no authentication or RBAC** (non-goals for v0), binds
-  `127.0.0.1` by default, and should only be exposed behind the operator's own
-  reverse proxy/auth.
+- The API binds `127.0.0.1` by default. Multi-user accounts/RBAC/OAuth remain
+  non-goals for v0, but an **optional bearer token** can protect `/api/*`:
+  configure `CHARTERFOLD_API_TOKEN` or `--token-file <path>` (avoid secrets in
+  argv). When set, every `/api/*` route requires `Authorization: Bearer <token>`
+  compared via constant-time SHA-256 digest comparison and returns `401` with
+  `WWW-Authenticate: Bearer` otherwise. Static console assets remain public so
+  the UI can prompt for the token (stored in browser session storage only and
+  attached to API fetches); no token values appear in logs or responses.
 - The console lists bots with effective model policy/source, shows plan actions
   with an explicit review → confirm apply step, renders prompt diffs, shows
   watch findings/alerts, displays redacted secret metadata/fingerprints, and
@@ -452,17 +457,17 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
 5. **Console + HTTP API** — Node 26 JSON API and brand-token React console over
    the shared core, explicit confirm apply, read-only plan/prompts/watch views
    ([#6](https://github.com/charterfold/charterfold/issues/6)), packaged in the
-   Docker image via `server` mode ([#15](https://github.com/charterfold/charterfold/issues/15));
-   browser-level UI tests ([#16](https://github.com/charterfold/charterfold/issues/16))
+   Docker image via `server` mode ([#15](https://github.com/charterfold/charterfold/issues/15)),
+   optional bearer-token API protection with console token prompt
+   ([#22](https://github.com/charterfold/charterfold/issues/22)); browser-level
+   UI tests ([#16](https://github.com/charterfold/charterfold/issues/16))
    are left undone.
 6. **Later** — GitOps reconciliation, prompt evals + smoke runs, cost/budget
    alerts, Kubernetes adapter, provision templates for common bot workloads
    ([#12](https://github.com/charterfold/charterfold/issues/12)), and opt-in
    shared todo/memory MCP servers with configurable boundaries built on the MCP
    config layer ([#17](https://github.com/charterfold/charterfold/issues/17),
-   [#18](https://github.com/charterfold/charterfold/issues/18)), and optional
-   bearer-token API/console auth
-   ([#22](https://github.com/charterfold/charterfold/issues/22)).
+   [#18](https://github.com/charterfold/charterfold/issues/18)).
 
 CI runs typecheck, tests, and the site build on every push and PR
 ([#7](https://github.com/charterfold/charterfold/issues/7)). An official
