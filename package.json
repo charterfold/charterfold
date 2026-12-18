@@ -16,6 +16,7 @@
     "build": "npm run build -w @charterfold/site && npm run build -w @charterfold/console",
     "preview": "npm run preview -w @charterfold/site",
     "typecheck": "npm run typecheck --workspaces --if-present",
+    "check:templates": "node scripts/check-runtime-templates.ts",
     "test": "npm run test --workspaces --if-present",
     "charterfold": "node packages/cli/src/bin.ts",
     "docker:build": "docker build -t ghcr.io/charterfold/charterfold:local .",

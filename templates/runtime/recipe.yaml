@@ -1,0 +1,43 @@
+apiVersion: runtime/v1alpha1
+kind: RuntimeRecipe
+name: example-runtime
+description: Generic pinned runtime base recipe with fictional sample pins.
+baseImage:
+  nodeVersion: 26.0.0
+  image: node:26.0.0-bookworm-slim
+  platform: linux/amd64,linux/arm64
+runtimeRelease:
+  version: 1.2.3
+  baseUrl: https://downloads.example.invalid/example-runtime
+  archiveTemplate: example-runtime_${version}_linux_${arch}.tar.gz
+  installPath: /opt/example-runtime
+  sha256:
+    amd64: cf07acf8b6281f43df274d7c11e5aa1c80d6d4fa17a55d740b0474bb3cc21934
+    arm64: 61ed321b6bca8ce920f26ee480eef03134e2de831d209f41f60fe14a47161287
+agentCli:
+  package: opencode-ai
+  version: 1.0.0
+githubCli:
+  version: 2.63.2
+  sha256:
+    amd64: fe6b47f6cd1d3e6a00f2a9a066708dc9b7f560201864de835b494c5a613ca2fd
+    arm64: 5633a1662e91191fd7ae04495000e54a4435e52f75fe36d8a64e4cfa819fe16b
+user:
+  name: node
+  home: /home/node
+  uid: 1000
+entrypoint: /usr/local/bin/charterfold-entrypoint
+volumes:
+  - /home/node/.config
+  - /home/node/.orca
+  - /home/node/.agents/skills
+toolProfiles:
+  default: []
+  available:
+    - name: document-tools
+      description: Document conversion tools (pandoc, poppler-utils)
+    - name: python-tools
+      description: Pinned Python libraries in /opt/charterfold/venv
+      requirements: profiles/python-tools.requirements.txt
+    - name: skills
+      description: Creates the read-only skills mountpoint at /home/node/.agents/skills

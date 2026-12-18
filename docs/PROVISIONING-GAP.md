@@ -98,7 +98,7 @@ placeholders only):
 | Secrets scoping + rotation | Per-bot/shared policy, hashes, `0600`/`0700` local files | No source→destination mount path, filename, env-injection or wrapper semantics |
 | MCP server configuration | `mcp.yaml` defaults + per-bot overrides, validated command/args/env refs | No renderer for agent `opencode.json`; absolute binary commands rejected today; runtime tool paths unknown |
 | Container/runtime provisioning | Local reference adapter only | Live Docker/SSH + Orca adapters absent (#8, #9) |
-| Images/toolchains | Charterfold CLI image only | No bot base image recipe, pinned toolchain, thin per-bot image or template model (#12) |
+| Images/toolchains | Charterfold CLI image plus pinned base/per-bot runtime recipes and tool profiles under `templates/runtime/` (#29) | Live adapters must still build/materialize recipe images; workload templates remain #12 |
 | Container policy/network | `runtime.placement` string only | Ports/bind/parity, hostname/instance ID, restart, shm/memory caps, user, serve flags, health/preflight |
 | Mounts/environment | None in Bot spec | Config/workspaces/home/secret/skills/data mounts, read-only flags, non-secret env vars |
 | Secret injection/wrappers | Local file copies only | Mounted secret path conventions, file→env-at-startup, on-demand CLI/git credential wrappers, deploy-key env |

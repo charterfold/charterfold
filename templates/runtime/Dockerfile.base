@@ -1,0 +1,102 @@
+# syntax=docker/dockerfile:1
+# Generic pinned bot runtime base image. Sample runtime URL/checksums use
+# fictional placeholders (example.invalid) and deterministic fixture hashes;
+# replace every pin with the operator's verified release before building.
+# See recipe.yaml and README.md.
+ARG NODE_IMAGE=node:26.0.0-bookworm-slim
+FROM ${NODE_IMAGE}
+
+ARG RUNTIME_VERSION=1.2.3
+ARG RUNTIME_BASE_URL=https://downloads.example.invalid/example-runtime
+ARG RUNTIME_SHA256_AMD64=cf07acf8b6281f43df274d7c11e5aa1c80d6d4fa17a55d740b0474bb3cc21934
+ARG RUNTIME_SHA256_ARM64=61ed321b6bca8ce920f26ee480eef03134e2de831d209f41f60fe14a47161287
+ARG AGENT_CLI_PACKAGE=opencode-ai
+ARG AGENT_CLI_VERSION=1.0.0
+ARG GH_VERSION=2.63.2
+ARG GH_SHA256_AMD64=fe6b47f6cd1d3e6a00f2a9a066708dc9b7f560201864de835b494c5a613ca2fd
+ARG GH_SHA256_ARM64=5633a1662e91191fd7ae04495000e54a4435e52f75fe36d8a64e4cfa819fe16b
+ARG TOOL_PROFILES=""
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    CHARTERFOLD_GH_BIN=/usr/local/bin/gh-bin \
+    CHARTERFOLD_GH_TOKEN_FILE=/run/secrets/github_token \
+    CHARTERFOLD_GIT_TOKEN_FILE=/run/secrets/github_token
+
+# Common CLI tools, process tools and headless-browser runtime libraries.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      ca-certificates curl git gnupg jq ripgrep tmux openssh-client unzip xz-utils \
+      procps python3 python3-venv python3-pip \
+      libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdbus-1-3 libdrm2 \
+      libgbm1 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+      libpango-1.0-0 libcairo2 libx11-6 libxcb1 libxext6 libexpat1 libasound2 fonts-liberation; \
+    rm -rf /var/lib/apt/lists/*
+
+# Verify and install the pinned runtime release tarball by architecture checksum.
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) sha="${RUNTIME_SHA256_AMD64}" ;; \
+      arm64) sha="${RUNTIME_SHA256_ARM64}" ;; \
+      *) echo "unsupported runtime architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    url="${RUNTIME_BASE_URL}/v${RUNTIME_VERSION}/example-runtime_${RUNTIME_VERSION}_linux_${arch}.tar.gz"; \
+    curl -fsSL "$url" -o /tmp/example-runtime.tar.gz; \
+    echo "${sha}  /tmp/example-runtime.tar.gz" | sha256sum -c -; \
+    mkdir -p /opt/example-runtime; \
+    tar -xzf /tmp/example-runtime.tar.gz -C /opt/example-runtime --strip-components=1; \
+    rm -f /tmp/example-runtime.tar.gz
+
+# Verify and install a pinned GitHub CLI binary; /usr/local/bin/gh wraps it.
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) sha="${GH_SHA256_AMD64}" ;; \
+      arm64) sha="${GH_SHA256_ARM64}" ;; \
+      *) echo "unsupported gh architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    archive="/tmp/gh_${GH_VERSION}_linux_${arch}.tar.gz"; \
+    curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz" -o "$archive"; \
+    echo "${sha}  ${archive}" | sha256sum -c -; \
+    tar -xzf "$archive" -C /tmp; \
+    install -m 0755 "/tmp/gh_${GH_VERSION}_linux_${arch}/bin/gh" /usr/local/bin/gh-bin; \
+    rm -rf "$archive" "/tmp/gh_${GH_VERSION}_linux_${arch}"
+
+# Pinned agent CLI package.
+RUN set -eux; \
+    npm install -g --no-audit --no-fund "${AGENT_CLI_PACKAGE}@${AGENT_CLI_VERSION}"; \
+    npm cache clean --force
+
+# Generic secret-free wrappers and entrypoint; wrappers read 0600 files at runtime.
+COPY gh-wrapper.sh /usr/local/bin/gh
+COPY git-credential-helper.sh /usr/local/libexec/charterfold/git-credential-helper
+COPY load-secret-env.sh /usr/local/libexec/charterfold/load-secret-env.sh
+COPY entrypoint.sh /usr/local/bin/charterfold-entrypoint
+RUN set -eux; \
+    chmod 0755 /usr/local/bin/gh /usr/local/libexec/charterfold/git-credential-helper /usr/local/bin/charterfold-entrypoint; \
+    chmod 0644 /usr/local/libexec/charterfold/load-secret-env.sh; \
+    git config --system credential.helper /usr/local/libexec/charterfold/git-credential-helper
+
+# Optional tool profiles selected without duplicating the base image.
+COPY profiles /opt/charterfold/profiles
+RUN set -eux; \
+    chmod 0755 /opt/charterfold/profiles/install.sh; \
+    /opt/charterfold/profiles/install.sh "${TOOL_PROFILES}"
+
+ENV PATH="/opt/charterfold/venv/bin:${PATH}"
+
+# Non-root runtime user and declared persistent mount points.
+RUN set -eux; \
+    id -u node >/dev/null 2>&1 || useradd --create-home --shell /bin/bash node; \
+    mkdir -p /home/node/.config /home/node/.local /home/node/.orca \
+      /home/node/.agents/skills /home/node/workspace /home/node/.cache; \
+    chown -R node:node /home/node; \
+    chmod 0755 /opt/example-runtime
+
+USER node
+WORKDIR /home/node
+VOLUME ["/home/node/.config", "/home/node/.orca", "/home/node/.agents/skills"]
+EXPOSE 6700
+ENTRYPOINT ["/usr/local/bin/charterfold-entrypoint"]
+CMD ["/opt/example-runtime/bin/example-runtime", "serve"]

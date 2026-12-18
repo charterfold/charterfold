@@ -327,6 +327,49 @@ never placed in specs, plan/apply JSON, history, logs, errors, API or console;
 `charterfold secrets` and `/api/secrets` include the binding metadata alongside
 fingerprints only.
 
+### Runtime image recipes and toolchains
+
+Pinned bot runtime base recipes and thin per-bot derivations live under
+`templates/runtime/` and are distinct from the workload templates in
+[#12](https://github.com/charterfold/charterfold/issues/12):
+
+- `recipe.yaml` (`runtime/v1alpha1` / `RuntimeRecipe`) pins the Node base
+  image/version, checksummed runtime release URLs/SHA-256 per architecture,
+  pinned agent CLI and GitHub CLI versions/checksums, non-root `node` user,
+  entrypoint, declared volumes, and optional tool profiles.
+- `Dockerfile.base` builds the generic runtime base: checksum-verified runtime
+  release and GitHub CLI, pinned Node and agent CLI, common CLI tools, scraping
+  and headless-browser libraries, `procps`, Python 3, generic secret-free
+  wrappers/entrypoint, declared volumes and non-root `node` user. Sample pins
+  and `example.invalid` URLs are fictional placeholders to replace with the
+  operator's verified release pins.
+- `Dockerfile.bot` is a thin per-bot derivation that copies only the credential
+  wrappers and entrypoint on top of an already-built base image; it installs
+  nothing and embeds no credentials.
+- Optional tool profiles (`document-tools`, `python-tools`, `skills`) are
+  selected at base build time with `TOOL_PROFILES` (or mapped from
+  `runtime.image.override.tools`) without duplicating the base image. `skills`
+  creates a mountpoint for read-only mounted skills.
+- `entrypoint.sh` loads env-at-startup secret files listed in a path-only
+  manifest (`ENV_NAME=/run/secrets/file`, default
+  `CHARTERFOLD_SECRET_ENV_MANIFEST=/run/charterfold/env-at-startup.list`) into
+  the environment, sets optional `GIT_SSH_COMMAND` from
+  `CHARTERFOLD_SSH_KEY_FILE`, and execs the runtime command. `gh-wrapper.sh`
+  and `git-credential-helper.sh` read per-bot `0600` token files named by
+  `CHARTERFOLD_GH_TOKEN_FILE`/`CHARTERFOLD_GIT_TOKEN_FILE` on demand and never
+  echo or embed values.
+- `recipe.yaml` maps to `runtime.image.recipe`; `runtime.image.override.base`
+  replaces the base image reference and `override.tools` selects tool profiles.
+  `runtime.secretBindings` (#24) supplies mount destinations, the env manifest,
+  wrapper env vars and deploy-key paths; live adapters (#8/#9) materialize the
+  images/containers, while this repository ships recipes and templates only.
+- `npm run check:templates` (run in CI) is the deterministic validation: it
+  parses the recipe, verifies pins/checksums/profiles, checks both Dockerfiles
+  (including that the per-bot derivation stays thin), runs `sh -n` over shell
+  templates, dry-runs profiles, validates pinned Python requirements, rejects
+  non-placeholder URLs, and exercises the entrypoint manifest without printing
+  values.
+
 ### Fold loading
 
 `loadFold(root)` discovers `bots/*.yaml` and `bots/*.yml` sorted by filename,
@@ -608,7 +651,9 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    ([#25](https://github.com/charterfold/charterfold/issues/25)); deterministic
    model/MCP agent-config rendering, in-place bind-mount-safe writes and
    `update-agent-config` drift
-   ([#26](https://github.com/charterfold/charterfold/issues/26)); live Orca
+   ([#26](https://github.com/charterfold/charterfold/issues/26)); pinned
+   runtime base image/toolchain recipes and thin per-bot derivations
+   ([#29](https://github.com/charterfold/charterfold/issues/29)); live Orca
    transport ([#8](https://github.com/charterfold/charterfold/issues/8)) and
    Docker/SSH adapters ([#9](https://github.com/charterfold/charterfold/issues/9))
    are left undone.

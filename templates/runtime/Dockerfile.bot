@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1
+# Thin per-bot derivation template. It replaces only the credential wrappers
+# and entrypoint; the pinned toolchain, packages and profiles stay in the base
+# image. No credentials or secret values are copied or embedded here.
+# Build context: templates/runtime (or a generated per-bot directory containing
+# the same wrapper/entrypoint filenames and no secret values).
+ARG BASE_IMAGE=example/runtime-base:1.2.3
+FROM ${BASE_IMAGE}
+
+USER root
+COPY gh-wrapper.sh /usr/local/bin/gh
+COPY git-credential-helper.sh /usr/local/libexec/charterfold/git-credential-helper
+COPY load-secret-env.sh /usr/local/libexec/charterfold/load-secret-env.sh
+COPY entrypoint.sh /usr/local/bin/charterfold-entrypoint
+RUN set -eux; \
+    chmod 0755 /usr/local/bin/gh /usr/local/libexec/charterfold/git-credential-helper /usr/local/bin/charterfold-entrypoint; \
+    chmod 0644 /usr/local/libexec/charterfold/load-secret-env.sh
+
+USER node
+ENTRYPOINT ["/usr/local/bin/charterfold-entrypoint"]
