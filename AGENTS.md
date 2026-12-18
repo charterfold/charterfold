@@ -41,6 +41,16 @@ message here.
   store only `{ name, sha256 }` fingerprints and rotation plans emit
   `write-secret` update. Never expose values in backups/history/plan/apply/logs/
   CLI/API/console/errors — tests use canary values to enforce this.
+- **MCP servers are opt-in config only; commands never run on the host.**
+  `mcp.yaml` (`mcp/v1alpha1` / `McpConfig` / `servers`) defines defaults and
+  `bots/<name>.yaml` `mcp.servers` overrides/adds/disables (`enabled: false`).
+  Commands are shell-free `command` + `args` arrays (`npx`/`uvx` primary; shell
+  interpreters/metacharacters rejected) executed only inside bot containers at
+  runtime — `validate`/`plan`/`apply` never spawn them. `env` values must be
+  `{secret}` or `{value}`; secret refs must be declared in that bot's
+  `runtime.secrets`. Effective config resolves via `resolveMcpConfig`; plan
+  emits `update-mcp` and drift reports `drift.mcp-config`; never put secret
+  values in MCP config, plan/history/API/console.
 - **Prompt restores and history are auditable and secret-free.** `prompt diff`
   compares desired vs live `readPrompt` content via SHA-256/patch; `prompt restore`
   only restores from `backups/<bot>/` (latest by default), never touches secrets,

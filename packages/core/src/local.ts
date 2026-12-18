@@ -27,9 +27,10 @@ import type {
   WatchRun,
   WatchSignals,
 } from "./adapter.ts";
+import { mcpRuntimeConfigForBot } from "./mcp.ts";
 import { driftFindings, hashPrompt, hashSecret, PlanError, planFold } from "./plan.ts";
 import { secretScopeFor } from "./secrets.ts";
-import type { Fold, ModelPolicy } from "./types.ts";
+import type { Fold, McpRuntimeConfig, ModelPolicy } from "./types.ts";
 import { compareText, isOutside } from "./util.ts";
 
 interface LocalJobState {
@@ -46,6 +47,7 @@ interface LocalBotState {
   modelPolicy: ModelPolicy;
   charter: string;
   jobs: LocalJobState[];
+  mcp?: McpRuntimeConfig;
 }
 
 export interface LocalAdapterOptions {
@@ -196,6 +198,7 @@ export class LocalAdapter implements Adapter {
         },
       };
       if (state.placement !== undefined) bot.placement = state.placement;
+      if (state.mcp !== undefined) bot.mcp = state.mcp;
       bots.push(bot);
     }
 
@@ -371,6 +374,10 @@ export class LocalAdapter implements Adapter {
             applied++;
             break;
           }
+          case "update-mcp":
+            state.mcp = mcpRuntimeConfigForBot(desired, botName);
+            applied++;
+            break;
           case "remove-bot":
           case "no-op":
             break;

@@ -119,6 +119,63 @@ shared:
   runtime state as `0600` files inside `0700` directories, never on argv, and
   never copy them into backups/history/logs.
 
+### MCP configuration
+
+Optional `mcp.yaml` at the fold root defines default MCP servers inherited by
+every bot (no implicit servers); per-bot overrides live in
+`bots/<name>.yaml` under `mcp.servers`:
+
+```yaml
+# mcp.yaml
+apiVersion: mcp/v1alpha1
+kind: McpConfig
+servers:
+  filesystem:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"]
+  memory:
+    command: uvx
+    args: ["mcp-server-memory"]
+    env:
+      MEMORY_TOKEN:
+        secret: provider-key
+```
+
+```yaml
+# bots/examplebot.yaml (optional per-bot override/add/disable)
+mcp:
+  servers:
+    filesystem:
+      enabled: false
+    docs:
+      command: npx
+      args: ["-y", "docs-mcp"]
+      env:
+        LOG_LEVEL:
+          value: info
+```
+
+- Merge is deterministic: defaults are inherited; a same-name per-bot entry
+  replaces the default; `enabled: false` disables a server (defaults or
+  extras); per-bot-only names are added. `resolveMcpConfig(fold)` reports each
+  bot's effective `servers` (with `source: "default" | "bot"`) and `disabled`
+  list.
+- Commands are shell-free `command` + `args` string arrays. `npx` and `uvx`
+  are primary examples; command names cannot contain whitespace or shell
+  operators, and shell interpreters (`sh`, `bash`, `zsh`, `cmd`, ...) are
+  rejected. These commands execute **inside the bot's container at runtime**;
+  `validate`, `plan`, and `apply` never execute MCP commands on the control
+  plane.
+- `env` values must explicitly be `{"secret": "<name>"}` or
+  `{"value": "<string>"}`; bare strings and entries setting both are rejected.
+  Secret refs must name a secret declared in that bot's `runtime.secrets`
+  (`mcp.unknown-secret`); values/secret contents never enter specs, plan/apply
+  JSON, history, logs, API or console output.
+- Effective MCP config is stored in local adapter state and reported by
+  `charterfold list`, `GET /api/fold`, and the console bot cards; plan emits an
+  `update-mcp` action (with server/disabled names) when it changes or is
+  removed, and `verify` reports `drift.mcp-config`.
+
 ### Fold loading
 
 `loadFold(root)` discovers `bots/*.yaml` and `bots/*.yml` sorted by filename,
@@ -165,7 +222,8 @@ charterfold secrets [fold] --state <dir> [--secrets-dir <dir>] [--json]
   Backups are taken before any mutation and reported as paths relative to the
   adapter state root. Each non-empty apply appends a `history.jsonl` entry.
 - `list` prints each bot with adapter, placement, declared policy, effective
-  model and `policySource` (`shared`, `bot-exception`, or `unresolved`); `--json`
+  model, `policySource` (`shared`, `bot-exception`, or `unresolved`), and
+  effective MCP servers/disabled names; `--json` includes `mcp` per bot and
   prints `{ ok, fold, bots, summary: { bots, unresolved } }`. Unresolved policy
   exits `1`.
 - `prompt diff` compares desired prompt files with live runtime prompts and
@@ -353,7 +411,9 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    reference adapter, read-only plan, reviewable apply with backups ([#3](https://github.com/charterfold/charterfold/issues/3));
    per-bot/shared secrets scoping, hash-only rotation fingerprints and redacted
    `secrets` status ([#20](https://github.com/charterfold/charterfold/issues/20),
-   [#10](https://github.com/charterfold/charterfold/issues/10)); live Orca
+   [#10](https://github.com/charterfold/charterfold/issues/10)); default/per-bot
+   MCP server configuration with `npx`/`uvx` command+args and secret env refs
+   ([#19](https://github.com/charterfold/charterfold/issues/19)); live Orca
    transport ([#8](https://github.com/charterfold/charterfold/issues/8)) and
    Docker/SSH adapters ([#9](https://github.com/charterfold/charterfold/issues/9))
    are left undone.
@@ -377,8 +437,8 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
 6. **Later** — GitOps reconciliation, prompt evals + smoke runs, cost/budget
    alerts, Kubernetes adapter, provision templates for common bot workloads
    ([#12](https://github.com/charterfold/charterfold/issues/12)), and opt-in
-   shared todo/memory MCP servers with configurable boundaries
-   ([#17](https://github.com/charterfold/charterfold/issues/17),
+   shared todo/memory MCP servers with configurable boundaries built on the MCP
+   config layer ([#17](https://github.com/charterfold/charterfold/issues/17),
    [#18](https://github.com/charterfold/charterfold/issues/18)).
 
 CI runs typecheck, tests, and the site build on every push and PR

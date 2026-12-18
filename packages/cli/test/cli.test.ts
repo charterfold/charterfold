@@ -500,9 +500,19 @@ test("plan and apply reject missing state, unsupported adapters, invalid folds, 
   }
 });
 
-test("list shows bots with effective model policy and source", () => {
+test("list shows bots with effective model policy, MCP config, and source", () => {
   const fixture = makeLocalFold();
   try {
+    writeFileSync(
+      path.join(fixture.foldRoot, "mcp.yaml"),
+      `apiVersion: mcp/v1alpha1
+kind: McpConfig
+servers:
+  filesystem:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"]
+`,
+    );
     const json = runCli(["list", fixture.foldRoot, "--json"]);
     assert.equal(json.status, 0);
     const payload = JSON.parse(json.stdout);
@@ -516,6 +526,18 @@ test("list shows bots with effective model policy and source", () => {
         declared: "shared",
         effectiveModel: "provider/example-model",
         policySource: "shared",
+        mcp: {
+          servers: [
+            {
+              name: "filesystem",
+              command: "npx",
+              args: ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"],
+              env: [],
+              source: "default",
+            },
+          ],
+          disabled: [],
+        },
       },
     ]);
     assert.deepEqual(payload.summary, { bots: 1, unresolved: 0 });
@@ -524,7 +546,7 @@ test("list shows bots with effective model policy and source", () => {
     assert.equal(human.status, 0);
     assert.match(
       human.stdout,
-      /BOT examplebot adapter=local placement=host:worker-1 declared=shared effective=provider\/example-model source=shared/,
+      /BOT examplebot adapter=local placement=host:worker-1 declared=shared effective=provider\/example-model source=shared mcp=filesystem disabled=-/,
     );
     assert.match(human.stdout, /POLICY: 1 resolved, 0 unresolved/);
   } finally {

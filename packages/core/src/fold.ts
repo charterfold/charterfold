@@ -2,6 +2,11 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import path from "node:path";
 import { parseDocument } from "yaml";
 import { compareFindings } from "./findings.ts";
+import {
+  MCP_CONFIG_FILENAME,
+  parseMcpFoldConfig,
+  validateMcpSecrets,
+} from "./mcp.ts";
 import { MODEL_POLICY_FILENAME, parseModelPolicy } from "./policy.ts";
 import {
   parseSecretsPolicy,
@@ -13,6 +18,7 @@ import type {
   Finding,
   Fold,
   LoadedBot,
+  McpServerEntry,
   ResolvedPrompt,
   SharedModelPolicy,
   SharedSecret,
@@ -429,6 +435,65 @@ export function loadFold(rootInput: string): Fold {
   }
   validateSecretsScopes(bots, sharedSecrets, findings);
 
+  let mcpDefaults: McpServerEntry[] = [];
+  const mcpConfigFile = path.join(root, MCP_CONFIG_FILENAME);
+  if (existsSync(mcpConfigFile)) {
+    let source: string | undefined;
+    try {
+      source = readFileSync(mcpConfigFile, "utf8");
+    } catch (error) {
+      findings.push({
+        code: "mcp.read-error",
+        severity: "error",
+        field: MCP_CONFIG_FILENAME,
+        message: `Cannot read ${MCP_CONFIG_FILENAME}: ${errorMessage(error)}`,
+      });
+    }
+    if (source !== undefined) {
+      let document: ReturnType<typeof parseDocument> | undefined;
+      try {
+        document = parseDocument(source, { strict: true });
+      } catch (error) {
+        findings.push({
+          code: "mcp.yaml-error",
+          severity: "error",
+          field: MCP_CONFIG_FILENAME,
+          message: `Invalid YAML in ${MCP_CONFIG_FILENAME}: ${errorMessage(error)}`,
+        });
+      }
+      if (document !== undefined) {
+        if (document.errors.length > 0) {
+          for (const yamlError of document.errors) {
+            findings.push({
+              code: "mcp.yaml-error",
+              severity: "error",
+              field: MCP_CONFIG_FILENAME,
+              message: `Invalid YAML in ${MCP_CONFIG_FILENAME}: ${yamlError.message}`,
+            });
+          }
+        } else {
+          let rawConfig: unknown = undefined;
+          try {
+            rawConfig = document.toJS();
+          } catch (error) {
+            findings.push({
+              code: "mcp.yaml-error",
+              severity: "error",
+              field: MCP_CONFIG_FILENAME,
+              message: `Invalid YAML in ${MCP_CONFIG_FILENAME}: ${errorMessage(error)}`,
+            });
+          }
+          if (rawConfig !== undefined) {
+            const parsedMcp = parseMcpFoldConfig(rawConfig);
+            findings.push(...parsedMcp.findings);
+            mcpDefaults = parsedMcp.servers;
+          }
+        }
+      }
+    }
+  }
+  validateMcpSecrets(bots, mcpDefaults, findings);
+
   findings.sort(compareFindings);
 
   const fold: Fold = {
@@ -440,5 +505,6 @@ export function loadFold(rootInput: string): Fold {
   };
   if (sharedModelPolicy !== undefined) fold.sharedModelPolicy = sharedModelPolicy;
   if (sharedSecrets.length > 0) fold.sharedSecrets = sharedSecrets;
+  if (mcpDefaults.length > 0) fold.mcpDefaults = mcpDefaults;
   return fold;
 }

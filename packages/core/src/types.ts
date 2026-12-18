@@ -16,6 +16,45 @@ export interface BotJobSpec {
 
 export type ModelPolicy = "shared" | { model: string };
 
+export interface McpEnvEntry {
+  key: string;
+  value?: string;
+  secret?: string;
+}
+
+export interface McpServerEntry {
+  name: string;
+  enabled: boolean;
+  command?: string;
+  args: string[];
+  env: McpEnvEntry[];
+}
+
+export interface McpEffectiveServer {
+  name: string;
+  command: string;
+  args: string[];
+  env: McpEnvEntry[];
+  source: "default" | "bot";
+}
+
+export interface McpEffectiveConfig {
+  servers: McpEffectiveServer[];
+  disabled: string[];
+}
+
+export interface McpRuntimeServer {
+  name: string;
+  command: string;
+  args: string[];
+  env: McpEnvEntry[];
+}
+
+export interface McpRuntimeConfig {
+  servers: McpRuntimeServer[];
+  disabled: string[];
+}
+
 export interface BotSpec {
   apiVersion: "bots/v1alpha1";
   kind: "Bot";
@@ -37,6 +76,9 @@ export interface BotSpec {
   monitoring?: {
     staleRunMinutes?: number;
     alerts?: string[];
+  };
+  mcp?: {
+    servers: McpServerEntry[];
   };
 }
 
@@ -79,4 +121,5 @@ export interface Fold {
   ok: boolean;
   sharedModelPolicy?: SharedModelPolicy;
   sharedSecrets?: SharedSecret[];
+  mcpDefaults?: McpServerEntry[];
 }

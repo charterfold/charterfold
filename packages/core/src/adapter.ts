@@ -1,4 +1,4 @@
-import type { Fold, ModelPolicy } from "./types.ts";
+import type { Fold, McpRuntimeConfig, ModelPolicy } from "./types.ts";
 
 export interface RuntimePrompt {
   sha256: string | null;
@@ -21,6 +21,7 @@ export interface RuntimeBot {
   placement?: string;
   modelPolicy: ModelPolicy;
   secrets: RuntimeSecret[];
+  mcp?: McpRuntimeConfig;
   prompts: {
     charter: RuntimePrompt;
     jobs: RuntimeJob[];
@@ -55,6 +56,7 @@ export type PlanAction =
   | { kind: "remove-job"; bot: string; job: string }
   | { kind: "write-secret"; bot: string; secret: string; mode: "create" | "update" }
   | { kind: "remove-secret"; bot: string; secret: string }
+  | { kind: "update-mcp"; bot: string; servers: string[]; disabled: string[] }
   | { kind: "no-op"; bot: string };
 
 export interface ApplyResult {

@@ -10,7 +10,8 @@ built for long-running bots rather than one-off agents.
 
 **Status: pre-alpha.** The site, [design brief](docs/SPEC.md), v0 fold validation
 CLI, `plan`/`apply` with the `local` reference adapter, per-bot/shared secrets
-with hash-only rotation, model policy resolution, prompt diff/restore/history,
+with hash-only rotation, default/per-bot MCP server config (`npx`/`uvx` in bot
+containers, secret env refs), model policy resolution, prompt diff/restore/history,
 watch checks with dry-run/optional webhook alerts, the HTTP API + React console,
 and the official Docker image are live; live
 Orca/Docker/SSH adapters, the review-gated prompt agent, provision templates,
@@ -91,6 +92,15 @@ Secrets are per-bot by default and sourced outside the fold under
 `<secretsDir>/shared/<name>`. `plan`/`apply` compare SHA-256 fingerprints to
 detect rotation and report `write-secret` update without ever exposing values;
 `secrets` shows names, scope, presence/status and fingerprints only.
+
+MCP servers are opt-in via `mcp.yaml` defaults and per-bot `mcp.servers`
+overrides/additions/disables (`enabled: false`). Use shell-free `command` +
+`args` arrays (`npx -y <package> ...` or `uvx <package> ...`); these commands
+run inside each bot's container at runtime and are never executed by
+`validate`/`plan`/`apply` on the host. `env` values must be
+`{secret: <name>}` (declared in that bot's `runtime.secrets`) or `{value: ...}`;
+effective config is visible in `charterfold list`, `/api/fold`, the console,
+and `plan` renders changes as `update-mcp` actions.
 
 `validate` exits `0` when valid (warnings allowed), `1` on validation errors,
 and `2` on usage or unreadable-input errors. `plan` is read-only; `apply` backs

@@ -2,6 +2,18 @@ export { isValidCron } from "./cron.ts";
 export { compareFindings } from "./findings.ts";
 export { FoldInputError, loadFold } from "./fold.ts";
 export { LocalAdapter } from "./local.ts";
+export {
+  MCP_CONFIG_FILENAME,
+  mcpConfigsEqual,
+  mcpRuntimeConfigForBot,
+  normalizeMcpRuntimeConfig,
+  parseMcpFoldConfig,
+  parseMcpServerMap,
+  resolveMcpConfig,
+  resolveMcpConfigForBot,
+  toMcpRuntimeConfig,
+  validateMcpSecrets,
+} from "./mcp.ts";
 export { driftFindings, hashPrompt, hashSecret, PlanError, planFold } from "./plan.ts";
 export {
   MODEL_POLICY_FILENAME,
@@ -66,6 +78,12 @@ export type {
   Fold,
   LoadedBot,
   LoadedJob,
+  McpEffectiveConfig,
+  McpEffectiveServer,
+  McpEnvEntry,
+  McpRuntimeConfig,
+  McpRuntimeServer,
+  McpServerEntry,
   ModelPolicy,
   ResolvedPrompt,
   SharedModelPolicy,

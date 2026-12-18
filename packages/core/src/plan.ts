@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { DriftFinding, PlanAction, RuntimeSnapshot } from "./adapter.ts";
+import {
+  mcpConfigsEqual,
+  resolveMcpConfig,
+  toMcpRuntimeConfig,
+} from "./mcp.ts";
 import type { Fold, ModelPolicy } from "./types.ts";
 import { compareText } from "./util.ts";
 
@@ -66,11 +71,16 @@ export function planFold(
     .sort((a, b) => compareText(a.name, b.name));
   const liveBots = new Map(snapshot.bots.map((bot) => [bot.name, bot]));
   const desiredNames = new Set(desiredBots.map((bot) => bot.name));
+  const desiredMcpConfigs = resolveMcpConfig(desired);
 
   for (const bot of desiredBots) {
     const live = liveBots.get(bot.name);
     const jobs = desiredJobs(bot);
     const secrets = [...(bot.spec.runtime.secrets ?? [])].sort(compareText);
+    const desiredMcp = toMcpRuntimeConfig(
+      desiredMcpConfigs.get(bot.name) ?? { servers: [], disabled: [] },
+    );
+    const mcpChanged = !mcpConfigsEqual(desiredMcp, live?.mcp);
     const before = actions.length;
 
     if (live === undefined) {
@@ -82,6 +92,14 @@ export function planFold(
       };
       if (bot.spec.runtime.placement !== undefined) create.placement = bot.spec.runtime.placement;
       actions.push(create);
+      if (mcpChanged) {
+        actions.push({
+          kind: "update-mcp",
+          bot: bot.name,
+          servers: desiredMcp.servers.map((server) => server.name),
+          disabled: desiredMcp.disabled,
+        });
+      }
       actions.push({
         kind: "write-charter",
         bot: bot.name,
@@ -117,6 +135,14 @@ export function planFold(
     if (!policyEqual(live.modelPolicy, bot.spec.modelPolicy)) changes.push("modelPolicy");
     if (changes.length > 0) {
       actions.push({ kind: "update-bot", bot: bot.name, changes: changes.sort(compareText) });
+    }
+    if (mcpChanged) {
+      actions.push({
+        kind: "update-mcp",
+        bot: bot.name,
+        servers: desiredMcp.servers.map((server) => server.name),
+        disabled: desiredMcp.disabled,
+      });
     }
 
     const charterHash = promptFileHash(bot.prompts.charter.path);
@@ -278,6 +304,13 @@ export function driftFindings(actions: PlanAction[]): DriftFinding[] {
           bot: action.bot,
           code: "drift.extra-secret",
           message: `Secret "${action.secret}" exists in runtime but is not declared`,
+        });
+        break;
+      case "update-mcp":
+        findings.push({
+          bot: action.bot,
+          code: "drift.mcp-config",
+          message: `MCP configuration differs (servers: ${action.servers.join(", ") || "none"}; disabled: ${action.disabled.join(", ") || "none"})`,
         });
         break;
     }

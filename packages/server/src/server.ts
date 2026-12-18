@@ -9,6 +9,7 @@ import {
   loadFold,
   LocalAdapter,
   PlanError,
+  resolveMcpConfig,
   resolveModelPolicies,
   runWatchChecks,
 } from "@charterfold/core";
@@ -86,6 +87,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function foldPayload(fold: Fold) {
   const policies = new Map(resolveModelPolicies(fold).map((policy) => [policy.bot, policy]));
+  const mcpConfigs = resolveMcpConfig(fold);
   const bots = fold.bots.map((bot) => {
     const policy = policies.get(bot.name);
     return {
@@ -98,6 +100,7 @@ function foldPayload(fold: Fold) {
       policySource: policy?.source ?? "unresolved",
       jobs: bot.spec.prompts.jobs.map((job) => ({ name: job.name, schedule: job.schedule })),
       secrets: bot.spec.runtime.secrets ?? [],
+      mcp: mcpConfigs.get(bot.name) ?? { servers: [], disabled: [] },
     };
   });
   const errors = fold.findings.filter((finding) => finding.severity === "error").length;

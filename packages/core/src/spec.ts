@@ -1,4 +1,5 @@
 import { isValidCron } from "./cron.ts";
+import { parseMcpServerMap } from "./mcp.ts";
 import type { BotJobSpec, BotSpec, Finding, ModelPolicy } from "./types.ts";
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -244,6 +245,26 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
     }
   }
 
+  let mcp: BotSpec["mcp"];
+  if (raw.mcp !== undefined) {
+    if (!isRecord(raw.mcp)) {
+      error("mcp", "mcp", "mcp must be a mapping");
+    } else if (raw.mcp.servers !== undefined) {
+      if (!isRecord(raw.mcp.servers)) {
+        error("mcp.servers", "mcp.servers", "mcp.servers must be a mapping of name to definition");
+      } else {
+        const parsedMcp = parseMcpServerMap(raw.mcp.servers, {
+          bot: expectedName,
+          fieldPrefix: "mcp.servers",
+        });
+        findings.push(...parsedMcp.findings);
+        mcp = { servers: parsedMcp.servers };
+      }
+    } else {
+      mcp = { servers: [] };
+    }
+  }
+
   if (findings.length > 0) {
     return { spec: null, findings };
   }
@@ -265,6 +286,7 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
     prompts: { charter: charter as string, jobs },
   };
   if (monitoring !== undefined) spec.monitoring = monitoring;
+  if (mcp !== undefined) spec.mcp = mcp;
 
   return { spec, findings };
 }

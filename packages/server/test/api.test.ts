@@ -248,6 +248,44 @@ test("serves fold, plan, prompt diff, watch, and explicit apply without leaking 
   }
 });
 
+test("fold endpoint exposes effective per-bot MCP config without secret values", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-api-mcp-"));
+  const foldRoot = path.join(root, "fold");
+  const handle = await startServer({ foldRoot, stateRoot: path.join(root, "state") });
+  try {
+    writeFile(foldRoot, "model-policy.yaml", POLICY);
+    writeFile(
+      foldRoot,
+      "mcp.yaml",
+      `apiVersion: mcp/v1alpha1
+kind: McpConfig
+servers:
+  filesystem:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"]
+    env:
+      TOKEN:
+        secret: provider-key
+`,
+    );
+    writeFile(foldRoot, "bots/examplebot.yaml", `${SPEC}mcp:\n  servers:\n    filesystem:\n      enabled: false\n`);
+    writeFile(foldRoot, "prompts/SOUL.md", "# Charter\n");
+    writeFile(foldRoot, "prompts/daily-review.md", "# Job\n");
+    const fold = await request(handle.base, "/api/fold");
+    assert.equal(fold.status, 200);
+    assert.equal(fold.body.ok, true);
+    assert.equal(fold.text.includes("api-secret-value"), false);
+    const mcp = (fold.body.bots as Array<Record<string, unknown>>)[0].mcp as {
+      servers: Array<Record<string, unknown>>;
+      disabled: string[];
+    };
+    assert.deepEqual(mcp, { servers: [], disabled: ["filesystem"] });
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("serves built console assets and rejects path escapes", async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-console-static-"));
   const consoleDir = path.join(root, "dist");

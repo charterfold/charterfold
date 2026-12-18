@@ -7,6 +7,7 @@ import {
   loadFold,
   LocalAdapter,
   PlanError,
+  resolveMcpConfig,
   resolveModelPolicies,
   runWatchChecks,
 } from "@charterfold/core";
@@ -141,6 +142,8 @@ function formatAction(action: PlanAction): string {
       return `write-secret ${action.bot}/${action.secret} ${action.mode}`;
     case "remove-secret":
       return `remove-secret ${action.bot}/${action.secret}`;
+    case "update-mcp":
+      return `update-mcp ${action.bot} (servers=${action.servers.join(",") || "none"}; disabled=${action.disabled.join(",") || "none"})`;
     case "no-op":
       return `no-op ${action.bot}`;
   }
@@ -223,8 +226,10 @@ function printApply(
 
 function printList(fold: Fold, json: boolean, modelPolicies: ReturnType<typeof resolveModelPolicies>): number {
   const botsByName = new Map(fold.bots.map((bot) => [bot.name, bot]));
+  const mcpConfigs = resolveMcpConfig(fold);
   const rows = modelPolicies.map((policy) => {
     const bot = botsByName.get(policy.bot);
+    const mcp = mcpConfigs.get(policy.bot) ?? { servers: [], disabled: [] };
     return {
       name: policy.bot,
       file: bot?.specRelativePath ?? "",
@@ -233,6 +238,7 @@ function printList(fold: Fold, json: boolean, modelPolicies: ReturnType<typeof r
       declared: policy.declared,
       effectiveModel: policy.model,
       policySource: policy.source,
+      mcp,
     };
   });
   const unresolved = rows.filter((row) => row.policySource === "unresolved").length;
@@ -257,7 +263,7 @@ function printList(fold: Fold, json: boolean, modelPolicies: ReturnType<typeof r
       const placement = row.placement ?? "-";
       const effective = row.effectiveModel ?? "UNRESOLVED";
       lines.push(
-        `BOT ${row.name} adapter=${row.adapter} placement=${placement} declared=${describePolicy(row.declared)} effective=${effective} source=${row.policySource}`,
+        `BOT ${row.name} adapter=${row.adapter} placement=${placement} declared=${describePolicy(row.declared)} effective=${effective} source=${row.policySource} mcp=${row.mcp.servers.map((server) => server.name).join(",") || "-"} disabled=${row.mcp.disabled.join(",") || "-"}`,
       );
     }
     lines.push(

@@ -10,6 +10,20 @@ interface Finding {
   message: string;
 }
 
+interface McpEnvView {
+  key: string;
+  value?: string;
+  secret?: string;
+}
+
+interface McpServerView {
+  name: string;
+  command: string;
+  args: string[];
+  env: McpEnvView[];
+  source: string;
+}
+
 interface BotRow {
   name: string;
   file: string;
@@ -20,6 +34,7 @@ interface BotRow {
   policySource: string;
   jobs: Array<{ name: string; schedule: string }>;
   secrets: string[];
+  mcp?: { servers: McpServerView[]; disabled: string[] };
 }
 
 interface FoldResponse {
@@ -137,6 +152,8 @@ function formatAction(action: PlanAction): string {
     case "write-secret":
     case "remove-secret":
       return `${action.bot}/${action.secret ?? ""} ${action.mode ?? ""}`.trim();
+    case "update-mcp":
+      return `${action.bot}`;
     default:
       return target;
   }
@@ -336,6 +353,38 @@ export default function App() {
                           ))}
                         </div>
                       )}
+                      {bot.mcp !== undefined &&
+                        (bot.mcp.servers.length > 0 || bot.mcp.disabled.length > 0) && (
+                          <div className="mcp">
+                            <div className="mcp-label">MCP</div>
+                            {bot.mcp.servers.map((server) => (
+                              <div className="mcp-server" key={server.name}>
+                                <div>
+                                  <strong>{server.name}</strong>{" "}
+                                  <span className="source">{server.source}</span>
+                                </div>
+                                <code>{[server.command, ...server.args].join(" ")}</code>
+                                {server.env.length > 0 && (
+                                  <div className="mcp-env">
+                                    {server.env.map((entry) => (
+                                      <span key={entry.key}>
+                                        <code>{entry.key}</code>=
+                                        {entry.secret !== undefined
+                                          ? `secret:${entry.secret}`
+                                          : entry.value}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                            {bot.mcp.disabled.length > 0 && (
+                              <div className="mcp-disabled">
+                                disabled: {bot.mcp.disabled.join(", ")}
+                              </div>
+                            )}
+                          </div>
+                        )}
                     </article>
                   ))}
                 </div>
