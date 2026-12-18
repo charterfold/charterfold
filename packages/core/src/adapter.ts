@@ -1,0 +1,73 @@
+import type { Fold, ModelPolicy } from "./types.ts";
+
+export interface RuntimePrompt {
+  sha256: string | null;
+}
+
+export interface RuntimeJob {
+  name: string;
+  schedule: string;
+  prompt: RuntimePrompt;
+}
+
+export interface RuntimeBot {
+  name: string;
+  adapter: string;
+  placement?: string;
+  modelPolicy: ModelPolicy;
+  secrets: string[];
+  prompts: {
+    charter: RuntimePrompt;
+    jobs: RuntimeJob[];
+  };
+}
+
+export interface RuntimeSnapshot {
+  adapter: string;
+  bots: RuntimeBot[];
+}
+
+export type PlanAction =
+  | {
+      kind: "create-bot";
+      bot: string;
+      adapter: string;
+      placement?: string;
+      modelPolicy: ModelPolicy;
+    }
+  | { kind: "update-bot"; bot: string; changes: string[] }
+  | { kind: "remove-bot"; bot: string }
+  | { kind: "write-charter"; bot: string; mode: "create" | "update"; sha256: string }
+  | {
+      kind: "write-job-prompt";
+      bot: string;
+      job: string;
+      mode: "create" | "update";
+      sha256: string;
+    }
+  | { kind: "create-job"; bot: string; job: string; schedule: string }
+  | { kind: "update-job"; bot: string; job: string; changes: string[]; schedule: string }
+  | { kind: "remove-job"; bot: string; job: string }
+  | { kind: "write-secret"; bot: string; secret: string; mode: "create" | "update" }
+  | { kind: "remove-secret"; bot: string; secret: string }
+  | { kind: "no-op"; bot: string };
+
+export interface ApplyResult {
+  applied: number;
+  backups: string[];
+  changedBots: string[];
+}
+
+export interface DriftFinding {
+  bot: string;
+  code: string;
+  message: string;
+}
+
+export interface Adapter {
+  readonly id: string;
+  inspect(): Promise<RuntimeSnapshot>;
+  plan(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[];
+  apply(desired: Fold, actions: PlanAction[]): Promise<ApplyResult>;
+  verify(desired: Fold): Promise<DriftFinding[]>;
+}

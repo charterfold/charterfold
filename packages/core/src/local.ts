@@ -1,0 +1,384 @@
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import type {
+  Adapter,
+  ApplyResult,
+  DriftFinding,
+  PlanAction,
+  RuntimeBot,
+  RuntimeSnapshot,
+} from "./adapter.ts";
+import { driftFindings, hashPrompt, PlanError, planFold } from "./plan.ts";
+import type { Fold, ModelPolicy } from "./types.ts";
+import { compareText, isOutside } from "./util.ts";
+
+interface LocalJobState {
+  name: string;
+  schedule: string;
+  prompt: string;
+}
+
+interface LocalBotState {
+  version: 1;
+  name: string;
+  adapter: string;
+  placement?: string;
+  modelPolicy: ModelPolicy;
+  charter: string;
+  jobs: LocalJobState[];
+}
+
+export interface LocalAdapterOptions {
+  root: string;
+  secretsDir?: string;
+  clock?: () => Date;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function storedFile(botDir: string, declared: string): string {
+  const filesRoot = path.join(botDir, "files");
+  const target = path.resolve(filesRoot, declared);
+  if (isOutside(filesRoot, target)) {
+    throw new Error(`Stored prompt path escapes bot files: ${declared}`);
+  }
+  return target;
+}
+
+function storedPromptSha(botDir: string, declared: string): string | null {
+  const target = storedFile(botDir, declared);
+  if (!existsSync(target) || !statSync(target).isFile()) return null;
+  return hashPrompt(readFileSync(target, "utf8"));
+}
+
+function secretFile(botDir: string, secret: string): string {
+  const secretsRoot = path.join(botDir, "secrets");
+  const target = path.resolve(secretsRoot, secret);
+  if (isOutside(secretsRoot, target)) {
+    throw new Error(`Secret path escapes bot secrets directory: ${secret}`);
+  }
+  return target;
+}
+
+function readState(botDir: string, expectedName: string): LocalBotState {
+  const stateFile = path.join(botDir, "state.json");
+  if (!existsSync(stateFile)) {
+    throw new Error(`Invalid local runtime state for bot "${expectedName}": missing state.json`);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(stateFile, "utf8"));
+  } catch (error) {
+    throw new Error(`Invalid local runtime state for bot "${expectedName}": ${errorMessage(error)}`);
+  }
+  if (
+    typeof raw !== "object" ||
+    raw === null ||
+    Array.isArray(raw) ||
+    (raw as LocalBotState).version !== 1 ||
+    (raw as LocalBotState).name !== expectedName ||
+    typeof (raw as LocalBotState).adapter !== "string" ||
+    typeof (raw as LocalBotState).charter !== "string" ||
+    !Array.isArray((raw as LocalBotState).jobs)
+  ) {
+    throw new Error(`Invalid local runtime state for bot "${expectedName}"`);
+  }
+  return raw as LocalBotState;
+}
+
+function atomicWrite(file: string, data: string | Buffer, mode: number): void {
+  const temp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(temp, data, { mode });
+  chmodSync(temp, mode);
+  renameSync(temp, file);
+}
+
+function writeStoredPrompt(botDir: string, declared: string, content: string): void {
+  const target = storedFile(botDir, declared);
+  const directory = path.dirname(target);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  chmodSync(directory, 0o700);
+  atomicWrite(target, content, 0o600);
+}
+
+export class LocalAdapter implements Adapter {
+  readonly id = "local";
+  private readonly root: string;
+  private readonly secretsDir: string | undefined;
+  private readonly clock: () => Date;
+
+  constructor(options: LocalAdapterOptions) {
+    this.root = path.resolve(options.root);
+    this.secretsDir = options.secretsDir ? path.resolve(options.secretsDir) : undefined;
+    this.clock = options.clock ?? (() => new Date());
+  }
+
+  async inspect(): Promise<RuntimeSnapshot> {
+    const botsDir = path.join(this.root, "bots");
+    if (!existsSync(botsDir)) {
+      return { adapter: this.id, bots: [] };
+    }
+
+    const names = readdirSync(botsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort(compareText);
+
+    const bots: RuntimeBot[] = [];
+    for (const name of names) {
+      const botDir = path.join(botsDir, name);
+      const state = readState(botDir, name);
+      const jobs = [...state.jobs]
+        .sort((a, b) => compareText(a.name, b.name))
+        .map((job) => ({
+          name: job.name,
+          schedule: job.schedule,
+          prompt: { sha256: storedPromptSha(botDir, job.prompt) },
+        }));
+      const secretsDirectory = path.join(botDir, "secrets");
+      const secrets = existsSync(secretsDirectory)
+        ? readdirSync(secretsDirectory, { withFileTypes: true })
+            .filter((entry) => entry.isFile())
+            .map((entry) => entry.name)
+            .sort(compareText)
+        : [];
+      const bot: RuntimeBot = {
+        name,
+        adapter: state.adapter,
+        modelPolicy: state.modelPolicy,
+        secrets,
+        prompts: {
+          charter: { sha256: storedPromptSha(botDir, state.charter) },
+          jobs,
+        },
+      };
+      if (state.placement !== undefined) bot.placement = state.placement;
+      bots.push(bot);
+    }
+
+    return { adapter: this.id, bots };
+  }
+
+  plan(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[] {
+    return planFold(desired, snapshot);
+  }
+
+  async apply(desired: Fold, actions: PlanAction[]): Promise<ApplyResult> {
+    if (!desired.ok) {
+      throw new PlanError("Cannot apply an invalid fold; run 'charterfold validate' first");
+    }
+
+    const actionable = actions.filter((action) => action.kind !== "no-op");
+    if (actionable.length === 0) {
+      return { applied: 0, backups: [], changedBots: [] };
+    }
+
+    const desiredBots = new Map(desired.bots.map((bot) => [bot.name, bot]));
+    const byBot = new Map<string, PlanAction[]>();
+    for (const action of actionable) {
+      const list = byBot.get(action.bot) ?? [];
+      list.push(action);
+      byBot.set(action.bot, list);
+    }
+
+    const stamp = this.clock().toISOString().replace(/[:.]/g, "-");
+    const backups: string[] = [];
+    const changedBots = new Set<string>();
+    let applied = 0;
+
+    for (const botName of [...byBot.keys()].sort(compareText)) {
+      const botActions = byBot.get(botName) as PlanAction[];
+      const botDir = path.join(this.root, "bots", botName);
+      const existed = existsSync(botDir);
+
+      if (existed) {
+        const backup = this.backupBot(botName, stamp);
+        if (backup !== null) backups.push(backup);
+      }
+
+      if (botActions.some((action) => action.kind === "remove-bot")) {
+        if (existsSync(botDir)) {
+          rmSync(botDir, { recursive: true, force: true });
+        }
+        applied += botActions.length;
+        changedBots.add(botName);
+        continue;
+      }
+
+      const desiredBot = desiredBots.get(botName);
+      if (desiredBot === undefined) {
+        throw new PlanError(`Bot "${botName}" is not declared in the fold`);
+      }
+
+      mkdirSync(botDir, { recursive: true, mode: 0o700 });
+      chmodSync(botDir, 0o700);
+
+      let state: LocalBotState;
+      if (existed) {
+        state = readState(botDir, botName);
+      } else {
+        state = {
+          version: 1,
+          name: botName,
+          adapter: desiredBot.spec.runtime.adapter,
+          modelPolicy: desiredBot.spec.modelPolicy,
+          charter: desiredBot.prompts.charter.declared,
+          jobs: [],
+        };
+        if (desiredBot.spec.runtime.placement !== undefined) {
+          state.placement = desiredBot.spec.runtime.placement;
+        }
+      }
+
+      for (const action of botActions) {
+        switch (action.kind) {
+          case "create-bot":
+            state.name = botName;
+            state.adapter = desiredBot.spec.runtime.adapter;
+            state.modelPolicy = desiredBot.spec.modelPolicy;
+            if (desiredBot.spec.runtime.placement === undefined) delete state.placement;
+            else state.placement = desiredBot.spec.runtime.placement;
+            applied++;
+            break;
+          case "update-bot":
+            state.adapter = desiredBot.spec.runtime.adapter;
+            state.modelPolicy = desiredBot.spec.modelPolicy;
+            if (desiredBot.spec.runtime.placement === undefined) delete state.placement;
+            else state.placement = desiredBot.spec.runtime.placement;
+            state.charter = desiredBot.prompts.charter.declared;
+            applied++;
+            break;
+          case "write-charter": {
+            const promptPath = desiredBot.prompts.charter.path;
+            if (promptPath === null) throw new PlanError(`Charter prompt for "${botName}" is unresolved`);
+            const content = readFileSync(promptPath, "utf8");
+            if (hashPrompt(content) !== action.sha256) {
+              throw new PlanError(`Stale plan for bot "${botName}" charter prompt; re-run plan`);
+            }
+            writeStoredPrompt(botDir, desiredBot.prompts.charter.declared, content);
+            state.charter = desiredBot.prompts.charter.declared;
+            applied++;
+            break;
+          }
+          case "write-job-prompt": {
+            const job = desiredBot.prompts.jobs.find((candidate) => candidate.name === action.job);
+            if (job === undefined || job.prompt.path === null) {
+              throw new PlanError(`Job "${action.job}" prompt for "${botName}" is unresolved`);
+            }
+            const content = readFileSync(job.prompt.path, "utf8");
+            if (hashPrompt(content) !== action.sha256) {
+              throw new PlanError(
+                `Stale plan for bot "${botName}" job "${action.job}" prompt; re-run plan`,
+              );
+            }
+            writeStoredPrompt(botDir, job.prompt.declared, content);
+            applied++;
+            break;
+          }
+          case "create-job": {
+            const job = desiredBot.prompts.jobs.find((candidate) => candidate.name === action.job);
+            if (job === undefined) {
+              throw new PlanError(`Job "${action.job}" is not declared on bot "${botName}"`);
+            }
+            state.jobs = state.jobs.filter((existing) => existing.name !== action.job);
+            state.jobs.push({
+              name: job.name,
+              schedule: job.schedule,
+              prompt: job.prompt.declared,
+            });
+            applied++;
+            break;
+          }
+          case "update-job": {
+            const target = state.jobs.find((existing) => existing.name === action.job);
+            if (target === undefined) {
+              throw new PlanError(`Job "${action.job}" is missing from runtime state for "${botName}"`);
+            }
+            target.schedule = action.schedule;
+            applied++;
+            break;
+          }
+          case "remove-job":
+            state.jobs = state.jobs.filter((existing) => existing.name !== action.job);
+            applied++;
+            break;
+          case "write-secret": {
+            if (this.secretsDir === undefined) {
+              throw new PlanError("LocalAdapter requires secretsDir to apply secrets");
+            }
+            const source = path.join(this.secretsDir, action.secret);
+            if (isOutside(this.secretsDir, source) || !existsSync(source) || !statSync(source).isFile()) {
+              throw new PlanError(`Secret source is missing for "${action.secret}"`);
+            }
+            const content = readFileSync(source);
+            const target = secretFile(botDir, action.secret);
+            const secretsRoot = path.dirname(target);
+            mkdirSync(secretsRoot, { recursive: true, mode: 0o700 });
+            chmodSync(secretsRoot, 0o700);
+            atomicWrite(target, content, 0o600);
+            applied++;
+            break;
+          }
+          case "remove-secret": {
+            const target = secretFile(botDir, action.secret);
+            if (existsSync(target)) unlinkSync(target);
+            applied++;
+            break;
+          }
+          case "remove-bot":
+          case "no-op":
+            break;
+        }
+      }
+
+      atomicWrite(path.join(botDir, "state.json"), `${JSON.stringify(state, null, 2)}\n`, 0o600);
+      changedBots.add(botName);
+    }
+
+    return { applied, backups, changedBots: [...changedBots].sort(compareText) };
+  }
+
+  async verify(desired: Fold): Promise<DriftFinding[]> {
+    const snapshot = await this.inspect();
+    return driftFindings(this.plan(desired, snapshot));
+  }
+
+  private backupBot(botName: string, stamp: string): string | null {
+    const botDir = path.join(this.root, "bots", botName);
+    if (!existsSync(botDir)) return null;
+
+    let backupDir = path.join(this.root, "backups", botName, stamp);
+    let suffix = 2;
+    while (existsSync(backupDir)) {
+      backupDir = path.join(this.root, "backups", botName, `${stamp}-${suffix}`);
+      suffix++;
+    }
+    mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+    chmodSync(backupDir, 0o700);
+
+    const stateFile = path.join(botDir, "state.json");
+    if (existsSync(stateFile)) {
+      cpSync(stateFile, path.join(backupDir, "state.json"));
+    }
+    const filesDir = path.join(botDir, "files");
+    if (existsSync(filesDir)) {
+      cpSync(filesDir, path.join(backupDir, "files"), { recursive: true });
+    }
+
+    return path.relative(this.root, backupDir).split(path.sep).join("/");
+  }
+}

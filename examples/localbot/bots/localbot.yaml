@@ -1,0 +1,19 @@
+apiVersion: bots/v1alpha1
+kind: Bot
+metadata:
+  name: localbot
+  repo: example/localbot
+  githubIdentity: localbot
+runtime:
+  adapter: local
+  placement: host:worker-1
+modelPolicy: shared
+prompts:
+  charter: prompts/SOUL.md
+  jobs:
+    - name: daily-review
+      schedule: "0 10 * * *"
+      prompt: prompts/daily-review.md
+monitoring:
+  staleRunMinutes: 360
+  alerts: [webhook:ops]

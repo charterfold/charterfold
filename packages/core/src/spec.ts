@@ -3,6 +3,7 @@ import type { BotJobSpec, BotSpec, Finding, ModelPolicy } from "./types.ts";
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
 const ADAPTER_RE = /^[a-z0-9][a-z0-9._-]*$/;
+const SECRET_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -85,6 +86,7 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
 
   let adapter = "";
   let placement: string | undefined;
+  let secrets: string[] | undefined;
   if (!isRecord(raw.runtime)) {
     error("spec.runtime", "runtime", "runtime mapping is required");
   } else {
@@ -104,6 +106,31 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
         error("runtime.placement", "runtime.placement", "runtime.placement must be a non-empty string");
       } else {
         placement = runtime.placement.trim();
+      }
+    }
+    if (runtime.secrets !== undefined) {
+      if (!Array.isArray(runtime.secrets)) {
+        error("runtime.secrets", "runtime.secrets", "runtime.secrets must be a list of secret names");
+      } else {
+        const seenSecrets = new Set<string>();
+        let valid = true;
+        runtime.secrets.forEach((rawSecret, index) => {
+          const field = `runtime.secrets[${index}]`;
+          if (!nonEmptyString(rawSecret) || !SECRET_NAME_RE.test(rawSecret)) {
+            error(
+              "runtime.secrets",
+              field,
+              "Secret name must be a lowercase identifier ([a-z0-9][a-z0-9._-]*)",
+            );
+            valid = false;
+          } else if (seenSecrets.has(rawSecret)) {
+            error("runtime.secrets", field, `Duplicate secret name "${rawSecret}"`);
+            valid = false;
+          } else {
+            seenSecrets.add(rawSecret);
+          }
+        });
+        if (valid) secrets = runtime.secrets.map((secret) => secret as string);
       }
     }
   }
@@ -227,6 +254,7 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
 
   const runtime: BotSpec["runtime"] = { adapter };
   if (placement !== undefined) runtime.placement = placement;
+  if (secrets !== undefined) runtime.secrets = secrets;
 
   const spec: BotSpec = {
     apiVersion: "bots/v1alpha1",

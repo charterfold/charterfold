@@ -27,6 +27,7 @@ export interface BotSpec {
   runtime: {
     adapter: string;
     placement?: string;
+    secrets?: string[];
   };
   modelPolicy: ModelPolicy;
   prompts: {

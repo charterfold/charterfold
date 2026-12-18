@@ -32,8 +32,8 @@ const concepts = [
 ];
 
 const roadmap = [
-  { phase: "Now", items: ["Name, org, domain", "Public landing + docs scaffold", "Design brief", "Core spec + fold validation"] },
-  { phase: "MVP", items: ["Bot spec + plan/apply", "Docker/SSH + Orca adapters", "Prompt library + shared model policy", "Liveness, runs + drift monitors"] },
+  { phase: "Now", items: ["Name, org, domain", "Public landing + docs scaffold", "Design brief", "Core spec + fold validation", "Adapter contract + local plan/apply"] },
+  { phase: "MVP", items: ["Official Docker image (GHCR)", "Docker/SSH + Orca adapters", "Prompt library + shared model policy", "Liveness, runs + drift monitors"] },
   { phase: "Later", items: ["GitOps reconciliation", "Prompt evals + smoke runs", "Kubernetes adapter", "Cost & budget alerts"] },
 ];
 
@@ -97,7 +97,7 @@ export default function App() {
             </div>
             <div className="status-row">
               <span className="badge">Pre-alpha</span>
-              <span>Design + scaffold underway · MIT</span>
+              <span>Core + local plan/apply underway · MIT</span>
             </div>
           </div>
           <aside className="hero-panel" aria-label="Charterfold at a glance">

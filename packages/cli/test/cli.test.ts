@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -62,6 +62,48 @@ prompts:
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+const CLI_SECRET = "cli-secret-value-xyz";
+
+function makeLocalFold(options: { secrets?: boolean } = {}) {
+  const base = mkdtempSync(path.join(os.tmpdir(), "charterfold-cli-local-"));
+  const foldRoot = path.join(base, "fold");
+  const stateRoot = path.join(base, "state");
+  const secretsDir = path.join(base, "secrets");
+  mkdirSync(path.join(foldRoot, "bots"), { recursive: true });
+  mkdirSync(path.join(foldRoot, "prompts"), { recursive: true });
+  mkdirSync(secretsDir, { recursive: true });
+  const secretsLine = options.secrets ? "  secrets:\n    - provider-key\n" : "";
+  writeFileSync(
+    path.join(foldRoot, "bots", "examplebot.yaml"),
+    `apiVersion: bots/v1alpha1
+kind: Bot
+metadata:
+  name: examplebot
+runtime:
+  adapter: local
+  placement: host:worker-1
+${secretsLine}modelPolicy: shared
+prompts:
+  charter: prompts/SOUL.md
+  jobs:
+    - name: daily-review
+      schedule: "0 10 * * *"
+      prompt: prompts/daily-review.md
+`,
+  );
+  writeFileSync(path.join(foldRoot, "prompts", "SOUL.md"), "# Charter\n");
+  writeFileSync(path.join(foldRoot, "prompts", "daily-review.md"), "# Job\n");
+  if (options.secrets) {
+    writeFileSync(path.join(secretsDir, "provider-key"), CLI_SECRET);
+  }
+  return {
+    foldRoot,
+    stateRoot,
+    secretsDir,
+    cleanup: () => rmSync(base, { recursive: true, force: true }),
+  };
 }
 
 test("validate prints a human summary for the example fold", () => {
@@ -137,15 +179,15 @@ test("usage and input errors exit 2 without stack traces", () => {
   const badFlag = runCli(["validate", "--bogus"]);
   assert.equal(badFlag.status, 2);
   assert.match(badFlag.stderr, /charterfold:/);
-  assert.match(badFlag.stderr, /Usage: charterfold validate/);
+  assert.match(badFlag.stderr, /Usage: charterfold <command>/);
 
   const noCommand = runCli([]);
   assert.equal(noCommand.status, 2);
   assert.match(noCommand.stderr, /missing command/);
 
-  const unknown = runCli(["plan"]);
+  const unknown = runCli(["deploy"]);
   assert.equal(unknown.status, 2);
-  assert.match(unknown.stderr, /unknown command "plan"/);
+  assert.match(unknown.stderr, /unknown command "deploy"/);
 
   const extra = runCli(["validate", "a", "b"]);
   assert.equal(extra.status, 2);
@@ -153,5 +195,167 @@ test("usage and input errors exit 2 without stack traces", () => {
 
   const help = runCli(["validate", "--help"]);
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /Usage: charterfold validate/);
+  assert.match(help.stdout, /Usage: charterfold <command>/);
+});
+
+test("plan --json reports actions without secret values", () => {
+  const fixture = makeLocalFold({ secrets: true });
+  try {
+    const result = runCli([
+      "plan",
+      fixture.foldRoot,
+      "--adapter",
+      "local",
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--json",
+    ]);
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, "");
+    assert.equal(result.stdout.includes(CLI_SECRET), false);
+    const payload = JSON.parse(result.stdout);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.adapter, "local");
+    assert.equal(payload.actions[0].kind, "create-bot");
+    assert.equal(
+      payload.actions.some(
+        (action: { kind: string; secret?: string }) =>
+          action.kind === "write-secret" && action.secret === "provider-key",
+      ),
+      true,
+    );
+    const changes = payload.actions.filter(
+      (action: { kind: string }) => action.kind !== "no-op",
+    ).length;
+    assert.equal(payload.summary.changes, changes);
+
+    const human = runCli([
+      "plan",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+    ]);
+    assert.equal(human.status, 0);
+    assert.match(human.stdout, /ACTION create-bot examplebot/);
+    assert.match(human.stdout, /PLAN: \d+ changes, 0 no-ops/);
+    assert.equal(human.stdout.includes(CLI_SECRET), false);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("apply --json applies, secures secrets, and is idempotent", () => {
+  const fixture = makeLocalFold({ secrets: true });
+  try {
+    const first = runCli([
+      "apply",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--json",
+    ]);
+    assert.equal(first.status, 0);
+    assert.equal(first.stderr, "");
+    assert.equal(first.stdout.includes(CLI_SECRET), false);
+    const payload = JSON.parse(first.stdout);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.applied, 5);
+    assert.deepEqual(payload.changedBots, ["examplebot"]);
+    assert.deepEqual(payload.backups, []);
+    assert.equal(existsSync(path.join(fixture.stateRoot, "bots", "examplebot", "state.json")), true);
+    const secretFile = path.join(
+      fixture.stateRoot,
+      "bots",
+      "examplebot",
+      "secrets",
+      "provider-key",
+    );
+    assert.equal(statSync(secretFile).mode & 0o777, 0o600);
+
+    const second = runCli([
+      "apply",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+    ]);
+    assert.equal(second.status, 0);
+    assert.match(second.stdout, /APPLIED: no changes/);
+
+    const third = runCli([
+      "apply",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--json",
+    ]);
+    assert.equal(third.status, 0);
+    assert.equal(JSON.parse(third.stdout).applied, 0);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("plan and apply reject missing state, unsupported adapters, invalid folds, and missing secrets", () => {
+  const fixture = makeLocalFold({ secrets: false });
+  const stateRoot = path.join(fixture.stateRoot, "unused");
+  try {
+    const noState = runCli(["plan", fixture.foldRoot]);
+    assert.equal(noState.status, 2);
+    assert.match(noState.stderr, /requires --state <dir>/);
+
+    const unsupportedAdapter = runCli([
+      "plan",
+      fixture.foldRoot,
+      "--adapter",
+      "orca",
+      "--state",
+      fixture.stateRoot,
+    ]);
+    assert.equal(unsupportedAdapter.status, 2);
+    assert.match(unsupportedAdapter.stderr, /adapter "orca" is not implemented/);
+
+    const exampleFold = runCli([
+      "plan",
+      "examples/examplebot",
+      "--state",
+      stateRoot,
+    ]);
+    assert.equal(exampleFold.status, 2);
+    assert.match(exampleFold.stderr, /unsupported adapter\(s\) for bot: orca/);
+
+    withInvalidFold((root) => {
+      const invalid = runCli(["plan", root, "--state", stateRoot, "--json"]);
+      assert.equal(invalid.status, 1);
+      const payload = JSON.parse(invalid.stdout);
+      assert.equal(payload.ok, false);
+    });
+
+    const missingSource = makeLocalFold({ secrets: true });
+    try {
+      rmSync(path.join(missingSource.secretsDir, "provider-key"));
+      const failed = runCli([
+        "apply",
+        missingSource.foldRoot,
+        "--state",
+        missingSource.stateRoot,
+        "--secrets-dir",
+        missingSource.secretsDir,
+      ]);
+      assert.equal(failed.status, 2);
+      assert.match(failed.stderr, /Secret source is missing for "provider-key"/);
+      assert.doesNotMatch(failed.stderr, /\n\s+at /);
+    } finally {
+      missingSource.cleanup();
+    }
+  } finally {
+    fixture.cleanup();
+  }
 });

@@ -1,0 +1,267 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import type { DriftFinding, PlanAction, RuntimeSnapshot } from "./adapter.ts";
+import type { Fold, ModelPolicy } from "./types.ts";
+import { compareText } from "./util.ts";
+
+export class PlanError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PlanError";
+  }
+}
+
+export function hashPrompt(content: string): string {
+  return createHash("sha256").update(content, "utf8").digest("hex");
+}
+
+function policyEqual(a: ModelPolicy, b: ModelPolicy): boolean {
+  if (typeof a === "string" || typeof b === "string") return a === b;
+  return a.model === b.model;
+}
+
+interface DesiredJob {
+  name: string;
+  schedule: string;
+  promptPath: string | null;
+}
+
+function desiredJobs(bot: Fold["bots"][number]): DesiredJob[] {
+  return bot.spec.prompts.jobs
+    .map((job, index) => ({
+      name: job.name,
+      schedule: job.schedule,
+      promptPath: bot.prompts.jobs[index]?.prompt.path ?? null,
+    }))
+    .sort((a, b) => compareText(a.name, b.name));
+}
+
+function promptFileHash(path: string | null): string {
+  if (path === null) {
+    throw new PlanError("Prompt path is not resolved; run 'charterfold validate' first");
+  }
+  return hashPrompt(readFileSync(path, "utf8"));
+}
+
+export function planFold(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[] {
+  if (!desired.ok) {
+    throw new PlanError("Cannot plan an invalid fold; run 'charterfold validate' first");
+  }
+
+  const actions: PlanAction[] = [];
+  const desiredBots = desired.bots
+    .filter((bot) => bot.spec.runtime.adapter === snapshot.adapter)
+    .sort((a, b) => compareText(a.name, b.name));
+  const liveBots = new Map(snapshot.bots.map((bot) => [bot.name, bot]));
+  const desiredNames = new Set(desiredBots.map((bot) => bot.name));
+
+  for (const bot of desiredBots) {
+    const live = liveBots.get(bot.name);
+    const jobs = desiredJobs(bot);
+    const secrets = [...(bot.spec.runtime.secrets ?? [])].sort(compareText);
+    const before = actions.length;
+
+    if (live === undefined) {
+      const create: PlanAction = {
+        kind: "create-bot",
+        bot: bot.name,
+        adapter: bot.spec.runtime.adapter,
+        modelPolicy: bot.spec.modelPolicy,
+      };
+      if (bot.spec.runtime.placement !== undefined) create.placement = bot.spec.runtime.placement;
+      actions.push(create);
+      actions.push({
+        kind: "write-charter",
+        bot: bot.name,
+        mode: "create",
+        sha256: promptFileHash(bot.prompts.charter.path),
+      });
+      for (const job of jobs) {
+        actions.push({
+          kind: "write-job-prompt",
+          bot: bot.name,
+          job: job.name,
+          mode: "create",
+          sha256: promptFileHash(job.promptPath),
+        });
+        actions.push({
+          kind: "create-job",
+          bot: bot.name,
+          job: job.name,
+          schedule: job.schedule,
+        });
+      }
+      for (const secret of secrets) {
+        actions.push({ kind: "write-secret", bot: bot.name, secret, mode: "create" });
+      }
+      continue;
+    }
+
+    const changes: string[] = [];
+    if (live.adapter !== bot.spec.runtime.adapter) changes.push("adapter");
+    if ((live.placement ?? undefined) !== (bot.spec.runtime.placement ?? undefined)) {
+      changes.push("placement");
+    }
+    if (!policyEqual(live.modelPolicy, bot.spec.modelPolicy)) changes.push("modelPolicy");
+    if (changes.length > 0) {
+      actions.push({ kind: "update-bot", bot: bot.name, changes: changes.sort(compareText) });
+    }
+
+    const charterHash = promptFileHash(bot.prompts.charter.path);
+    if (live.prompts.charter.sha256 !== charterHash) {
+      actions.push({ kind: "write-charter", bot: bot.name, mode: "update", sha256: charterHash });
+    }
+
+    const liveJobs = new Map(live.prompts.jobs.map((job) => [job.name, job]));
+    for (const job of jobs) {
+      const liveJob = liveJobs.get(job.name);
+      const promptHash = promptFileHash(job.promptPath);
+      if (liveJob === undefined) {
+        actions.push({
+          kind: "write-job-prompt",
+          bot: bot.name,
+          job: job.name,
+          mode: "create",
+          sha256: promptHash,
+        });
+        actions.push({
+          kind: "create-job",
+          bot: bot.name,
+          job: job.name,
+          schedule: job.schedule,
+        });
+      } else {
+        if (liveJob.prompt.sha256 !== promptHash) {
+          actions.push({
+            kind: "write-job-prompt",
+            bot: bot.name,
+            job: job.name,
+            mode: "update",
+            sha256: promptHash,
+          });
+        }
+        if (liveJob.schedule !== job.schedule) {
+          actions.push({
+            kind: "update-job",
+            bot: bot.name,
+            job: job.name,
+            changes: ["schedule"],
+            schedule: job.schedule,
+          });
+        }
+      }
+    }
+
+    const desiredJobNames = new Set(jobs.map((job) => job.name));
+    for (const liveJob of [...live.prompts.jobs].sort((a, b) => compareText(a.name, b.name))) {
+      if (!desiredJobNames.has(liveJob.name)) {
+        actions.push({ kind: "remove-job", bot: bot.name, job: liveJob.name });
+      }
+    }
+
+    const liveSecrets = new Set(live.secrets);
+    for (const secret of secrets) {
+      if (!liveSecrets.has(secret)) {
+        actions.push({ kind: "write-secret", bot: bot.name, secret, mode: "create" });
+      }
+    }
+    const desiredSecretNames = new Set(secrets);
+    for (const liveSecret of [...live.secrets].sort(compareText)) {
+      if (!desiredSecretNames.has(liveSecret)) {
+        actions.push({ kind: "remove-secret", bot: bot.name, secret: liveSecret });
+      }
+    }
+
+    if (actions.length === before) {
+      actions.push({ kind: "no-op", bot: bot.name });
+    }
+  }
+
+  const extraBots = [...liveBots.keys()].filter((name) => !desiredNames.has(name)).sort(compareText);
+  for (const name of extraBots) {
+    actions.push({ kind: "remove-bot", bot: name });
+  }
+
+  return actions;
+}
+
+export function driftFindings(actions: PlanAction[]): DriftFinding[] {
+  const findings: DriftFinding[] = [];
+  for (const action of actions) {
+    switch (action.kind) {
+      case "no-op":
+        break;
+      case "create-bot":
+        findings.push({
+          bot: action.bot,
+          code: "drift.missing-bot",
+          message: "Bot is declared but missing from runtime",
+        });
+        break;
+      case "remove-bot":
+        findings.push({
+          bot: action.bot,
+          code: "drift.extra-bot",
+          message: "Bot exists in runtime but is not declared",
+        });
+        break;
+      case "update-bot":
+        findings.push({
+          bot: action.bot,
+          code: "drift.bot-settings",
+          message: `Bot settings differ: ${action.changes.join(", ")}`,
+        });
+        break;
+      case "write-charter":
+        findings.push({
+          bot: action.bot,
+          code: "drift.charter-prompt",
+          message: "Charter prompt differs from declared prompt",
+        });
+        break;
+      case "write-job-prompt":
+        findings.push({
+          bot: action.bot,
+          code: "drift.job-prompt",
+          message: `Job "${action.job}" prompt differs from declared prompt`,
+        });
+        break;
+      case "create-job":
+        findings.push({
+          bot: action.bot,
+          code: "drift.job-missing",
+          message: `Job "${action.job}" is declared but missing from runtime`,
+        });
+        break;
+      case "update-job":
+        findings.push({
+          bot: action.bot,
+          code: "drift.job-settings",
+          message: `Job "${action.job}" settings differ: ${action.changes.join(", ")}`,
+        });
+        break;
+      case "remove-job":
+        findings.push({
+          bot: action.bot,
+          code: "drift.extra-job",
+          message: `Job "${action.job}" exists in runtime but is not declared`,
+        });
+        break;
+      case "write-secret":
+        findings.push({
+          bot: action.bot,
+          code: "drift.secret-missing",
+          message: `Secret "${action.secret}" is declared but missing from runtime`,
+        });
+        break;
+      case "remove-secret":
+        findings.push({
+          bot: action.bot,
+          code: "drift.extra-secret",
+          message: `Secret "${action.secret}" exists in runtime but is not declared`,
+        });
+        break;
+    }
+  }
+  return findings;
+}

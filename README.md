@@ -8,9 +8,10 @@ Charterfold is a self-hosted control plane for always-on agent bots: declarative
 provisioning, versioned prompt and model governance, and operations monitoring
 built for long-running bots rather than one-off agents.
 
-**Status: pre-alpha.** The site, [design brief](docs/SPEC.md), and v0 fold
-validation CLI are live; adapters, plan/apply, prompt governance, watch, and the
-console are next. Watch the repo or open an issue.
+**Status: pre-alpha.** The site, [design brief](docs/SPEC.md), v0 fold validation
+CLI, and `plan`/`apply` with the `local` reference adapter are live; live
+Orca/Docker/SSH adapters, prompt governance, watch, the console, and an official
+Docker image are next. Watch the repo or open an issue.
 
 - Site: <https://charterfold.dev>
 - Issues: <https://github.com/charterfold/charterfold/issues>
@@ -53,15 +54,26 @@ npm test
 npm run typecheck
 npm run build
 
-# Validate the fictional example fold (or any fold directory)
+# Validate the fictional example folds (or any fold directory)
 npm run charterfold -- validate examples/examplebot
-npm run charterfold -- validate examples/examplebot --json
+npm run charterfold -- validate examples/localbot --json
+
+# Read-only plan and explicit apply with the local reference adapter
+npm run charterfold -- plan examples/localbot --adapter local --state /tmp/charterfold-state
+npm run charterfold -- apply examples/localbot --adapter local --state /tmp/charterfold-state --json
 ```
 
 `validate` exits `0` when valid (warnings allowed), `1` on validation errors,
-and `2` on usage or unreadable-input errors. Bots are declared in
-`bots/<name>.yaml` with Markdown prompts under the fold root; the v0 schema is
-documented in [`docs/SPEC.md`](docs/SPEC.md).
+and `2` on usage or unreadable-input errors. `plan` is read-only; `apply` backs
+up state/prompt files before writing and copies declared secret files as `0600`
+inside `0700` directories from `--secrets-dir`, never printing secret values.
+The local adapter is the reference adapter for v0 — live Orca transport
+([#8](https://github.com/charterfold/charterfold/issues/8)), Docker/SSH
+([#9](https://github.com/charterfold/charterfold/issues/9)), and secret rotation
+([#10](https://github.com/charterfold/charterfold/issues/10)) are left undone.
+
+Bots are declared in `bots/<name>.yaml` with Markdown prompts under the fold
+root; the v0 schema is documented in [`docs/SPEC.md`](docs/SPEC.md).
 
 ## Site
 
@@ -109,9 +121,10 @@ and `Social / README banner — 1280×400`):
 
 ```
 docs/SPEC.md             v0 design brief and contracts
-packages/core/           @charterfold/core — spec schema, fold loader, validation
-packages/cli/            charterfold CLI — validate (plan/apply/watch planned)
-examples/examplebot/     Fictional example fold for docs and tests
+packages/core/           @charterfold/core — spec schema, fold loader, validation, adapters
+packages/cli/            charterfold CLI — validate, plan, apply
+examples/examplebot/     Fictional example fold (orca adapter spec)
+examples/localbot/       Fictional example fold for the local reference adapter
 site/                    React + Vite landing/docs site
   public/CNAME           GitHub Pages custom domain
   public/favicon.svg     Penpot-exported mark (unchanged)

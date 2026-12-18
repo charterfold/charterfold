@@ -53,7 +53,12 @@ monitoring:
   match the file stem (`bots/<name>.yaml`). Names are unique across the fold.
 - `metadata.repo` and `metadata.githubIdentity` are optional non-empty strings.
 - `runtime.adapter` is a required non-empty identifier (`orca`, `docker`, `ssh`,
-  …). `runtime.placement` is an optional non-empty string such as `host:worker-1`.
+  `local`, …). `runtime.placement` is an optional non-empty string such as
+  `host:worker-1`.
+- `runtime.secrets` is an optional list of unique secret names
+  (`[a-z0-9][a-z0-9._-]*`). Names reference secrets; values never live in the
+  fold. Adapters read values from their configured secret source and write
+  them as `0600` files inside `0700` directories.
 - `modelPolicy` is `shared` or an explicit mapping with a non-empty `model`
   (provider/model string) for a deliberate exception.
 - `prompts.charter` is required. `prompts.jobs` is optional; each job needs a
@@ -85,27 +90,39 @@ development; there is no build step for the CLI itself.
 
 ```
 charterfold validate [fold] [--json]
+charterfold plan  [fold] [--adapter local] --state <dir> [--secrets-dir <dir>] [--json]
+charterfold apply [fold] [--adapter local] --state <dir> [--secrets-dir <dir>] [--json]
 ```
 
 - `fold` defaults to `.`.
-- Exit `0` when there are no errors (warnings allowed), `1` for validation
-  errors, `2` for usage or unreadable-input errors.
-- Human output prints one line per finding and a summary. `--json` prints
-  `{ ok, fold, bots, findings, summary }` with no non-JSON noise on stdout,
-  where `bots` is `[{ name, file, adapter, modelPolicy, charter, jobs }]` and
-  `summary` is `{ bots, errors, warnings }`.
+- Exit `0` on success (warnings allowed for `validate`), `1` for validation
+  errors, `2` for usage, input, adapter or apply errors.
+- `validate` human output prints one line per finding and a summary. `--json`
+  prints `{ ok, fold, bots, findings, summary }` with no non-JSON noise on
+  stdout, where `bots` is `[{ name, file, adapter, modelPolicy, charter, jobs }]`
+  and `summary` is `{ bots, errors, warnings }`.
+- `plan` is read-only: it inspects the selected adapter, then runs the pure
+  `planFold(desired, snapshot)` engine. `--json` prints
+  `{ ok, fold, adapter, actions, summary: { changes, noOps } }`. Human output
+  prints one `ACTION` line per action; unchanged bots appear as `no-op`.
+- `apply` runs the same plan and then applies it explicitly. `--json` prints
+  `{ ok, fold, adapter, actions, applied, changedBots, backups, summary }`.
+  Backups are taken before any mutation and reported as paths relative to the
+  adapter state root.
+- `--adapter` defaults to `local`; `--state` (or `CHARTERFOLD_STATE_DIR`) is
+  required for the local adapter; `--secrets-dir` supplies source files for
+  declared secret names. In v0 all bots in the fold must target the selected
+  adapter.
 
 Planned commands (separate issues):
 
 ```
-charterfold plan [fold] [--adapter <id>]   # read-only diff against runtime state
-charterfold apply [fold]                   # explicit mutation after review
 charterfold status [fold]                  # live state + drift summary
 charterfold watch [fold]                   # liveness, runs, drift checks
 charterfold prompt ...                     # diff/review versioned charters
 ```
 
-## Adapter boundary (planned)
+## Adapter boundary
 
 An adapter owns runtime-specific reads and writes. The core computes desired
 state, plans and findings; adapters never decide policy.
@@ -113,16 +130,24 @@ state, plans and findings; adapters never decide policy.
 ```ts
 interface Adapter {
   readonly id: string;
-  inspect(): Promise<RuntimeSnapshot>;            // read-only, no mutations
-  plan(desired: Fold): Promise<PlanAction[]>;     // pure once snapshot is loaded
-  apply(plan: PlanAction[]): Promise<ApplyResult>; // explicit, reviewable, backed up
-  verify(fold: Fold): Promise<DriftFinding[]>;
+  inspect(): Promise<RuntimeSnapshot>;                     // read-only
+  plan(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[]; // pure
+  apply(desired: Fold, actions: PlanAction[]): Promise<ApplyResult>; // explicit
+  verify(desired: Fold): Promise<DriftFinding[]>;
 }
 ```
 
-Planned order: `orca` adapter first, then `docker`/`ssh`. A plan must never mutate;
-an apply must back up prompt/model files before replacing them and must not put a
-secret value on a command line or in a log line.
+The `local` reference adapter ships for development, tests, and self-hosting a
+single machine. Its state root contains `bots/<name>/state.json`,
+`bots/<name>/files/<declared prompt path>`, `bots/<name>/secrets/<name>` (files
+`0600` in a `0700` directory) and `backups/<name>/<timestamp>/` (old state and
+prompt files before mutation; secrets are not copied into backups). It tracks
+secret presence by name; content rotation detection is deferred (#10).
+
+A plan never mutates. An apply backs up state/prompt files before replacing
+them and never emits a secret value in plan/apply output, logs, errors, or
+backups. Live Orca transport (#8) and Docker/SSH adapters (#9) are deferred
+behind this contract.
 
 ## Security model
 
@@ -155,9 +180,13 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    deterministic findings, `charterfold validate`, tests
    ([#1](https://github.com/charterfold/charterfold/issues/1),
    [#2](https://github.com/charterfold/charterfold/issues/2)).
-2. **Adapters + plan/apply** — adapter interface, Orca adapter, Docker/SSH next,
-   read-only plan, reviewable apply with backups
-   ([#3](https://github.com/charterfold/charterfold/issues/3)).
+2. **Adapters + plan/apply** — adapter contract, pure `planFold` engine, `local`
+   reference adapter, read-only plan, reviewable apply with backups and secure
+   secret files ([#3](https://github.com/charterfold/charterfold/issues/3));
+   live Orca transport ([#8](https://github.com/charterfold/charterfold/issues/8)),
+   Docker/SSH adapters ([#9](https://github.com/charterfold/charterfold/issues/9))
+   and secret rotation ([#10](https://github.com/charterfold/charterfold/issues/10))
+   are left undone.
 3. **Prompt + model governance** — versioned charters and job prompts, diffs and
    rollback, shared model policy resolution, prompt agent with per-bot approval
    ([#4](https://github.com/charterfold/charterfold/issues/4)).
@@ -171,9 +200,15 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    alerts, Kubernetes adapter.
 
 CI runs typecheck, tests, and the site build on every push and PR
-([#7](https://github.com/charterfold/charterfold/issues/7)).
+([#7](https://github.com/charterfold/charterfold/issues/7)). An official
+multi-arch Docker image published to GHCR on pushes to `main` is an early
+self-hosting task ([#11](https://github.com/charterfold/charterfold/issues/11)).
 
 ## What v0 leaves open
 
 Deferrals get one `left-undone` issue each, linked here, so they are searchable
-and not lost in PR prose.
+and not lost in PR prose:
+
+- [#8](https://github.com/charterfold/charterfold/issues/8) — live Orca runtime transport
+- [#9](https://github.com/charterfold/charterfold/issues/9) — Docker and SSH runtime adapters
+- [#10](https://github.com/charterfold/charterfold/issues/10) — secret content rotation detection

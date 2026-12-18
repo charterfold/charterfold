@@ -32,7 +32,11 @@ message here.
   paths, `..` escapes and symlinks that resolve outside the fold.
 - **Review before apply.** Prompt/model changes are diffed and backed up before
   anything is written. `plan` is read-only; only an explicit `apply` mutates a
-  runtime.
+  runtime. Backups hold old state/prompt files only — never secret files — and
+  secret values never appear in plan/apply JSON, logs, errors or test fixtures.
+- **Plan is pure.** `planFold(desired, snapshot)` is deterministic and side-effect
+  free; adapters only inspect, execute actions, and report drift. Apply verifies
+  each prompt fingerprint before writing and refuses on a stale plan.
 - **No live host in tests.** Unit and fixture tests use temp directories and
   fake adapters. Never run `apply` against a real host from a test.
 - **This repo and charterfold.dev are public: never put real homelab inventory
@@ -63,6 +67,10 @@ brand/                   Penpot-exported mark, social card, README banner
   hand-drawn in the repo.
 - **The CLI and future console speak the same domain model** from
   `@charterfold/core`; keep policy and parsing out of UI/CLI adapters.
+- **Only the `local` reference adapter is wired to `plan`/`apply` today.** Live
+  Orca transport is deferred to issue #8; Docker/SSH to #9; secret rotation to
+  #10. The local adapter state root stores `bots/`, `files/`, `secrets/` and
+  `backups/`; it applies secrets from `--secrets-dir` and tracks presence only.
 
 ## Testing
 

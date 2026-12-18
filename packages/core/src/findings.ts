@@ -1,10 +1,5 @@
 import type { Finding } from "./types.ts";
-
-function compareText(a: string | undefined, b: string | undefined): number {
-  const left = a ?? "";
-  const right = b ?? "";
-  return left < right ? -1 : left > right ? 1 : 0;
-}
+import { compareText } from "./util.ts";
 
 export function compareFindings(a: Finding, b: Finding): number {
   if (a.severity !== b.severity) return a.severity === "error" ? -1 : 1;

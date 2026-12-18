@@ -4,6 +4,7 @@ import { parseDocument } from "yaml";
 import { compareFindings } from "./findings.ts";
 import { parseBotSpec } from "./spec.ts";
 import type { Finding, Fold, LoadedBot, ResolvedPrompt } from "./types.ts";
+import { compareText, isOutside } from "./util.ts";
 
 export class FoldInputError extends Error {
   constructor(message: string) {
@@ -18,15 +19,6 @@ function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function isOutside(root: string, target: string): boolean {
-  const relative = path.relative(root, target);
-  return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
-}
-
-function compareNames(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function resolvePrompt(
@@ -166,7 +158,7 @@ export function loadFold(rootInput: string): Fold {
         (entry) => (entry.isFile() || entry.isSymbolicLink()) && /\.ya?ml$/i.test(entry.name),
       )
       .map((entry) => entry.name)
-      .sort(compareNames);
+      .sort(compareText);
   } catch (error) {
     if (isErrnoException(error) && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
       botsDirMissing = true;
