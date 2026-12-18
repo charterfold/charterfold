@@ -197,7 +197,8 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    model; an agent can drive it too
    ([#6](https://github.com/charterfold/charterfold/issues/6)).
 6. **Later** — GitOps reconciliation, prompt evals + smoke runs, cost/budget
-   alerts, Kubernetes adapter.
+   alerts, Kubernetes adapter, and provision templates for common bot workloads
+   ([#12](https://github.com/charterfold/charterfold/issues/12)).
 
 CI runs typecheck, tests, and the site build on every push and PR
 ([#7](https://github.com/charterfold/charterfold/issues/7)). An official

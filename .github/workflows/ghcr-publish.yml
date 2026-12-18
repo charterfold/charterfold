@@ -22,6 +22,7 @@ jobs:
       packages: write # push to ghcr.io
       id-token: write # Sigstore signing for the attestation
       attestations: write # store the attestation with GitHub
+      artifact-metadata: write # record provenance attestation metadata
     strategy:
       fail-fast: false
       matrix:
