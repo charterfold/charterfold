@@ -61,6 +61,12 @@ at GitHub Pages (DNS-only records) and `www` at `charterfold.github.io`:
 Use DNS-only (unproxied) records for GitHub Pages unless you have a reason to
 proxy.
 
+### Brand mark
+
+The favicon is the Penpot-exported **Charterfold — Brand** mark
+([source file](https://design.aster.hn/?screen=workspace&team-id=53079b29-7b8d-80c2-8009-082f642ca1be&file-id=67a31d79-5f2c-808f-8009-1db4c1f4f15a&page-id=67a31d79-5f2c-808f-8009-1db4c1f4f15b)),
+copied unchanged to [`site/public/favicon.svg`](site/public/favicon.svg).
+
 ## Repository layout
 
 ```
