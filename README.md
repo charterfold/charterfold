@@ -64,15 +64,19 @@ proxy.
 ### Brand mark
 
 The favicon is the Penpot-exported **Charterfold — Brand** mark
-([source file](https://design.aster.hn/?screen=workspace&team-id=53079b29-7b8d-80c2-8009-082f642ca1be&file-id=67a31d79-5f2c-808f-8009-1db4c1f4f15a&page-id=67a31d79-5f2c-808f-8009-1db4c1f4f15b)),
-copied unchanged to [`site/public/favicon.svg`](site/public/favicon.svg).
+([source file · `02 Primitives`](https://design.aster.hn/?screen=workspace&team-id=53079b29-7b8d-80c2-8009-082f642ca1be&file-id=67a31d79-5f2c-808f-8009-1db4c1f4f15a&page-id=67a31d79-5f2c-808f-8009-1db4c1f4f15b)),
+copied unchanged to [`site/public/favicon.svg`](site/public/favicon.svg). Full-size
+exports live in [`brand/charterfold-mark.svg`](brand/charterfold-mark.svg) and
+[`brand/charterfold-mark-512.png`](brand/charterfold-mark-512.png).
 
 ## Repository layout
 
 ```
 site/                    React + Vite landing/docs site
   public/CNAME           GitHub Pages custom domain
+  public/favicon.svg     Penpot-exported mark (unchanged)
   src/                   site source
+brand/                   Full-size Penpot exports (SVG + 512 PNG)
 .github/workflows/       GitHub Pages deploy workflow
 LICENSE                  MIT
 ```
