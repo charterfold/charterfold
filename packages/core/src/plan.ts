@@ -412,6 +412,13 @@ export function driftFindings(actions: PlanAction[]): DriftFinding[] {
           message: `Agent config differs (profile: ${action.profile}; model: ${action.model}; servers: ${action.servers.join(", ") || "none"}; disabled: ${action.disabled.join(", ") || "none"})`,
         });
         break;
+      case "update-container":
+        findings.push({
+          bot: action.bot,
+          code: "drift.container-config",
+          message: `Container runtime config differs: ${action.changes.join(", ") || "compose"}`,
+        });
+        break;
     }
   }
   return findings;

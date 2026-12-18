@@ -444,6 +444,67 @@ test("secrets command exposes redacted fingerprints and detects rotation", () =>
   }
 });
 
+test("plan infers docker/ssh adapter from spec.runtime.adapter and emits container actions", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-cli-docker-"));
+  const foldRoot = path.join(root, "fold");
+  const stateRoot = path.join(root, "state");
+  try {
+    mkdirSync(path.join(foldRoot, "bots"), { recursive: true });
+    mkdirSync(path.join(foldRoot, "prompts"), { recursive: true });
+    writeFileSync(
+      path.join(foldRoot, "model-policy.yaml"),
+      "apiVersion: policy/v1alpha1\nkind: ModelPolicy\nshared:\n  model: provider/example-model\n",
+    );
+    writeFileSync(path.join(foldRoot, "prompts", "SOUL.md"), "# Charter\n");
+    writeFileSync(
+      path.join(foldRoot, "bots", "examplebot.yaml"),
+      `apiVersion: bots/v1alpha1
+kind: Bot
+metadata:
+  name: examplebot
+runtime:
+  adapter: docker
+  placement: host:worker-1
+  image:
+    recipe: example-runtime
+  container:
+    name: examplebot-runtime
+    user: node
+  ports:
+    - bind: 192.0.2.10
+      publish: 6700
+      target: 6700
+modelPolicy: shared
+prompts:
+  charter: prompts/SOUL.md
+`,
+    );
+    const plan = runCli(["plan", foldRoot, "--state", stateRoot, "--json"]);
+    assert.equal(plan.status, 0, plan.stderr);
+    assert.equal(plan.stderr, "");
+    const payload = JSON.parse(plan.stdout);
+    assert.equal(payload.adapter, "docker");
+    const kinds = payload.actions.map((action: { kind: string }) => action.kind);
+    assert.equal(kinds.includes("create-bot"), true);
+    assert.equal(kinds.includes("update-container"), true);
+    assert.equal(existsSync(path.join(stateRoot, "bots")), false);
+
+    const sshPlan = runCli([
+      "plan",
+      foldRoot.replace("fold", "fold"),
+      "--adapter",
+      "ssh",
+      "--state",
+      stateRoot,
+      "--json",
+    ]);
+    assert.equal(sshPlan.status, 2);
+    assert.match(sshPlan.stderr, /unsupported adapter\(s\) for bot: docker/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("plan and apply reject missing state, unsupported adapters, invalid folds, and missing secrets", () => {
   const fixture = makeLocalFold({ secrets: false });
   const stateRoot = path.join(fixture.stateRoot, "unused");

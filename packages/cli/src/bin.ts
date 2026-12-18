@@ -7,6 +7,8 @@ import {
   deleteJob,
   diffPrompts,
   dispatchAlerts,
+  DockerAdapter,
+  LocalCommandRunner,
   FoldInputError,
   getJob,
   listJobs,
@@ -58,7 +60,7 @@ Commands:
   secrets [fold]                 Show redacted per-bot/shared secret status and fingerprints
 
 Options:
-  --adapter <id>                 Runtime adapter (default: local)
+  --adapter <id>                 Runtime adapter (default: inferred; local, docker, ssh)
   --state <dir>                  Local adapter state directory (or CHARTERFOLD_STATE_DIR)
   --secrets-dir <dir>            Source directory for local adapter secret files
   --bot <name>                   Bot name for prompt diff/restore and jobs
@@ -181,6 +183,8 @@ function formatAction(action: PlanAction): string {
       return `update-mcp ${action.bot} (servers=${action.servers.join(",") || "none"}; disabled=${action.disabled.join(",") || "none"})`;
     case "update-agent-config":
       return `update-agent-config ${action.bot} ${action.mode} profile=${action.profile} model=${action.model} servers=${action.servers.join(",") || "none"} sha256:${action.sha256.slice(0, 12)}`;
+    case "update-container":
+      return `update-container ${action.bot} ${action.mode} (${action.changes.join(", ") || "compose"}) sha256:${action.composeSha256.slice(0, 12)}`;
     case "no-op":
       return `no-op ${action.bot}`;
   }
@@ -861,7 +865,7 @@ function createLocalAdapter(values: {
 }): LocalAdapter | string {
   const adapterId = values.adapter ?? "local";
   if (adapterId !== "local") {
-    return `adapter "${adapterId}" is not implemented; available adapters: local`;
+    return `adapter "${adapterId}" is not implemented; available adapters: local, docker, ssh`;
   }
   const state = values.state ?? process.env.CHARTERFOLD_STATE_DIR;
   if (state === undefined || state.trim() === "") {
@@ -870,7 +874,45 @@ function createLocalAdapter(values: {
   return new LocalAdapter({ root: state, secretsDir: values["secrets-dir"] });
 }
 
-function unsupportedAdapterError(fold: Fold, adapter: LocalAdapter): string | null {
+function createAdapter(
+  values: {
+    adapter?: string;
+    state?: string;
+    "secrets-dir"?: string;
+  },
+  fold: Fold,
+): LocalAdapter | DockerAdapter | string {
+  const state = values.state ?? process.env.CHARTERFOLD_STATE_DIR;
+  if (state === undefined || state.trim() === "") {
+    return `${values.adapter ?? "local"} adapter requires --state <dir> (or CHARTERFOLD_STATE_DIR)`;
+  }
+  let adapterId = values.adapter;
+  if (adapterId === undefined) {
+    const specAdapters = new Set(fold.bots.map((bot) => bot.spec.runtime.adapter));
+    if (specAdapters.size === 1 && (specAdapters.has("docker") || specAdapters.has("ssh"))) {
+      adapterId = [...specAdapters][0];
+    } else {
+      adapterId = "local";
+    }
+  }
+  if (adapterId === "local") {
+    return new LocalAdapter({ root: state, secretsDir: values["secrets-dir"] });
+  }
+  if (adapterId === "docker" || adapterId === "ssh") {
+    return new DockerAdapter({
+      id: adapterId,
+      root: state,
+      secretsDir: values["secrets-dir"],
+      runner: new LocalCommandRunner(),
+      ...(process.env.CHARTERFOLD_REMOTE_RUNTIME_ROOT !== undefined
+        ? { remoteRoot: process.env.CHARTERFOLD_REMOTE_RUNTIME_ROOT }
+        : {}),
+    });
+  }
+  return `adapter "${adapterId}" is not implemented; available adapters: local, docker, ssh`;
+}
+
+function unsupportedAdapterError(fold: Fold, adapter: { id: string }): string | null {
   const unsupported = [...new Set(fold.bots.map((bot) => bot.spec.runtime.adapter))].filter(
     (adapterId) => adapterId !== adapter.id,
   );
@@ -968,7 +1010,7 @@ async function run(argv: string[]): Promise<number> {
       return printList(fold, values.json, resolveModelPolicies(fold));
     }
 
-    const adapter = createLocalAdapter(values);
+    const adapter = createAdapter(values, fold);
     if (typeof adapter === "string") {
       process.stderr.write(`charterfold: ${adapter}\n`);
       return 2;
@@ -1078,7 +1120,7 @@ async function run(argv: string[]): Promise<number> {
         printValidation(fold, values.json);
         return 1;
       }
-      const adapter = createLocalAdapter(values);
+      const adapter = createAdapter(values, fold);
       if (typeof adapter === "string") {
         process.stderr.write(`charterfold: ${adapter}\n`);
         return 2;

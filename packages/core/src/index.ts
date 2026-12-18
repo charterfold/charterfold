@@ -30,6 +30,16 @@ export type {
   SharedModelEditResult,
 } from "./edit.ts";
 export { compareFindings } from "./findings.ts";
+export {
+  buildDockerRuntime,
+  DockerAdapter,
+  LocalCommandRunner,
+} from "./docker.ts";
+export type {
+  CommandResult,
+  CommandRunner,
+  DockerAdapterOptions,
+} from "./docker.ts";
 export { FoldInputError, loadFold, resolvePrompt } from "./fold.ts";
 export {
   createJob,

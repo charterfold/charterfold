@@ -37,6 +37,7 @@ export interface RuntimeBot {
   secrets: RuntimeSecret[];
   mcp?: McpRuntimeConfig;
   agentConfig?: RuntimeAgentConfig;
+  runtimeSpecSha256?: string | null;
   prompts: {
     charter: RuntimePrompt;
     jobs: RuntimeJob[];
@@ -81,6 +82,13 @@ export type PlanAction =
       model: string;
       servers: string[];
       disabled: string[];
+    }
+  | {
+      kind: "update-container";
+      bot: string;
+      mode: "create" | "update";
+      changes: string[];
+      composeSha256: string;
     }
   | { kind: "no-op"; bot: string };
 

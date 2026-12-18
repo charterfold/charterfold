@@ -439,6 +439,76 @@ Pinned bot runtime base recipes and thin per-bot derivations live under
   non-placeholder URLs, and exercises the entrypoint manifest without printing
   values.
 
+### Docker/SSH runtime adapter
+
+`DockerAdapter` (`packages/core/src/docker.ts`, ids `docker` and `ssh`) uses the
+**generated per-bot runtime directory + Compose over SSH** transport:
+
+- Local state/runtime root contains `bots/<name>/state.json`,
+  `bots/<name>/files/<prompt>`, `bots/<name>/secrets/<name>` (`0600` files in
+  `0700` dirs), `bots/<name>/agent-config.json` (rendered in place with
+  `writeFileInPlace` on every update, backing up old content), `bots/<name>/
+  compose.yaml`, `bots/<name>/env-at-startup.list` (path-only manifest),
+  `backups/<name>/<timestamp>/` (state/prompt/compose/agent-config backups;
+  secrets never copied), and `history.jsonl`.
+- Compose materializes the runtime schema: resolved image reference (recipe
+  map/`override.base`), non-root container policy (`name`, `hostname`,
+  `instanceId` -> `INSTANCE_ID`, `user`, `restart`, `shmSize`/`memoryMax`/
+  `memorySwapMax`, shell-free `command`/`args`), ports with bind/parity,
+  user volumes/read-only flags, non-secret `env`, a read-only mount for the
+  rendered agent config and prompt files, and per-binding read-only secret
+  mounts. Secret bindings populate the env manifest (`env-at-startup`),
+  `CHARTERFOLD_GH_TOKEN_FILE`/`CHARTERFOLD_GIT_TOKEN_FILE` (`wrapper`), or
+  `CHARTERFOLD_SSH_KEY_FILE`/`CHARTERFOLD_SSH_KNOWN_HOSTS_FILE`
+  (`ssh-deploy-key`). Compose, manifest, logs and argv never contain secret
+  values.
+- Plan emits deterministic `create-bot`/`update-bot`/per-job/prompt/secret/MCP/
+  agent-config actions plus `update-container` (`mode`, `changes`, Compose
+  hash) when image/container/ports/volumes/env/secretBindings or the Compose
+  file change; drift reports `drift.container-config`. Apply is explicit,
+  idempotent, stale-plan checked, backs up first, and reports backups. With an
+  injected `CommandRunner` (CLI uses `LocalCommandRunner`), apply syncs the
+  generated bot directory with `rsync -a --delete --inplace` and runs
+  `ssh <placement-host> docker compose -f <remoteRoot>/<bot>/compose.yaml up
+  -d --remove-orphans` (remove-bot runs `down` and removes only managed remote
+  files). Without a runner the adapter is generated-dir-only. Remote runtime
+  root defaults to `/var/lib/charterfold/bots`
+  (`CHARTERFOLD_REMOTE_RUNTIME_ROOT` override); bots need `runtime.placement:
+  host:<ssh-target>` when a runner is used.
+- CLI `plan`/`apply`/`status`/`watch` infer `docker`/`ssh` from
+  `spec.runtime.adapter` when `--adapter` is omitted; `--state` supplies the
+  state/runtime root. Tests use fake runners and temp fixtures only, never live
+  hosts. `signals()` reads an optional `<state>/signals.json` fixture sanitized
+  to known fields (contract extended in #27). Adoption/import of existing
+  deployments is handled by #28 without destructive replacement.
+
+Fictional compose excerpt:
+
+```yaml
+services:
+  examplebot:
+    image: example/runtime-base:1.2.3
+    container_name: examplebot-runtime
+    hostname: examplebot-runtime
+    user: node
+    restart: unless-stopped
+    shm_size: 1gb
+    mem_limit: 16g
+    memswap_limit: "0"
+    ports:
+      - "192.0.2.10:6700:6700/tcp"
+    volumes:
+      - "/srv/examplebot/data/orca-home:/home/node/.orca"
+      - "./agent-config.json:/home/node/.config/opencode/opencode.json:ro"
+      - "./secrets/provider-key:/run/secrets/provider_api_key:ro"
+      - "./secrets/github-token:/run/secrets/github_token:ro"
+    environment:
+      TZ: Etc/UTC
+      CHARTERFOLD_SECRET_ENV_MANIFEST: /run/charterfold/env-at-startup.list
+      CHARTERFOLD_GH_TOKEN_FILE: /run/secrets/github_token
+      CHARTERFOLD_GIT_TOKEN_FILE: /run/secrets/github_token
+```
+
 ### Fold loading
 
 `loadFold(root)` discovers `bots/*.yaml` and `bots/*.yml` sorted by filename,
@@ -521,10 +591,11 @@ charterfold secrets [fold] --state <dir> [--secrets-dir <dir>] [--json]
   `unconfigured`/`orphan`, and SHA-256 fingerprints only) — never secret values.
   `--json` prints `{ ok, fold, adapter, secrets, summary }`; human output prints
   one `SECRET` line per row and a `SECRETS:` summary.
-- `--adapter` defaults to `local`; `--state` (or `CHARTERFOLD_STATE_DIR`) is
-  required for the local adapter; `--secrets-dir` supplies source files for
-  declared secret names. In v0 all bots in the fold must target the selected
-  adapter.
+- `--adapter` defaults to `local`, except that `plan`/`apply`/`status`/`watch`
+  infer `docker` or `ssh` when every bot uses that `spec.runtime.adapter`;
+  `--state` (or `CHARTERFOLD_STATE_DIR`) is required for the selected adapter;
+  `--secrets-dir` supplies source files for declared secret names. In v0 all
+  bots in the fold must target the selected adapter.
 
 ## Adapter boundary
 
@@ -584,8 +655,8 @@ never secret values, key contents or extra fields.
 
 A plan never mutates. An apply backs up state/prompt files before replacing
 them and never emits a secret value in plan/apply output, logs, errors, or
-backups. Live Orca transport (#8) and Docker/SSH adapters (#9) are deferred
-behind this contract. See [`PROVISIONING-GAP.md`](PROVISIONING-GAP.md) for the
+backups. The Docker/SSH adapter (#9) implements this contract as described
+above; live Orca transport (#8) is deferred. See [`PROVISIONING-GAP.md`](PROVISIONING-GAP.md) for the
 provisioning gap analysis between the current model and a full production
 containerized bot deployment (analysis only; those runtime fields are not
 implemented yet). That work is tracked in GitHub stories
@@ -730,10 +801,11 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    `update-agent-config` drift
    ([#26](https://github.com/charterfold/charterfold/issues/26)); pinned
    runtime base image/toolchain recipes and thin per-bot derivations
-   ([#29](https://github.com/charterfold/charterfold/issues/29)); live Orca
-   transport ([#8](https://github.com/charterfold/charterfold/issues/8)) and
-   Docker/SSH adapters ([#9](https://github.com/charterfold/charterfold/issues/9))
-   are left undone.
+   ([#29](https://github.com/charterfold/charterfold/issues/29)); Docker/SSH
+   adapter generating per-bot runtime dirs/Compose over an injected SSH runner
+   ([#9](https://github.com/charterfold/charterfold/issues/9)); live Orca
+   transport ([#8](https://github.com/charterfold/charterfold/issues/8)) is
+   left undone.
 3. **Prompt + model governance** — shared/exception model policy resolution,
    prompt diffs, backup restore, local change history, bot listing with effective
    policy ([#4](https://github.com/charterfold/charterfold/issues/4)); manual
@@ -775,7 +847,6 @@ Deferrals get one `left-undone` issue each, linked here, so they are searchable
 and not lost in PR prose:
 
 - [#8](https://github.com/charterfold/charterfold/issues/8) — live Orca runtime transport
-- [#9](https://github.com/charterfold/charterfold/issues/9) — Docker and SSH runtime adapters
 - [#13](https://github.com/charterfold/charterfold/issues/13) — review-gated bulk rewrite agent
 - [#14](https://github.com/charterfold/charterfold/issues/14) — prompt evaluation and smoke-run harness
 - [#16](https://github.com/charterfold/charterfold/issues/16) — browser-level console UI tests and screenshots

@@ -178,11 +178,19 @@ Dockerfile               Node 26 runtime image (non-root node user, /state defau
   `npm run server` run each alone. Extra `npm run dev -- <args>` go to the API
   server; set `CHARTERFOLD_DEV_FOLD`/`CHARTERFOLD_DEV_STATE`/
   `CHARTERFOLD_DEV_SECRETS_DIR` to override dev defaults.
-- **Only the `local` reference adapter is wired to `plan`/`apply` today.** Live
-  Orca transport is deferred to issue #8 (`left-undone`); Docker/SSH runtime
-  adapters to #9. The local adapter state root stores `bots/`, `files/`,
-  `secrets/` and `backups/`; it resolves per-bot/shared secret sources from
-  `--secrets-dir` and compares hash-only fingerprints for rotation.
+- **Local and Docker/SSH adapters are wired to `plan`/`apply`.** Live Orca
+  transport is deferred to issue #8 (`left-undone`). The local adapter state
+  root stores `bots/`, `files/`, `secrets/`, `backups/`; the `DockerAdapter`
+  (`docker`/`ssh` ids) generates per-bot runtime directories with
+  `compose.yaml`, `agent-config.json`, `env-at-startup.list`, prompts and
+  `0600` secrets, emits `update-container` / `drift.container-config`, and uses
+  an injected `CommandRunner` (`rsync --inplace` + `ssh … docker compose`) so
+  tests use fake runners only and secret values never reach argv/logs/compose.
+  Compose mounts secret files read-only and sets wrapper/env manifest paths;
+  agent configs are updated in place preserving bind-mount inodes. CLI infers
+  `docker`/`ssh` from `spec.runtime.adapter` when `--adapter` is omitted. Both
+  adapters resolve per-bot/shared secret sources from `--secrets-dir` and
+  compare hash-only fingerprints for rotation.
 - **The Docker image publishes from `main` only.** `.github/workflows/ghcr-publish.yml`
   builds `linux/amd64` + `linux/arm64`, pushes `ghcr.io/charterfold/charterfold`
   with `latest`, `main` and `sha-<short>` tags, and attaches provenance using
