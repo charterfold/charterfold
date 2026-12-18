@@ -1,0 +1,473 @@
+import { useCallback, useEffect, useState } from "react";
+
+type Policy = "shared" | { model: string };
+
+interface Finding {
+  code: string;
+  severity: "error" | "warning";
+  bot?: string;
+  field?: string;
+  message: string;
+}
+
+interface BotRow {
+  name: string;
+  file: string;
+  adapter: string;
+  placement: string | null;
+  declared: Policy;
+  effectiveModel: string | null;
+  policySource: string;
+  jobs: Array<{ name: string; schedule: string }>;
+  secrets: string[];
+}
+
+interface FoldResponse {
+  ok: boolean;
+  bots: BotRow[];
+  findings: Finding[];
+  summary: { bots: number; errors: number; warnings: number };
+}
+
+interface PlanAction {
+  kind: string;
+  bot: string;
+  job?: string;
+  secret?: string;
+  mode?: string;
+  schedule?: string;
+  changes?: string[];
+  sha256?: string;
+}
+
+interface PlanResponse {
+  ok: boolean;
+  actions: PlanAction[];
+  summary: { changes: number; noOps: number };
+}
+
+interface PromptDiff {
+  bot: string;
+  target: "charter" | "job";
+  job?: string;
+  declared: string;
+  status: string;
+  patch: string | null;
+}
+
+interface PromptsResponse {
+  ok: boolean;
+  diffs: PromptDiff[];
+  summary: { total: number; same: number; changed: number; missingLive: number };
+}
+
+interface WatchFinding {
+  code: string;
+  severity: "error" | "warning";
+  bot: string;
+  message: string;
+}
+
+interface AlertResult {
+  alert: string;
+  bot: string;
+  code: string;
+  status: string;
+}
+
+interface WatchResponse {
+  ok: boolean;
+  findings: WatchFinding[];
+  alerts: AlertResult[];
+  summary: { bots: number; errors: number; warnings: number; alerts: number };
+}
+
+interface ApplyResponse {
+  ok: boolean;
+  applied: number;
+  changedBots: string[];
+  backups: string[];
+}
+
+async function getJson<T>(url: string): Promise<T> {
+  const response = await fetch(url);
+  const data = (await response.json().catch(() => null)) as (T & { error?: string }) | null;
+  if (!response.ok) {
+    throw new Error(data?.error ?? `Request failed (${response.status})`);
+  }
+  if (data === null) throw new Error(`Invalid JSON response from ${url}`);
+  return data;
+}
+
+function formatPolicy(policy: Policy): string {
+  return typeof policy === "string" ? policy : policy.model;
+}
+
+function formatAction(action: PlanAction): string {
+  const target = action.job ? `${action.bot}/${action.job}` : action.bot;
+  switch (action.kind) {
+    case "update-bot":
+      return `${action.bot} (${action.changes?.join(", ") ?? ""})`;
+    case "write-charter":
+      return `${action.bot} ${action.mode ?? ""} sha256:${action.sha256?.slice(0, 12) ?? ""}`;
+    case "write-job-prompt":
+      return `${target} ${action.mode ?? ""} sha256:${action.sha256?.slice(0, 12) ?? ""}`;
+    case "create-job":
+    case "update-job":
+      return `${target} schedule=${action.schedule ?? ""}`;
+    case "remove-job":
+      return target;
+    case "write-secret":
+    case "remove-secret":
+      return `${action.bot}/${action.secret ?? ""} ${action.mode ?? ""}`.trim();
+    default:
+      return target;
+  }
+}
+
+export default function App() {
+  const [fold, setFold] = useState<FoldResponse | null>(null);
+  const [plan, setPlan] = useState<PlanResponse | null>(null);
+  const [prompts, setPrompts] = useState<PromptsResponse | null>(null);
+  const [watch, setWatch] = useState<WatchResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [applyResult, setApplyResult] = useState<ApplyResponse | null>(null);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const foldData = await getJson<FoldResponse>("/api/fold");
+      setFold(foldData);
+      if (foldData.ok) {
+        const [planData, promptData, watchData] = await Promise.all([
+          getJson<PlanResponse>("/api/plan"),
+          getJson<PromptsResponse>("/api/prompts"),
+          getJson<WatchResponse>("/api/watch"),
+        ]);
+        setPlan(planData);
+        setPrompts(promptData);
+        setWatch(watchData);
+      } else {
+        setPlan(null);
+        setPrompts(null);
+        setWatch(null);
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  async function applyPlan() {
+    setApplying(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/apply", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirm: true }),
+      });
+      const data = (await response.json().catch(() => null)) as
+        | (ApplyResponse & { error?: string })
+        | null;
+      if (!response.ok || data === null) {
+        throw new Error(data?.error ?? `Apply failed (${response.status})`);
+      }
+      setApplyResult(data);
+      setConfirming(false);
+      await loadAll();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setApplying(false);
+    }
+  }
+
+  return (
+    <div className="console">
+      <header className="topbar">
+        <div className="brand">
+          <img className="brand-mark" src="/favicon.svg" alt="" />
+          <div>
+            <div className="wordmark">charterfold</div>
+            <div className="brand-sub">console</div>
+          </div>
+        </div>
+        <div className="top-actions">
+          <span className="pill">local adapter</span>
+          <button className="btn ghost" onClick={() => void loadAll()} disabled={loading}>
+            {loading ? "Refreshing…" : "Refresh"}
+          </button>
+        </div>
+      </header>
+
+      <main>
+        {error !== null && (
+          <div className="alert error" role="alert">
+            {error}
+          </div>
+        )}
+
+        {loading && fold === null && <p className="muted">Loading fold…</p>}
+
+        {fold !== null && (
+          <>
+            <section className="hero-row">
+              <div>
+                <p className="eyebrow">Self-hosted bot operations</p>
+                <h1>Tend your flock.</h1>
+                <p className="lede">
+                  {fold.summary.bots} bot{fold.summary.bots === 1 ? "" : "s"} ·{" "}
+                  {fold.summary.errors} error{fold.summary.errors === 1 ? "" : "s"} ·{" "}
+                  {fold.summary.warnings} warning{fold.summary.warnings === 1 ? "" : "s"}
+                </p>
+              </div>
+              <div className="stat-grid">
+                <div className="stat">
+                  <span>Plan changes</span>
+                  <strong>{plan?.summary.changes ?? "—"}</strong>
+                </div>
+                <div className="stat">
+                  <span>Prompt drift</span>
+                  <strong>{prompts?.summary.changed ?? "—"}</strong>
+                </div>
+                <div className="stat">
+                  <span>Watch errors</span>
+                  <strong>{watch?.summary.errors ?? "—"}</strong>
+                </div>
+              </div>
+            </section>
+
+            {!fold.ok && (
+              <section className="panel">
+                <div className="panel-head">
+                  <h2>Validation findings</h2>
+                  <span className="badge bad">{fold.summary.errors} errors</span>
+                </div>
+                <ul className="finding-list">
+                  {fold.findings.map((finding, index) => (
+                    <li key={index} className={`severity-${finding.severity}`}>
+                      <span className="sev">{finding.severity}</span>
+                      <div>
+                        <strong>
+                          {finding.bot ?? "fold"} · {finding.code}
+                        </strong>
+                        <p>{finding.message}</p>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            <section className="panel" id="bots">
+              <div className="panel-head">
+                <h2>Bots</h2>
+                <span className="count">{fold.bots.length}</span>
+              </div>
+              {fold.bots.length === 0 ? (
+                <p className="muted">No bots declared in this fold.</p>
+              ) : (
+                <div className="bot-grid">
+                  {fold.bots.map((bot) => (
+                    <article className="bot-card" key={bot.name}>
+                      <div className="bot-top">
+                        <h3>{bot.name}</h3>
+                        <span className="tag">{bot.adapter}</span>
+                      </div>
+                      <dl>
+                        <div>
+                          <dt>Effective model</dt>
+                          <dd>
+                            {bot.effectiveModel ?? "unresolved"}{" "}
+                            <span className="source">{bot.policySource}</span>
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>Declared</dt>
+                          <dd>{formatPolicy(bot.declared)}</dd>
+                        </div>
+                        <div>
+                          <dt>Placement</dt>
+                          <dd>{bot.placement ?? "—"}</dd>
+                        </div>
+                        <div>
+                          <dt>Secrets</dt>
+                          <dd>{bot.secrets.length > 0 ? bot.secrets.join(", ") : "none"}</dd>
+                        </div>
+                      </dl>
+                      {bot.jobs.length > 0 && (
+                        <div className="jobs">
+                          {bot.jobs.map((job) => (
+                            <div className="job" key={job.name}>
+                              <span>{job.name}</span>
+                              <code>{job.schedule}</code>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <div className="two-col">
+              <section className="panel" id="plan">
+                <div className="panel-head">
+                  <h2>Plan</h2>
+                  <span className="count">{plan?.summary.changes ?? 0} changes</span>
+                </div>
+                {plan !== null && plan.actions.length === 0 && (
+                  <p className="muted">No bots match this adapter.</p>
+                )}
+                {plan !== null && plan.actions.length > 0 && (
+                  <ul className="action-list">
+                    {plan.actions.map((action, index) => (
+                      <li key={index} className={action.kind === "no-op" ? "muted" : ""}>
+                        <span className={`kind kind-${action.kind.split("-")[0]}`}>
+                          {action.kind}
+                        </span>
+                        <span>{formatAction(action)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {plan !== null && plan.summary.changes > 0 && (
+                  <div className="apply-box">
+                    {!confirming ? (
+                      <button className="btn primary" onClick={() => setConfirming(true)}>
+                        Review apply…
+                      </button>
+                    ) : (
+                      <div className="confirm">
+                        <p>
+                          Apply {plan.summary.changes} change
+                          {plan.summary.changes === 1 ? "" : "s"} to the local state root?
+                        </p>
+                        <div className="confirm-actions">
+                          <button
+                            className="btn primary"
+                            onClick={() => void applyPlan()}
+                            disabled={applying}
+                          >
+                            {applying ? "Applying…" : "Confirm apply"}
+                          </button>
+                          <button
+                            className="btn ghost"
+                            onClick={() => setConfirming(false)}
+                            disabled={applying}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {applyResult !== null && (
+                  <p className="success" role="status">
+                    Applied {applyResult.applied} action{applyResult.applied === 1 ? "" : "s"} ·{" "}
+                    {applyResult.backups.length} backup{applyResult.backups.length === 1 ? "" : "s"}
+                    {applyResult.changedBots.length > 0
+                      ? ` · changed: ${applyResult.changedBots.join(", ")}`
+                      : ""}
+                  </p>
+                )}
+              </section>
+
+              <section className="panel" id="watch">
+                <div className="panel-head">
+                  <h2>Watch</h2>
+                  <span className={`badge ${watch?.ok ? "ok" : "bad"}`}>
+                    {watch?.ok ? "healthy" : `${watch?.summary.errors ?? 0} errors`}
+                  </span>
+                </div>
+                {watch !== null && watch.findings.length === 0 && (
+                  <p className="muted">No watch findings.</p>
+                )}
+                {watch !== null && watch.findings.length > 0 && (
+                  <ul className="finding-list">
+                    {watch.findings.map((finding, index) => (
+                      <li key={index} className={`severity-${finding.severity}`}>
+                        <span className="sev">{finding.severity}</span>
+                        <div>
+                          <strong>
+                            {finding.bot} · {finding.code}
+                          </strong>
+                          <p>{finding.message}</p>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {watch !== null && watch.alerts.length > 0 && (
+                  <p className="muted small">
+                    {watch.alerts.length} dry-run alert{watch.alerts.length === 1 ? "" : "s"}
+                  </p>
+                )}
+              </section>
+            </div>
+
+            <section className="panel" id="prompts">
+              <div className="panel-head">
+                <h2>Prompt diffs</h2>
+                <span className="count">{prompts?.summary.changed ?? 0} changed</span>
+              </div>
+              {prompts !== null && prompts.diffs.every((diff) => diff.status === "same") && (
+                <p className="muted">No prompt drift.</p>
+              )}
+              {prompts !== null &&
+                prompts.diffs.map((diff, index) => (
+                  <article className="diff-card" key={index}>
+                    <div className="diff-head">
+                      <strong>
+                        {diff.bot} · {diff.target === "charter" ? "charter" : `job/${diff.job ?? ""}`}
+                      </strong>
+                      <code>{diff.declared}</code>
+                      <span className={`badge status-${diff.status}`}>{diff.status}</span>
+                    </div>
+                    {diff.patch !== null && (
+                      <pre className="patch">
+                        {diff.patch.split("\n").map((line, lineIndex) => (
+                          <span
+                            key={lineIndex}
+                            className={
+                              line.startsWith("+")
+                                ? "add"
+                                : line.startsWith("-")
+                                  ? "del"
+                                  : line.startsWith("@@")
+                                    ? "hunk"
+                                    : ""
+                            }
+                          >
+                            {line}
+                            {"\n"}
+                          </span>
+                        ))}
+                      </pre>
+                    )}
+                  </article>
+                ))}
+            </section>
+          </>
+        )}
+      </main>
+
+      <footer>
+        <span>charterfold · self-hosted bot operations</span>
+        <span>local API · no auth by default</span>
+      </footer>
+    </div>
+  );
+}

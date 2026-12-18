@@ -11,9 +11,10 @@ built for long-running bots rather than one-off agents.
 **Status: pre-alpha.** The site, [design brief](docs/SPEC.md), v0 fold validation
 CLI, `plan`/`apply` with the `local` reference adapter, model policy resolution,
 prompt diff/restore/history, watch checks with dry-run/optional webhook alerts,
-and the official Docker image are live; live Orca/Docker/SSH adapters, the
-review-gated prompt agent, the console, and provision templates are next. Watch
-the repo or open an issue.
+the HTTP API + React console, and the official Docker image are live; live
+Orca/Docker/SSH adapters, the review-gated prompt agent, provision templates,
+and opt-in shared todo/memory MCP servers are next. Watch the repo or open an
+issue.
 
 - Site: <https://charterfold.dev>
 - Issues: <https://github.com/charterfold/charterfold/issues>
@@ -137,6 +138,35 @@ docker run --rm -v "$PWD/examples/localbot:/fold:ro" \
   ghcr.io/charterfold/charterfold:local validate /fold
 ```
 
+## Console and API
+
+The self-hosted console (`packages/console`) talks to the JSON API
+(`packages/server`) on the same core domain model. The server binds `127.0.0.1`
+by default and has **no authentication/RBAC in v0** — expose it only on loopback
+or behind your own authenticated reverse proxy. API responses never return
+secret values; `POST /api/apply` requires an explicit `{"confirm": true}` body.
+
+```sh
+npm run build   # builds the site and the console
+
+# Serve API + built console at http://127.0.0.1:8787
+npm run server -- --fold examples/localbot --state /tmp/charterfold-state --port 8787
+
+# Console development (Vite proxies /api to the server)
+npm run server -- --fold examples/localbot --state /tmp/charterfold-state &
+npm run dev:console
+```
+
+API endpoints: `GET /api/health`, `/api/fold`, `/api/validate`, `/api/plan`,
+`/api/prompts`, `/api/watch`, and `POST /api/apply` (explicit confirmation).
+The console lists bots with effective model policy/source, shows plan actions
+with a review → confirm apply flow, renders prompt diffs, and displays watch
+findings and dry-run alerts, using the Charterfold brand tokens on desktop and
+mobile widths. The Docker image currently ships the CLI only; console/API
+container packaging is tracked in
+[#15](https://github.com/charterfold/charterfold/issues/15), and browser-level
+console tests in [#16](https://github.com/charterfold/charterfold/issues/16).
+
 ## Site
 
 The landing/docs site is a React + TypeScript + Vite app in [`site/`](site/).
@@ -185,6 +215,8 @@ and `Social / README banner — 1280×400`):
 docs/SPEC.md             v0 design brief and contracts
 packages/core/           @charterfold/core — spec schema, policy, prompt diff, adapters, watch
 packages/cli/            charterfold CLI — validate, list, plan, apply, prompt, history, status, watch
+packages/server/         @charterfold/server — Node 26 JSON API + static console serving
+packages/console/        @charterfold/console — React + Vite console (brand tokens, responsive)
 examples/examplebot/     Fictional example fold (orca adapter spec)
 examples/localbot/       Fictional example fold for the local reference adapter
 Dockerfile               Node 26 runtime image (non-root, /state volume default)

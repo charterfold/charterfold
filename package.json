@@ -10,7 +10,9 @@
   ],
   "scripts": {
     "dev": "npm run dev -w @charterfold/site",
-    "build": "npm run build -w @charterfold/site",
+    "dev:console": "npm run dev -w @charterfold/console",
+    "server": "node packages/server/src/bin.ts",
+    "build": "npm run build -w @charterfold/site && npm run build -w @charterfold/console",
     "preview": "npm run preview -w @charterfold/site",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",

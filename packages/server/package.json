@@ -1,0 +1,19 @@
+{
+  "name": "@charterfold/server",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Charterfold HTTP API and console server",
+  "license": "MIT",
+  "bin": {
+    "charterfold-server": "./src/bin.ts"
+  },
+  "main": "./src/server.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "start": "node src/bin.ts"
+  },
+  "dependencies": {
+    "@charterfold/core": "0.0.0"
+  }
+}

@@ -1,0 +1,324 @@
+import { createReadStream, existsSync, statSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import path from "node:path";
+import {
+  diffPrompts,
+  dispatchAlerts,
+  FoldInputError,
+  loadFold,
+  LocalAdapter,
+  PlanError,
+  resolveModelPolicies,
+  runWatchChecks,
+} from "@charterfold/core";
+import type { Fold, LocalAdapter as LocalAdapterType } from "@charterfold/core";
+
+export interface ServerOptions {
+  foldRoot: string;
+  stateRoot: string;
+  secretsDir?: string;
+  consoleDir?: string;
+}
+
+const MAX_BODY_BYTES = 64 * 1024;
+
+const CONTENT_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+};
+
+class RequestError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "RequestError";
+    this.status = status;
+  }
+}
+
+function baseHeaders(): Record<string, string> {
+  return {
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  };
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  const body = `${JSON.stringify(payload)}\n`;
+  res.writeHead(status, {
+    ...baseHeaders(),
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "content-length": Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buffer.length;
+    if (total > MAX_BODY_BYTES) {
+      throw new RequestError(413, "Request body too large");
+    }
+    chunks.push(buffer);
+  }
+  const text = Buffer.concat(chunks).toString("utf8").trim();
+  if (text.length === 0) throw new RequestError(400, "Request body is required");
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new RequestError(400, "Invalid JSON body");
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function foldPayload(fold: Fold) {
+  const policies = new Map(resolveModelPolicies(fold).map((policy) => [policy.bot, policy]));
+  const bots = fold.bots.map((bot) => {
+    const policy = policies.get(bot.name);
+    return {
+      name: bot.name,
+      file: bot.specRelativePath,
+      adapter: bot.spec.runtime.adapter,
+      placement: bot.spec.runtime.placement ?? null,
+      declared: bot.spec.modelPolicy,
+      effectiveModel: policy?.model ?? null,
+      policySource: policy?.source ?? "unresolved",
+      jobs: bot.spec.prompts.jobs.map((job) => ({ name: job.name, schedule: job.schedule })),
+      secrets: bot.spec.runtime.secrets ?? [],
+    };
+  });
+  const errors = fold.findings.filter((finding) => finding.severity === "error").length;
+  const warnings = fold.findings.length - errors;
+  return {
+    ok: fold.ok,
+    bots,
+    findings: fold.findings,
+    summary: { bots: bots.length, errors, warnings },
+  };
+}
+
+function adapterError(fold: Fold, adapter: LocalAdapterType): string | null {
+  const unsupported = [...new Set(fold.bots.map((bot) => bot.spec.runtime.adapter))].filter(
+    (id) => id !== adapter.id,
+  );
+  if (unsupported.length === 0) return null;
+  return `unsupported adapter(s): ${unsupported.sort().join(", ")}; available adapters: ${adapter.id}`;
+}
+
+async function serveConsole(
+  req: IncomingMessage,
+  res: ServerResponse,
+  consoleDir: string,
+  pathname: string,
+): Promise<void> {
+  const root = path.resolve(consoleDir);
+  if (!existsSync(root) || !statSync(root).isDirectory()) {
+    sendJson(res, 404, { ok: false, error: "Not found" });
+    return;
+  }
+  const relative = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  const target = path.resolve(root, relative);
+  const rel = path.relative(root, target);
+  if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    sendJson(res, 404, { ok: false, error: "Not found" });
+    return;
+  }
+  if (!existsSync(target) || !statSync(target).isFile()) {
+    sendJson(res, 404, { ok: false, error: "Not found" });
+    return;
+  }
+  const contentType = CONTENT_TYPES[path.extname(target)] ?? "application/octet-stream";
+  const size = statSync(target).size;
+  res.writeHead(200, {
+    ...baseHeaders(),
+    "content-type": contentType,
+    "content-length": size,
+  });
+  if (req.method === "HEAD") {
+    res.end();
+    return;
+  }
+  createReadStream(target).pipe(res);
+}
+
+async function handleRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  options: ServerOptions,
+): Promise<void> {
+  const method = req.method ?? "GET";
+  const url = new URL(req.url ?? "/", "http://localhost");
+  const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, "") : url.pathname;
+
+  if (!pathname.startsWith("/api/")) {
+    if (method === "GET" || method === "HEAD") {
+      if (options.consoleDir !== undefined) {
+        await serveConsole(req, res, options.consoleDir, pathname);
+        return;
+      }
+      if (pathname === "/") {
+        sendJson(res, 200, {
+          ok: true,
+          name: "charterfold",
+          message: "Charterfold API. Use /api/* or serve the console build.",
+        });
+        return;
+      }
+    }
+    sendJson(res, 404, { ok: false, error: "Not found" });
+    return;
+  }
+
+  if (pathname === "/api/health" && method === "GET") {
+    sendJson(res, 200, { ok: true, name: "charterfold", adapter: "local" });
+    return;
+  }
+
+  if (pathname === "/api/fold" || pathname === "/api/validate") {
+    if (method !== "GET") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const fold = loadFold(options.foldRoot);
+    sendJson(res, 200, foldPayload(fold));
+    return;
+  }
+
+  if (
+    pathname === "/api/plan" ||
+    pathname === "/api/prompts" ||
+    pathname === "/api/watch" ||
+    pathname === "/api/apply"
+  ) {
+    if (pathname === "/api/apply" ? method !== "POST" : method !== "GET") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const fold = loadFold(options.foldRoot);
+    if (!fold.ok) {
+      sendJson(res, 400, {
+        ...foldPayload(fold),
+        ok: false,
+        error: "Fold validation failed",
+      });
+      return;
+    }
+    const adapter = new LocalAdapter({ root: options.stateRoot, secretsDir: options.secretsDir });
+    const unsupported = adapterError(fold, adapter);
+    if (unsupported !== null) {
+      sendJson(res, 400, { ok: false, error: unsupported });
+      return;
+    }
+
+    if (pathname === "/api/apply") {
+      const body = await readJsonBody(req);
+      if (!isRecord(body) || body.confirm !== true) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'Apply requires explicit confirmation: send {"confirm": true}',
+        });
+        return;
+      }
+      const snapshot = await adapter.inspect();
+      const actions = adapter.plan(fold, snapshot);
+      const result = await adapter.apply(fold, actions);
+      sendJson(res, 200, {
+        ok: true,
+        actions,
+        applied: result.applied,
+        changedBots: result.changedBots,
+        backups: result.backups,
+        summary: {
+          applied: result.applied,
+          changedBots: result.changedBots.length,
+          backups: result.backups.length,
+        },
+      });
+      return;
+    }
+
+    if (pathname === "/api/plan") {
+      const snapshot = await adapter.inspect();
+      const actions = adapter.plan(fold, snapshot);
+      const changes = actions.filter((action) => action.kind !== "no-op").length;
+      sendJson(res, 200, {
+        ok: true,
+        actions,
+        summary: { changes, noOps: actions.length - changes },
+      });
+      return;
+    }
+
+    if (pathname === "/api/prompts") {
+      const diffs = await diffPrompts(fold, adapter);
+      const summary = {
+        total: diffs.length,
+        same: diffs.filter((diff) => diff.status === "same").length,
+        changed: diffs.filter((diff) => diff.status === "changed").length,
+        missingLive: diffs.filter((diff) => diff.status === "missing-live").length,
+        missingDesired: diffs.filter((diff) => diff.status === "missing-desired").length,
+      };
+      sendJson(res, 200, { ok: true, diffs, summary });
+      return;
+    }
+
+    const snapshot = await adapter.inspect();
+    const signals = await adapter.signals();
+    const drift = await adapter.verify(fold);
+    const now = new Date();
+    const findings = runWatchChecks({ fold, snapshot, signals, drift, now });
+    const alerts = await dispatchAlerts(findings, fold, { dryRun: true, now });
+    const errors = findings.filter((finding) => finding.severity === "error").length;
+    sendJson(res, 200, {
+      ok: errors === 0,
+      findings,
+      alerts,
+      summary: {
+        bots: fold.bots.length,
+        errors,
+        warnings: findings.length - errors,
+        alerts: alerts.length,
+      },
+    });
+    return;
+  }
+
+  sendJson(res, 404, { ok: false, error: "Not found" });
+}
+
+export function createCharterfoldServer(options: ServerOptions): Server {
+  return createHttpServer((req, res) => {
+    handleRequest(req, res, options).catch((error: unknown) => {
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      if (error instanceof RequestError) {
+        sendJson(res, error.status, { ok: false, error: error.message });
+        return;
+      }
+      if (error instanceof FoldInputError) {
+        sendJson(res, 400, { ok: false, error: error.message });
+        return;
+      }
+      if (error instanceof PlanError) {
+        sendJson(res, 400, { ok: false, error: error.message });
+        return;
+      }
+      sendJson(res, 500, { ok: false, error: "Internal server error" });
+    });
+  });
+}

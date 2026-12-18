@@ -1,0 +1,229 @@
+import assert from "node:assert/strict";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { createCharterfoldServer } from "../src/server.ts";
+
+const SECRET_VALUE = "api-secret-value-should-never-leak";
+
+const POLICY = `apiVersion: policy/v1alpha1
+kind: ModelPolicy
+shared:
+  model: provider/example-model
+`;
+const SPEC = `apiVersion: bots/v1alpha1
+kind: Bot
+metadata:
+  name: examplebot
+runtime:
+  adapter: local
+  placement: host:worker-1
+  secrets:
+    - provider-key
+modelPolicy: shared
+prompts:
+  charter: prompts/SOUL.md
+  jobs:
+    - name: daily-review
+      schedule: "0 10 * * *"
+      prompt: prompts/daily-review.md
+monitoring:
+  staleRunMinutes: 60
+  alerts: [webhook:ops]
+`;
+
+function writeFile(root: string, relative: string, content: string): void {
+  const target = path.join(root, relative);
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, content);
+}
+
+async function startServer(options: Parameters<typeof createCharterfoldServer>[0]) {
+  const server = createCharterfoldServer(options);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("server did not bind");
+  return {
+    base: `http://127.0.0.1:${address.port}`,
+    close: async () => {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+async function request(
+  base: string,
+  pathname: string,
+  init?: RequestInit,
+): Promise<{ status: number; text: string; body: Record<string, unknown> }> {
+  const response = await fetch(`${base}${pathname}`, init);
+  const text = await response.text();
+  return { status: response.status, text, body: JSON.parse(text) as Record<string, unknown> };
+}
+
+test("serves fold, plan, prompt diff, watch, and explicit apply without leaking secrets", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-api-"));
+  const foldRoot = path.join(root, "fold");
+  const stateRoot = path.join(root, "state");
+  const secretsDir = path.join(root, "secrets");
+  const handle = await startServer({ foldRoot, stateRoot, secretsDir });
+  try {
+    writeFile(foldRoot, "model-policy.yaml", POLICY);
+    writeFile(foldRoot, "bots/examplebot.yaml", SPEC);
+    writeFile(foldRoot, "prompts/SOUL.md", "# Charter\n");
+    writeFile(foldRoot, "prompts/daily-review.md", "# Job\n");
+    mkdirSync(secretsDir, { recursive: true });
+    writeFileSync(path.join(secretsDir, "provider-key"), SECRET_VALUE);
+
+    const health = await request(handle.base, "/api/health");
+    assert.equal(health.status, 200);
+    assert.equal(health.body.ok, true);
+
+    const fold = await request(handle.base, "/api/fold");
+    assert.equal(fold.status, 200);
+    assert.equal(fold.text.includes(SECRET_VALUE), false);
+    assert.equal(fold.body.ok, true);
+    const bots = fold.body.bots as Array<Record<string, unknown>>;
+    assert.equal(bots[0].name, "examplebot");
+    assert.equal(bots[0].adapter, "local");
+    assert.equal(bots[0].effectiveModel, "provider/example-model");
+    assert.equal(bots[0].policySource, "shared");
+    assert.deepEqual(bots[0].secrets, ["provider-key"]);
+    assert.deepEqual(bots[0].jobs, [{ name: "daily-review", schedule: "0 10 * * *" }]);
+
+    const validation = await request(handle.base, "/api/validate");
+    assert.equal(validation.status, 200);
+    assert.equal(validation.body.ok, true);
+
+    const plan = await request(handle.base, "/api/plan");
+    assert.equal(plan.status, 200);
+    assert.equal(plan.text.includes(SECRET_VALUE), false);
+    assert.equal((plan.body.actions as Array<{ kind: string }>)[0].kind, "create-bot");
+    assert.equal((plan.body.summary as { changes: number }).changes, 5);
+
+    const prompts = await request(handle.base, "/api/prompts");
+    assert.equal(prompts.status, 200);
+    assert.equal(
+      (prompts.body.diffs as Array<{ status: string }>).every(
+        (diff) => diff.status === "missing-live",
+      ),
+      true,
+    );
+
+    const watchBefore = await request(handle.base, "/api/watch");
+    assert.equal(watchBefore.status, 200);
+    assert.equal(watchBefore.body.ok, false);
+    assert.equal(
+      (watchBefore.body.findings as Array<{ code: string }>).some(
+        (finding) => finding.code === "drift.missing-bot",
+      ),
+      true,
+    );
+    assert.equal(watchBefore.text.includes(SECRET_VALUE), false);
+
+    const applyNoBody = await request(handle.base, "/api/apply", { method: "POST" });
+    assert.equal(applyNoBody.status, 400);
+    const applyNoConfirm = await request(handle.base, "/api/apply", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "yes" }),
+    });
+    assert.equal(applyNoConfirm.status, 400);
+    assert.match(String(applyNoConfirm.body.error), /explicit confirmation/);
+
+    const applied = await request(handle.base, "/api/apply", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true }),
+    });
+    assert.equal(applied.status, 200);
+    assert.equal(applied.text.includes(SECRET_VALUE), false);
+    assert.equal(applied.body.applied, 5);
+    assert.deepEqual(applied.body.changedBots, ["examplebot"]);
+    const secretFile = path.join(stateRoot, "bots", "examplebot", "secrets", "provider-key");
+    assert.equal(statSync(secretFile).mode & 0o777, 0o600);
+
+    const planAfter = await request(handle.base, "/api/plan");
+    assert.equal((planAfter.body.summary as { changes: number }).changes, 0);
+
+    writeFileSync(
+      path.join(stateRoot, "watch.json"),
+      JSON.stringify({
+        bots: [
+          {
+            name: "examplebot",
+            alive: true,
+            model: "provider/example-model",
+            keys: [{ name: "provider-key", present: true, value: SECRET_VALUE }],
+            runs: [
+              {
+                id: "run-1",
+                job: "daily-review",
+                startedAt: "2020-01-01T00:00:00Z",
+                finishedAt: "2020-01-01T00:01:00Z",
+                status: "success",
+              },
+            ],
+            token: SECRET_VALUE,
+          },
+        ],
+      }),
+    );
+    const watch = await request(handle.base, "/api/watch");
+    assert.equal(watch.status, 200);
+    assert.equal(watch.text.includes(SECRET_VALUE), false);
+    const watchCodes = (watch.body.findings as Array<{ code: string }>).map(
+      (finding) => finding.code,
+    );
+    assert.equal(watchCodes.includes("watch.stale-run"), true);
+    assert.equal((watch.body.alerts as Array<{ status: string }>).length >= 1, true);
+
+    const getApply = await request(handle.base, "/api/apply");
+    assert.equal(getApply.status, 405);
+    const postFold = await request(handle.base, "/api/fold", { method: "POST" });
+    assert.equal(postFold.status, 405);
+    const unknown = await request(handle.base, "/api/nope");
+    assert.equal(unknown.status, 404);
+
+    writeFile(foldRoot, "bots/examplebot.yaml", "apiVersion: [broken\n");
+    const invalidFold = await request(handle.base, "/api/fold");
+    assert.equal(invalidFold.status, 200);
+    assert.equal(invalidFold.body.ok, false);
+    const invalidPlan = await request(handle.base, "/api/plan");
+    assert.equal(invalidPlan.status, 400);
+    assert.equal(invalidPlan.body.error, "Fold validation failed");
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("serves built console assets and rejects path escapes", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-console-static-"));
+  const consoleDir = path.join(root, "dist");
+  mkdirSync(consoleDir, { recursive: true });
+  writeFileSync(path.join(consoleDir, "index.html"), "<h1>Console</h1>");
+  writeFileSync(path.join(root, "secret.txt"), "outside");
+  const handle = await startServer({
+    foldRoot: root,
+    stateRoot: path.join(root, "state"),
+    consoleDir,
+  });
+  try {
+    const index = await fetch(`${handle.base}/`);
+    assert.equal(index.status, 200);
+    assert.equal(await index.text(), "<h1>Console</h1>");
+    const missing = await request(handle.base, "/missing.js");
+    assert.equal(missing.status, 404);
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

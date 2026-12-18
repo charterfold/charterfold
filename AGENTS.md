@@ -65,8 +65,10 @@ message here.
 
 ```
 docs/SPEC.md             Design brief and contracts (source of truth)
-packages/core/src/       @charterfold/core — spec schema, fold loader, validation, adapters
+packages/core/src/       @charterfold/core — spec schema, fold loader, validation, adapters, watch
 packages/cli/src/        charterfold CLI (Node util.parseArgs, --json output)
+packages/server/src/     @charterfold/server — Node 26 node:http JSON API + static console serving
+packages/console/src/    @charterfold/console — React + Vite console (brand tokens, responsive)
 site/                    React + Vite landing/docs site (deployed to charterfold.dev)
 examples/                Fictional sample folds used in docs and tests
 brand/                   Penpot-exported mark, social card, README banner
@@ -82,8 +84,16 @@ Dockerfile               Node 26 runtime image (non-root node user, /state defau
 - **Brand assets come from Penpot.** `brand/` and `site/public/favicon.svg` are
   exported from the Penpot file **Charterfold — Brand** (`02 Primitives`), not
   hand-drawn in the repo.
-- **The CLI and future console speak the same domain model** from
-  `@charterfold/core`; keep policy and parsing out of UI/CLI adapters.
+- **The CLI and console speak the same domain model** from `@charterfold/core`;
+  keep policy and parsing out of UI/CLI/API adapters. Console favicon is copied
+  unchanged from the Penpot mark (`site/public/favicon.svg`).
+- **API is loopback-first and secret-free.** `@charterfold/server` binds
+  `127.0.0.1` by default and has no auth/RBAC in v0 (non-goal); never return
+  secret values, stacks or raw file paths in errors. `POST /api/apply` requires
+  JSON `{"confirm": true}` and applies only the local adapter; validation/plan/
+  prompts/watch/apply all derive from core. Console never reimplements validation.
+- **Root `npm run build` builds site + console.** CI/Pages depend on both
+  building; the console is served by the server from `packages/console/dist`.
 - **Only the `local` reference adapter is wired to `plan`/`apply` today.** Live
   Orca transport is deferred to issue #8 (`left-undone`); Docker/SSH runtime
   adapters to #9; secret rotation to #10. The local adapter state root stores

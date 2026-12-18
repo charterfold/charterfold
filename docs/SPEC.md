@@ -245,6 +245,39 @@ JSON payload to a configured webhook URL with a timeout, never throwing on sink
 failure; unsupported alert schemes are skipped. Non-goals: time-series metrics
 storage, auto-remediation, hosted alerting.
 
+## HTTP API and console
+
+`@charterfold/server` (`packages/server`) is a Node 26 `node:http` JSON API over
+the shared core, with no build step and no framework. `@charterfold/console`
+(`packages/console`) is a React + TypeScript + Vite console using the
+Charterfold brand tokens (paper, ink, moss, rust) and responsive/mobile layouts.
+The server serves the built console from `packages/console/dist` by default.
+
+```
+GET  /api/health    -> { ok, name, adapter }
+GET  /api/fold      -> { ok, bots, findings, summary }   (also /api/validate)
+GET  /api/plan      -> { ok, actions, summary: { changes, noOps } }
+GET  /api/prompts   -> { ok, diffs, summary }
+GET  /api/watch     -> { ok, findings, alerts (dry-run), summary }
+POST /api/apply     -> requires JSON body {"confirm": true}; explicit apply
+```
+
+- API responses are derived from core and never return secret values; fold
+  validation failures on action endpoints return `400` with the same findings
+  payload. Unknown routes `404`, wrong methods `405`, malformed or oversized
+  bodies `400`/`413`; unexpected errors return a generic `500` with no stack.
+- The API has **no authentication or RBAC** (non-goals for v0), binds
+  `127.0.0.1` by default, and should only be exposed behind the operator's own
+  reverse proxy/auth.
+- The console lists bots with effective model policy/source, shows plan actions
+  with an explicit review → confirm apply step, renders prompt diffs, and shows
+  watch findings/alerts. The UI never reimplements validation.
+- Run locally: `npm run build` then
+  `npm run server -- --fold <fold> --state <dir> [--secrets-dir <dir>] --port 8787`;
+  for console development run the server and `npm run dev:console` (Vite proxies
+  `/api` to the server).
+- `packages/console/public/favicon.svg` is copied unchanged from the Penpot mark.
+
 ## Security model
 
 - **Self-hosted by default.** Runs on the operator's machines; no hosted control
@@ -294,12 +327,18 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    `status`/`watch`
    ([#5](https://github.com/charterfold/charterfold/issues/5)). Non-goals:
    time-series metrics store, auto-remediation, hosted alerting.
-5. **Console + HTTP API** — React console and API over the same core domain
-   model; an agent can drive it too
-   ([#6](https://github.com/charterfold/charterfold/issues/6)).
+5. **Console + HTTP API** — Node 26 JSON API and brand-token React console over
+   the shared core, explicit confirm apply, read-only plan/prompts/watch views
+   ([#6](https://github.com/charterfold/charterfold/issues/6)); packaging the
+   API/console in the Docker image ([#15](https://github.com/charterfold/charterfold/issues/15))
+   and browser-level UI tests ([#16](https://github.com/charterfold/charterfold/issues/16))
+   are left undone.
 6. **Later** — GitOps reconciliation, prompt evals + smoke runs, cost/budget
-   alerts, Kubernetes adapter, and provision templates for common bot workloads
-   ([#12](https://github.com/charterfold/charterfold/issues/12)).
+   alerts, Kubernetes adapter, provision templates for common bot workloads
+   ([#12](https://github.com/charterfold/charterfold/issues/12)), and opt-in
+   shared todo/memory MCP servers with configurable boundaries
+   ([#17](https://github.com/charterfold/charterfold/issues/17),
+   [#18](https://github.com/charterfold/charterfold/issues/18)).
 
 CI runs typecheck, tests, and the site build on every push and PR
 ([#7](https://github.com/charterfold/charterfold/issues/7)). An official
@@ -316,3 +355,5 @@ and not lost in PR prose:
 - [#10](https://github.com/charterfold/charterfold/issues/10) — secret content rotation detection
 - [#13](https://github.com/charterfold/charterfold/issues/13) — review-gated bulk rewrite agent
 - [#14](https://github.com/charterfold/charterfold/issues/14) — prompt evaluation and smoke-run harness
+- [#15](https://github.com/charterfold/charterfold/issues/15) — console/API server in the Docker image
+- [#16](https://github.com/charterfold/charterfold/issues/16) — browser-level console UI tests and screenshots
