@@ -10,6 +10,15 @@ export {
 } from "./policy.ts";
 export { diffPrompts } from "./prompt.ts";
 export { parseBotSpec } from "./spec.ts";
+export {
+  DEFAULT_WATCH_CHECKS,
+  dispatchAlerts,
+  driftCheck,
+  livenessCheck,
+  modelKeyCheck,
+  runHistoryCheck,
+  runWatchChecks,
+} from "./watch.ts";
 export type {
   Adapter,
   ApplyResult,
@@ -21,6 +30,10 @@ export type {
   RuntimeJob,
   RuntimePrompt,
   RuntimeSnapshot,
+  WatchBotSignals,
+  WatchKeyStatus,
+  WatchRun,
+  WatchSignals,
 } from "./adapter.ts";
 export type { LocalAdapterOptions } from "./local.ts";
 export type {
@@ -29,6 +42,13 @@ export type {
   ParsedModelPolicy,
 } from "./policy.ts";
 export type { PromptDiff, PromptDiffOptions, PromptTarget } from "./prompt.ts";
+export type {
+  AlertDispatchResult,
+  AlertOptions,
+  WatchCheck,
+  WatchCheckContext,
+  WatchFinding,
+} from "./watch.ts";
 export type {
   BotJobSpec,
   BotSpec,

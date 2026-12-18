@@ -37,6 +37,13 @@ message here.
   only restores from `backups/<bot>/` (latest by default), never touches secrets,
   and appends a `restore` history entry. `history.jsonl` entries hold timestamp,
   actor, changed bots, action summaries and backup paths — never secret values.
+- **Watch checks are pure and signals are sanitized.** `runWatchChecks` is
+  deterministic against fold/snapshot/signals/drift/`now`, errors sort before
+  warnings, and messages contain only secret/key *names* and statuses. The local
+  adapter's `signals()` reads optional `<state>/watch.json` and drops unknown
+  fields (key values, tokens, run outputs). Alert dispatch defaults to dry-run
+  logging for `webhook:<name>`, supports `--send-alerts` webhook POSTs with a
+  timeout, and swallows sink failures — never throw or block watch runs.
 - **Prompt paths are confined to the fold root.** Validation rejects absolute
   paths, `..` escapes and symlinks that resolve outside the fold.
 - **Review before apply.** Prompt/model changes are diffed and backed up before

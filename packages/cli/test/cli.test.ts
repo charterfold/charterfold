@@ -107,6 +107,9 @@ prompts:
     - name: daily-review
       schedule: "0 10 * * *"
       prompt: prompts/daily-review.md
+monitoring:
+  staleRunMinutes: 60
+  alerts: [webhook:ops]
 `,
   );
   writeFileSync(path.join(foldRoot, "prompts", "SOUL.md"), "# Charter\n");
@@ -550,6 +553,216 @@ test("prompt diff, restore, and history expose reviewable changes without secret
     const badPromptSubcommand = runCli(["prompt", "bogus"]);
     assert.equal(badPromptSubcommand.status, 2);
     assert.match(badPromptSubcommand.stderr, /unknown prompt subcommand "bogus"/);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("status and watch summarize checks and dispatch dry-run alerts", () => {
+  const fixture = makeLocalFold({ secrets: true });
+  try {
+    const applied = runCli([
+      "apply",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+    ]);
+    assert.equal(applied.status, 0);
+    const watchFile = path.join(fixture.stateRoot, "watch.json");
+    const healthySignals = {
+      bots: [
+        {
+          name: "examplebot",
+          alive: true,
+          model: "provider/example-model",
+          keys: [{ name: "provider-key", present: true }],
+          runs: [
+            {
+              id: "run-1",
+              job: "daily-review",
+              startedAt: "2026-12-18T15:00:00Z",
+              finishedAt: "2026-12-18T15:01:00Z",
+              status: "success",
+            },
+          ],
+        },
+      ],
+    };
+    writeFileSync(watchFile, JSON.stringify(healthySignals));
+
+    const healthy = runCli([
+      "status",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--now",
+      "2026-12-18T16:00:00Z",
+      "--json",
+    ]);
+    assert.equal(healthy.status, 0);
+    const healthyPayload = JSON.parse(healthy.stdout);
+    assert.equal(healthyPayload.ok, true);
+    assert.deepEqual(healthyPayload.findings, []);
+    assert.deepEqual(healthyPayload.summary, { bots: 1, errors: 0, warnings: 0 });
+
+    const healthyHuman = runCli([
+      "status",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--now",
+      "2026-12-18T16:00:00Z",
+    ]);
+    assert.equal(healthyHuman.status, 0);
+    assert.match(healthyHuman.stdout, /WATCH: 0 errors, 0 warnings, 1 bot/);
+
+    const watchHealthy = runCli([
+      "watch",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--now",
+      "2026-12-18T16:00:00Z",
+    ]);
+    assert.equal(watchHealthy.status, 0);
+    assert.match(watchHealthy.stdout, /WATCH: 0 errors, 0 warnings, 1 bot/);
+    assert.match(watchHealthy.stdout, /ALERTS: 0/);
+    assert.doesNotMatch(watchHealthy.stdout, /ALERT dry-run/);
+
+    writeFileSync(
+      watchFile,
+      JSON.stringify({
+        bots: [
+          {
+            name: "examplebot",
+            alive: false,
+            model: "provider/wrong-model",
+            keys: [{ name: "provider-key", present: false }],
+            runs: [
+              {
+                id: "run-1",
+                job: "daily-review",
+                startedAt: "2026-12-18T13:00:00Z",
+                finishedAt: "2026-12-18T13:01:00Z",
+                status: "failed",
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const badStatus = runCli([
+      "status",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--now",
+      "2026-12-18T16:00:00Z",
+      "--json",
+    ]);
+    assert.equal(badStatus.status, 1);
+    const badPayload = JSON.parse(badStatus.stdout);
+    assert.equal(badPayload.ok, false);
+    const badCodes = new Set(
+      badPayload.findings.map((finding: { code: string }) => finding.code),
+    );
+    for (const code of [
+      "watch.unhealthy",
+      "watch.model-mismatch",
+      "watch.key-missing",
+      "watch.last-run-failed",
+      "watch.stale-run",
+    ]) {
+      assert.equal(badCodes.has(code), true, code);
+    }
+
+    const badWatch = runCli([
+      "watch",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--now",
+      "2026-12-18T16:00:00Z",
+      "--json",
+    ]);
+    assert.equal(badWatch.status, 1);
+    assert.equal(badWatch.stdout.includes(CLI_SECRET), false);
+    const badWatchPayload = JSON.parse(badWatch.stdout);
+    assert.equal(badWatchPayload.alerts.length >= 5, true);
+    assert.equal(
+      badWatchPayload.alerts.every(
+        (alert: { status: string; alert: string }) =>
+          alert.status === "dry-run" && alert.alert === "webhook:ops",
+      ),
+      true,
+    );
+
+    const badWatchHuman = runCli([
+      "watch",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--now",
+      "2026-12-18T16:00:00Z",
+    ]);
+    assert.equal(badWatchHuman.status, 1);
+    assert.match(
+      badWatchHuman.stdout,
+      /ALERT dry-run webhook:ops bot=examplebot code=watch\.unhealthy/,
+    );
+
+    writeFileSync(watchFile, JSON.stringify(healthySignals));
+    writeFileSync(path.join(fixture.foldRoot, "prompts", "SOUL.md"), "# Drifted\n");
+    const drifted = runCli([
+      "status",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--now",
+      "2026-12-18T16:00:00Z",
+      "--json",
+    ]);
+    assert.equal(drifted.status, 1);
+    const driftPayload = JSON.parse(drifted.stdout);
+    assert.equal(
+      driftPayload.findings.some(
+        (finding: { code: string }) => finding.code === "drift.charter-prompt",
+      ),
+      true,
+    );
+
+    writeFileSync(path.join(fixture.foldRoot, "prompts", "SOUL.md"), "# Charter\n");
+    rmSync(watchFile);
+    const unknown = runCli([
+      "status",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--now",
+      "2026-12-18T16:00:00Z",
+      "--json",
+    ]);
+    assert.equal(unknown.status, 0);
+    const unknownPayload = JSON.parse(unknown.stdout);
+    assert.equal(unknownPayload.ok, true);
+    const warningCodes = new Set(
+      unknownPayload.findings.map((finding: { code: string }) => finding.code),
+    );
+    assert.equal(warningCodes.has("watch.liveness-unknown"), true);
+    assert.equal(warningCodes.has("watch.no-run-history"), true);
+
+    const badNow = runCli([
+      "status",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--now",
+      "not-a-date",
+    ]);
+    assert.equal(badNow.status, 2);
+    assert.match(badNow.stderr, /invalid --now timestamp/);
   } finally {
     fixture.cleanup();
   }

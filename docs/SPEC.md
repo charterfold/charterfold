@@ -117,11 +117,13 @@ charterfold apply [fold] [--adapter local] --state <dir> [--secrets-dir <dir>] [
 charterfold prompt diff [fold] --state <dir> [--bot <name>] [--json]
 charterfold prompt restore --state <dir> --bot <name> [--backup <path>] [--json]
 charterfold history --state <dir> [--json]
+charterfold status [fold] --state <dir> [--now <iso>] [--json]
+charterfold watch [fold] --state <dir> [--now <iso>] [--send-alerts] [--json]
 ```
 
 - `fold` defaults to `.`.
-- Exit `0` on success (warnings allowed for `validate`), `1` for validation
-  errors, `2` for usage, input, adapter or apply errors.
+- Exit `0` on success (warnings allowed for `validate`/`status`/`watch`), `1`
+  for validation or watch errors, `2` for usage, input, adapter or apply errors.
 - `validate` human output prints one line per finding and a summary. `--json`
   prints `{ ok, fold, bots, findings, summary }` with no non-JSON noise on
   stdout, where `bots` is `[{ name, file, adapter, modelPolicy, charter, jobs }]`
@@ -147,17 +149,21 @@ charterfold history --state <dir> [--json]
 - `history` prints local apply/restore entries (`timestamp`, `actor`, `action`,
   `changedBots`, `actions`, `backups`, and optional `bot`/`backup`) as JSON or
   human lines. It never includes secret values.
+- `status` runs the watch checks (liveness, model/key, run history, drift) and
+  summarizes findings; `--json` prints
+  `{ ok, fold, adapter, findings, summary: { bots, errors, warnings } }`.
+  `--now <iso>` fixes the check clock for deterministic runs. Exit `1` when any
+  error finding exists.
+- `watch` runs the same checks and dispatches `monitoring.alerts` for error
+  findings. Dry-run/log output is the default (`ALERT dry-run webhook:<name> ...`);
+  `--send-alerts` sends webhook POSTs to `CHARTERFOLD_WEBHOOK_<NAME>` URLs (or
+  `options.webhooks` in core) with a timeout, logging and swallowing sink
+  failures. `--json` adds an `alerts` array and `summary.alerts`; sink failures
+  never crash the command.
 - `--adapter` defaults to `local`; `--state` (or `CHARTERFOLD_STATE_DIR`) is
   required for the local adapter; `--secrets-dir` supplies source files for
   declared secret names. In v0 all bots in the fold must target the selected
   adapter.
-
-Planned commands (separate issues):
-
-```
-charterfold status [fold]                  # live state + drift summary
-charterfold watch [fold]                   # liveness, runs, drift checks
-```
 
 ## Adapter boundary
 
@@ -172,6 +178,7 @@ interface Adapter {
   apply(desired: Fold, actions: PlanAction[]): Promise<ApplyResult>; // explicit
   verify(desired: Fold): Promise<DriftFinding[]>;
   readPrompt(bot: string, declared: string): Promise<string | null>;
+  signals(): Promise<WatchSignals>;                       // liveness/runs/model/key status
 }
 ```
 
@@ -184,10 +191,59 @@ prompt files before mutation; secrets are not copied into backups), and
 changed bots, action summaries and backup paths — no secret values). It tracks
 secret presence by name; content rotation detection is deferred (#10).
 
+`signals()` reads an optional `<state>/watch.json` fixture for the local
+reference adapter:
+
+```json
+{
+  "bots": [{
+    "name": "localbot",
+    "alive": true,
+    "model": "provider/example-model",
+    "keys": [{ "name": "provider-key", "present": true }],
+    "runs": [{
+      "id": "run-1", "job": "daily-review",
+      "startedAt": "2026-12-18T15:00:00Z",
+      "finishedAt": "2026-12-18T15:01:00Z",
+      "status": "success"
+    }]
+  }]
+}
+```
+
+Signals are sanitized to known fields only — only names and statuses are kept,
+never secret values, key contents or extra fields.
+
 A plan never mutates. An apply backs up state/prompt files before replacing
 them and never emits a secret value in plan/apply output, logs, errors, or
 backups. Live Orca transport (#8) and Docker/SSH adapters (#9) are deferred
 behind this contract.
+
+## Watch checks
+
+`runWatchChecks(context, checks = DEFAULT_WATCH_CHECKS)` is pure and
+deterministic against `fold`, runtime snapshot, watch signals, drift findings,
+and `now`. Each `WatchCheck` has an `id` and returns structured `WatchFinding`s
+with severity `error` or `warning`, sorted errors-first by bot/code/message.
+
+- **liveness** — missing signal warns `watch.liveness-unknown`; `alive: false`
+  errors `watch.unhealthy`.
+- **model-keys** — unresolved policy errors `watch.policy-unresolved`; observed
+  runtime model differing from the resolved policy errors `watch.model-mismatch`;
+  declared secret names missing from stored secrets or marked absent in signals
+  error `watch.key-missing` (names only — never values).
+- **run-history** — for bots with `monitoring.staleRunMinutes`, missing/empty
+  runs warn `watch.no-run-history`, invalid timestamps warn
+  `watch.invalid-run-history`, latest failed run errors `watch.last-run-failed`,
+  and age past the threshold errors `watch.stale-run`.
+- **drift** — adapter `verify` findings (`drift.*`) are surfaced as error
+  findings, covering charter/job prompt drift and missing/extra runtime state.
+
+Alert dispatch (`dispatchAlerts`) targets error findings for each bot's
+`monitoring.alerts`: `webhook:<name>` entries either log dry-run lines or POST a
+JSON payload to a configured webhook URL with a timeout, never throwing on sink
+failure; unsupported alert schemes are skipped. Non-goals: time-series metrics
+storage, auto-remediation, hosted alerting.
 
 ## Security model
 
@@ -233,9 +289,11 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    review-gated bulk rewrite agent ([#13](https://github.com/charterfold/charterfold/issues/13))
    and eval/smoke-run harness ([#14](https://github.com/charterfold/charterfold/issues/14))
    are left undone.
-4. **Watch** — liveness, model/key consistency, stale-run and run-history checks,
-   charter ↔ job-prompt drift alerts
-   ([#5](https://github.com/charterfold/charterfold/issues/5)).
+4. **Watch** — `WatchCheck` contract, liveness, model/key consistency,
+   stale-run/run-history and drift checks, webhook dry-run/send dispatch, CLI
+   `status`/`watch`
+   ([#5](https://github.com/charterfold/charterfold/issues/5)). Non-goals:
+   time-series metrics store, auto-remediation, hosted alerting.
 5. **Console + HTTP API** — React console and API over the same core domain
    model; an agent can drive it too
    ([#6](https://github.com/charterfold/charterfold/issues/6)).

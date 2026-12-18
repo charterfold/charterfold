@@ -2,13 +2,16 @@
 import { parseArgs } from "node:util";
 import {
   diffPrompts,
+  dispatchAlerts,
   FoldInputError,
   loadFold,
   LocalAdapter,
   PlanError,
   resolveModelPolicies,
+  runWatchChecks,
 } from "@charterfold/core";
 import type {
+  AlertDispatchResult,
   Finding,
   Fold,
   HistoryEntry,
@@ -16,6 +19,7 @@ import type {
   PlanAction,
   PromptDiff,
   RestoreResult,
+  WatchFinding,
 } from "@charterfold/core";
 
 const USAGE = `Usage: charterfold <command> [fold] [options]
@@ -30,6 +34,8 @@ Commands:
   prompt diff [fold]             Show desired vs live prompt diffs (read-only)
   prompt restore                 Restore a bot's state and prompts from a backup
   history                        Show the local change history
+  status [fold]                  Summarize liveness, model/key, run, and drift checks
+  watch [fold]                   Run watch checks and dispatch alerts (dry-run by default)
 
 Options:
   --adapter <id>                 Runtime adapter (default: local)
@@ -37,10 +43,12 @@ Options:
   --secrets-dir <dir>            Source directory for local adapter secret files
   --bot <name>                   Bot name for prompt diff/restore
   --backup <path>                Backup path for prompt restore (default: latest)
+  --now <iso>                    Check time for deterministic watch/status runs
+  --send-alerts                  Actually send webhook alerts (default: dry-run)
   --json, -j                     Print machine-readable JSON
   --help, -h                     Show this help
 
-Exit codes: 0 success, 1 validation errors, 2 usage or input/adapter errors.`;
+Exit codes: 0 success, 1 validation or watch errors, 2 usage or input/adapter errors.`;
 
 interface JsonBot {
   name: string;
@@ -303,6 +311,93 @@ function printRestore(result: RestoreResult, json: boolean): void {
   process.stdout.write(`RESTORED ${result.bot} from ${result.backup} by ${result.actor}\n`);
 }
 
+function formatWatchFinding(finding: WatchFinding): string {
+  const label = finding.severity === "error" ? "ERROR" : "WARNING";
+  return `${label} ${finding.bot} [${finding.code}] ${finding.message}`;
+}
+
+function watchCounts(findings: WatchFinding[]) {
+  const errors = findings.filter((finding) => finding.severity === "error").length;
+  return { errors, warnings: findings.length - errors };
+}
+
+function printStatus(fold: Fold, adapterId: string, findings: WatchFinding[], json: boolean): number {
+  const { errors, warnings } = watchCounts(findings);
+  const ok = errors === 0;
+  if (json) {
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          ok,
+          fold: fold.root,
+          adapter: adapterId,
+          findings,
+          summary: { bots: fold.bots.length, errors, warnings },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    return ok ? 0 : 1;
+  }
+  const lines = [
+    `Fold: ${fold.root} (${fold.bots.length} ${fold.bots.length === 1 ? "bot" : "bots"})`,
+  ];
+  for (const finding of findings) lines.push(formatWatchFinding(finding));
+  const errorWord = errors === 1 ? "error" : "errors";
+  const warningWord = warnings === 1 ? "warning" : "warnings";
+  const botWord = fold.bots.length === 1 ? "bot" : "bots";
+  lines.push(`WATCH: ${errors} ${errorWord}, ${warnings} ${warningWord}, ${fold.bots.length} ${botWord}`);
+  process.stdout.write(`${lines.join("\n")}\n`);
+  return ok ? 0 : 1;
+}
+
+function printWatch(
+  fold: Fold,
+  adapterId: string,
+  findings: WatchFinding[],
+  alerts: AlertDispatchResult[],
+  alertLines: string[],
+  json: boolean,
+): number {
+  const { errors, warnings } = watchCounts(findings);
+  const ok = errors === 0;
+  if (json) {
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          ok,
+          fold: fold.root,
+          adapter: adapterId,
+          findings,
+          alerts,
+          summary: {
+            bots: fold.bots.length,
+            errors,
+            warnings,
+            alerts: alerts.length,
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    return ok ? 0 : 1;
+  }
+  const lines = [
+    `Fold: ${fold.root} (${fold.bots.length} ${fold.bots.length === 1 ? "bot" : "bots"})`,
+  ];
+  for (const finding of findings) lines.push(formatWatchFinding(finding));
+  for (const line of alertLines) lines.push(line);
+  const errorWord = errors === 1 ? "error" : "errors";
+  const warningWord = warnings === 1 ? "warning" : "warnings";
+  const botWord = fold.bots.length === 1 ? "bot" : "bots";
+  lines.push(`WATCH: ${errors} ${errorWord}, ${warnings} ${warningWord}, ${fold.bots.length} ${botWord}`);
+  lines.push(`ALERTS: ${alerts.length}`);
+  process.stdout.write(`${lines.join("\n")}\n`);
+  return ok ? 0 : 1;
+}
+
 function printHistory(entries: HistoryEntry[], json: boolean): void {
   if (json) {
     process.stdout.write(`${JSON.stringify({ ok: true, entries }, null, 2)}\n`);
@@ -377,6 +472,8 @@ async function run(argv: string[]): Promise<number> {
         "secrets-dir": { type: "string" },
         bot: { type: "string" },
         backup: { type: "string" },
+        now: { type: "string" },
+        "send-alerts": { type: "boolean", default: false },
       },
     });
   } catch (error) {
@@ -397,7 +494,14 @@ async function run(argv: string[]): Promise<number> {
     return 2;
   }
 
-  if (command === "validate" || command === "list" || command === "plan" || command === "apply") {
+  if (
+    command === "validate" ||
+    command === "list" ||
+    command === "plan" ||
+    command === "apply" ||
+    command === "status" ||
+    command === "watch"
+  ) {
     if (args.length > 1) {
       process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
       return 2;
@@ -429,6 +533,30 @@ async function run(argv: string[]): Promise<number> {
     }
 
     try {
+      if (command === "status" || command === "watch") {
+        let now = new Date();
+        if (values.now !== undefined) {
+          now = new Date(values.now);
+          if (Number.isNaN(now.getTime())) {
+            process.stderr.write(`charterfold: invalid --now timestamp: ${values.now}\n`);
+            return 2;
+          }
+        }
+        const snapshot = await adapter.inspect();
+        const signals = await adapter.signals();
+        const drift = await adapter.verify(fold);
+        const findings = runWatchChecks({ fold, snapshot, signals, drift, now });
+        if (command === "status") {
+          return printStatus(fold, adapter.id, findings, values.json);
+        }
+        const alertLines: string[] = [];
+        const alerts = await dispatchAlerts(findings, fold, {
+          dryRun: !values["send-alerts"],
+          log: (line) => alertLines.push(line),
+          now,
+        });
+        return printWatch(fold, adapter.id, findings, alerts, alertLines, values.json);
+      }
       const snapshot = await adapter.inspect();
       const actions = adapter.plan(fold, snapshot);
       if (command === "plan") {

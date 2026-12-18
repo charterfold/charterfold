@@ -82,6 +82,33 @@ export interface RestoreResult {
   timestamp: string;
 }
 
+export interface WatchKeyStatus {
+  name: string;
+  present: boolean;
+}
+
+export interface WatchRun {
+  id: string;
+  job?: string;
+  startedAt: string;
+  finishedAt?: string | null;
+  status: "success" | "failed" | "running";
+}
+
+export interface WatchBotSignals {
+  name: string;
+  alive: boolean;
+  lastHeartbeatAt?: string | null;
+  model?: string | null;
+  keys?: WatchKeyStatus[];
+  runs?: WatchRun[];
+}
+
+export interface WatchSignals {
+  adapter: string;
+  bots: WatchBotSignals[];
+}
+
 export interface Adapter {
   readonly id: string;
   inspect(): Promise<RuntimeSnapshot>;
@@ -89,4 +116,5 @@ export interface Adapter {
   apply(desired: Fold, actions: PlanAction[]): Promise<ApplyResult>;
   verify(desired: Fold): Promise<DriftFinding[]>;
   readPrompt(bot: string, declared: string): Promise<string | null>;
+  signals(): Promise<WatchSignals>;
 }

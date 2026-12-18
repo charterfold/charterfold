@@ -10,9 +10,10 @@ built for long-running bots rather than one-off agents.
 
 **Status: pre-alpha.** The site, [design brief](docs/SPEC.md), v0 fold validation
 CLI, `plan`/`apply` with the `local` reference adapter, model policy resolution,
-prompt diff/restore/history, and the official Docker image are live; live
-Orca/Docker/SSH adapters, the review-gated prompt agent, watch, the console, and
-provision templates are next. Watch the repo or open an issue.
+prompt diff/restore/history, watch checks with dry-run/optional webhook alerts,
+and the official Docker image are live; live Orca/Docker/SSH adapters, the
+review-gated prompt agent, the console, and provision templates are next. Watch
+the repo or open an issue.
 
 - Site: <https://charterfold.dev>
 - Issues: <https://github.com/charterfold/charterfold/issues>
@@ -70,6 +71,10 @@ npm run charterfold -- apply examples/localbot --adapter local --state /tmp/char
 npm run charterfold -- prompt diff examples/localbot --state /tmp/charterfold-state
 npm run charterfold -- prompt restore --state /tmp/charterfold-state --bot localbot
 npm run charterfold -- history --state /tmp/charterfold-state
+
+# Watch checks (liveness/model/keys/runs/drift); alerts are dry-run by default
+npm run charterfold -- status examples/localbot --state /tmp/charterfold-state --json
+npm run charterfold -- watch examples/localbot --state /tmp/charterfold-state
 ```
 
 `validate` exits `0` when valid (warnings allowed), `1` on validation errors,
@@ -83,8 +88,11 @@ The local adapter is the reference adapter for v0 — live Orca transport
 
 Bots are declared in `bots/<name>.yaml` with Markdown prompts under the fold
 root and a shared `model-policy.yaml` (`modelPolicy: shared`, with optional
-per-bot `{ model }` exceptions); the v0 schema, CLI JSON shapes, and schema
-rules are documented in [`docs/SPEC.md`](docs/SPEC.md).
+per-bot `{ model }` exceptions); the v0 schema, CLI JSON shapes, watch checks,
+and schema rules are documented in [`docs/SPEC.md`](docs/SPEC.md). For the local
+reference adapter, optional `<state>/watch.json` supplies liveness/model/key/run
+fixtures; the file is sanitized to names/statuses only and never exposes secret
+values.
 
 ## Docker
 
@@ -175,8 +183,8 @@ and `Social / README banner — 1280×400`):
 
 ```
 docs/SPEC.md             v0 design brief and contracts
-packages/core/           @charterfold/core — spec schema, fold loader, policy, prompt diff, adapters
-packages/cli/            charterfold CLI — validate, list, plan, apply, prompt, history
+packages/core/           @charterfold/core — spec schema, policy, prompt diff, adapters, watch
+packages/cli/            charterfold CLI — validate, list, plan, apply, prompt, history, status, watch
 examples/examplebot/     Fictional example fold (orca adapter spec)
 examples/localbot/       Fictional example fold for the local reference adapter
 Dockerfile               Node 26 runtime image (non-root, /state volume default)
