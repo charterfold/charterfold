@@ -1,8 +1,22 @@
 # Provisioning gap analysis (v0)
 
-**Status:** analysis only; nothing in this document is implemented yet. It
-answers one question: can the current Charterfold plan/apply recreate a
-production always-on bot deployment of the kind operators run today?
+**Status:** background analysis; nothing in this document is implemented yet.
+Work is tracked in the GitHub stories linked below — the issues are the source
+of truth for scope and acceptance criteria, and this document is the shared
+context behind them. It answers one question: can the current Charterfold
+plan/apply recreate a production always-on bot deployment of the kind
+operators run today?
+
+**Story issues:** runtime schema [#23](https://github.com/charterfold/charterfold/issues/23),
+secret injection/wrappers [#24](https://github.com/charterfold/charterfold/issues/24),
+job/automation fields [#25](https://github.com/charterfold/charterfold/issues/25),
+agent-config/MCP renderer [#26](https://github.com/charterfold/charterfold/issues/26),
+live watch signals [#27](https://github.com/charterfold/charterfold/issues/27),
+adoption/import [#28](https://github.com/charterfold/charterfold/issues/28),
+runtime image/toolchain recipes [#29](https://github.com/charterfold/charterfold/issues/29);
+existing adapters [#8](https://github.com/charterfold/charterfold/issues/8)
+(Orca) and [#9](https://github.com/charterfold/charterfold/issues/9)
+(Docker/SSH).
 
 ## Short answer
 

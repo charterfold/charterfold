@@ -317,7 +317,8 @@ backups. Live Orca transport (#8) and Docker/SSH adapters (#9) are deferred
 behind this contract. See [`PROVISIONING-GAP.md`](PROVISIONING-GAP.md) for the
 provisioning gap analysis between the current model and a full production
 containerized bot deployment (analysis only; those runtime fields are not
-implemented yet).
+implemented yet). That work is tracked in GitHub stories
+[#23](https://github.com/charterfold/charterfold/issues/23)–[#29](https://github.com/charterfold/charterfold/issues/29).
 
 ## Watch checks
 
