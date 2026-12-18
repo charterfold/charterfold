@@ -26,8 +26,17 @@ message here.
   the host as `0600` files (directories `0700`). Specs reference secret paths,
   never values. Never read, log, echo or serialize a secret's contents — plan
   and validation errors can carry names and paths only.
-- **Desired state stays plain.** `bots/<name>.yaml` plus Markdown prompts; no
-  generated state or hidden databases in the source of truth.
+- **Desired state stays plain.** `bots/<name>.yaml`, optional `model-policy.yaml`
+  plus Markdown prompts; no generated state or hidden databases in the source of
+  truth. Any bot using `modelPolicy: shared` requires `model-policy.yaml`
+  (`apiVersion: policy/v1alpha1`, `kind: ModelPolicy`, `shared.model`); explicit
+  `{ model }` exceptions win with source `bot-exception`. Keep `model-policy.yaml`
+  in test fixtures that use shared policies.
+- **Prompt restores and history are auditable and secret-free.** `prompt diff`
+  compares desired vs live `readPrompt` content via SHA-256/patch; `prompt restore`
+  only restores from `backups/<bot>/` (latest by default), never touches secrets,
+  and appends a `restore` history entry. `history.jsonl` entries hold timestamp,
+  actor, changed bots, action summaries and backup paths — never secret values.
 - **Prompt paths are confined to the fold root.** Validation rejects absolute
   paths, `..` escapes and symlinks that resolve outside the fold.
 - **Review before apply.** Prompt/model changes are diffed and backed up before

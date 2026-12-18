@@ -1,7 +1,22 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { FoldInputError, loadFold, LocalAdapter, PlanError } from "@charterfold/core";
-import type { Finding, Fold, ModelPolicy, PlanAction } from "@charterfold/core";
+import {
+  diffPrompts,
+  FoldInputError,
+  loadFold,
+  LocalAdapter,
+  PlanError,
+  resolveModelPolicies,
+} from "@charterfold/core";
+import type {
+  Finding,
+  Fold,
+  HistoryEntry,
+  ModelPolicy,
+  PlanAction,
+  PromptDiff,
+  RestoreResult,
+} from "@charterfold/core";
 
 const USAGE = `Usage: charterfold <command> [fold] [options]
 
@@ -9,13 +24,19 @@ Self-hosted control plane for always-on agent bots.
 
 Commands:
   validate [fold]                Check bots/*.yaml specs and prompt references (default: .)
+  list [fold]                    List bots with effective model policy and source
   plan [fold]                    Show what apply would change (read-only; default: .)
   apply [fold]                   Apply the plan to the selected runtime (explicit)
+  prompt diff [fold]             Show desired vs live prompt diffs (read-only)
+  prompt restore                 Restore a bot's state and prompts from a backup
+  history                        Show the local change history
 
 Options:
-  --adapter <id>                 Runtime adapter for plan/apply (default: local)
+  --adapter <id>                 Runtime adapter (default: local)
   --state <dir>                  Local adapter state directory (or CHARTERFOLD_STATE_DIR)
   --secrets-dir <dir>            Source directory for local adapter secret files
+  --bot <name>                   Bot name for prompt diff/restore
+  --backup <path>                Backup path for prompt restore (default: latest)
   --json, -j                     Print machine-readable JSON
   --help, -h                     Show this help
 
@@ -191,6 +212,132 @@ function printApply(
   process.stdout.write(`${lines.join("\n")}\n`);
 }
 
+function printList(fold: Fold, json: boolean, modelPolicies: ReturnType<typeof resolveModelPolicies>): number {
+  const botsByName = new Map(fold.bots.map((bot) => [bot.name, bot]));
+  const rows = modelPolicies.map((policy) => {
+    const bot = botsByName.get(policy.bot);
+    return {
+      name: policy.bot,
+      file: bot?.specRelativePath ?? "",
+      adapter: bot?.spec.runtime.adapter ?? "",
+      placement: bot?.spec.runtime.placement ?? null,
+      declared: policy.declared,
+      effectiveModel: policy.model,
+      policySource: policy.source,
+    };
+  });
+  const unresolved = rows.filter((row) => row.policySource === "unresolved").length;
+  if (json) {
+    process.stdout.write(
+      `${JSON.stringify(
+        {
+          ok: true,
+          fold: fold.root,
+          bots: rows,
+          summary: { bots: rows.length, unresolved },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  } else {
+    const lines = [
+      `Fold: ${fold.root} (${fold.bots.length} ${fold.bots.length === 1 ? "bot" : "bots"})`,
+    ];
+    for (const row of rows) {
+      const placement = row.placement ?? "-";
+      const effective = row.effectiveModel ?? "UNRESOLVED";
+      lines.push(
+        `BOT ${row.name} adapter=${row.adapter} placement=${placement} declared=${describePolicy(row.declared)} effective=${effective} source=${row.policySource}`,
+      );
+    }
+    lines.push(
+      `POLICY: ${rows.length - unresolved} resolved, ${unresolved} unresolved`,
+    );
+    process.stdout.write(`${lines.join("\n")}\n`);
+  }
+  return unresolved > 0 ? 1 : 0;
+}
+
+function promptLabel(diff: PromptDiff): string {
+  return diff.target === "charter" ? "charter" : `job/${diff.job ?? ""}`;
+}
+
+function printPromptDiffs(fold: Fold, adapterId: string, diffs: PromptDiff[], json: boolean): void {
+  const summary = {
+    total: diffs.length,
+    same: diffs.filter((diff) => diff.status === "same").length,
+    changed: diffs.filter((diff) => diff.status === "changed").length,
+    missingLive: diffs.filter((diff) => diff.status === "missing-live").length,
+    missingDesired: diffs.filter((diff) => diff.status === "missing-desired").length,
+  };
+  if (json) {
+    process.stdout.write(
+      `${JSON.stringify({ ok: true, fold: fold.root, adapter: adapterId, diffs, summary }, null, 2)}\n`,
+    );
+    return;
+  }
+  const lines = [
+    `Fold: ${fold.root} (${fold.bots.length} ${fold.bots.length === 1 ? "bot" : "bots"})`,
+  ];
+  for (const diff of diffs) {
+    lines.push(`PROMPT ${diff.bot} ${promptLabel(diff)} ${diff.declared} ${diff.status}`);
+    if (diff.patch !== null) {
+      for (const line of diff.patch.trimEnd().split("\n")) lines.push(`  ${line}`);
+    }
+  }
+  if (summary.changed === 0 && summary.missingLive === 0 && summary.missingDesired === 0) {
+    lines.push("No prompt drift.");
+  }
+  lines.push(
+    `PROMPTS: ${summary.same} same, ${summary.changed} changed, ${summary.missingLive} missing-live`,
+  );
+  process.stdout.write(`${lines.join("\n")}\n`);
+}
+
+function printRestore(result: RestoreResult, json: boolean): void {
+  if (json) {
+    process.stdout.write(`${JSON.stringify({ ok: true, ...result }, null, 2)}\n`);
+    return;
+  }
+  process.stdout.write(`RESTORED ${result.bot} from ${result.backup} by ${result.actor}\n`);
+}
+
+function printHistory(entries: HistoryEntry[], json: boolean): void {
+  if (json) {
+    process.stdout.write(`${JSON.stringify({ ok: true, entries }, null, 2)}\n`);
+    return;
+  }
+  if (entries.length === 0) {
+    process.stdout.write("No history.\n");
+    return;
+  }
+  for (const entry of entries) {
+    let what: string;
+    if (entry.action === "restore") {
+      what = `restore bot=${entry.bot ?? "-"} backup=${entry.backup ?? "-"}`;
+    } else {
+      const kinds = entry.actions.map((action) => action.kind).join(",");
+      what = `apply bots=${entry.changedBots.join(",")} actions=${kinds} backups=${entry.backups.length}`;
+    }
+    process.stdout.write(`${entry.timestamp} ${entry.actor} ${what}\n`);
+  }
+}
+
+function loadFoldOrExit(foldArg: string | undefined): Fold | number {
+  try {
+    return loadFold(foldArg ?? ".");
+  } catch (error) {
+    if (error instanceof FoldInputError) {
+      process.stderr.write(`charterfold: ${error.message}\n`);
+      return 2;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`charterfold: ${message}\n`);
+    return 2;
+  }
+}
+
 function createLocalAdapter(values: {
   adapter?: string;
   state?: string;
@@ -207,6 +354,14 @@ function createLocalAdapter(values: {
   return new LocalAdapter({ root: state, secretsDir: values["secrets-dir"] });
 }
 
+function unsupportedAdapterError(fold: Fold, adapter: LocalAdapter): string | null {
+  const unsupported = [...new Set(fold.bots.map((bot) => bot.spec.runtime.adapter))].filter(
+    (adapterId) => adapterId !== adapter.id,
+  );
+  if (unsupported.length === 0) return null;
+  return `unsupported adapter(s) for ${fold.bots.length === 1 ? "bot" : "bots"}: ${unsupported.sort().join(", ")}; available adapters: ${adapter.id}`;
+}
+
 async function run(argv: string[]): Promise<number> {
   let parsed;
   try {
@@ -220,6 +375,8 @@ async function run(argv: string[]): Promise<number> {
         adapter: { type: "string" },
         state: { type: "string" },
         "secrets-dir": { type: "string" },
+        bot: { type: "string" },
+        backup: { type: "string" },
       },
     });
   } catch (error) {
@@ -234,78 +391,151 @@ async function run(argv: string[]): Promise<number> {
     return 0;
   }
 
-  const [command, foldArg, ...rest] = positionals;
+  const [command, ...args] = positionals;
   if (command === undefined) {
     process.stderr.write(`charterfold: missing command\n\n${USAGE}\n`);
     return 2;
   }
-  if (command !== "validate" && command !== "plan" && command !== "apply") {
-    process.stderr.write(`charterfold: unknown command "${command}"\n\n${USAGE}\n`);
-    return 2;
-  }
-  if (foldArg !== undefined && rest.length > 0) {
-    process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
-    return 2;
-  }
 
-  let fold: Fold;
-  try {
-    fold = loadFold(foldArg ?? ".");
-  } catch (error) {
-    if (error instanceof FoldInputError) {
-      process.stderr.write(`charterfold: ${error.message}\n`);
+  if (command === "validate" || command === "list" || command === "plan" || command === "apply") {
+    if (args.length > 1) {
+      process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
       return 2;
     }
-    const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`charterfold: ${message}\n`);
-    return 2;
-  }
+    const fold = loadFoldOrExit(args[0]);
+    if (typeof fold === "number") return fold;
 
-  if (command === "validate") {
-    printValidation(fold, values.json);
-    return fold.ok ? 0 : 1;
-  }
+    if (command === "validate") {
+      printValidation(fold, values.json);
+      return fold.ok ? 0 : 1;
+    }
+    if (!fold.ok) {
+      printValidation(fold, values.json);
+      return 1;
+    }
+    if (command === "list") {
+      return printList(fold, values.json, resolveModelPolicies(fold));
+    }
 
-  if (!fold.ok) {
-    printValidation(fold, values.json);
-    return 1;
-  }
+    const adapter = createLocalAdapter(values);
+    if (typeof adapter === "string") {
+      process.stderr.write(`charterfold: ${adapter}\n`);
+      return 2;
+    }
+    const adapterError = unsupportedAdapterError(fold, adapter);
+    if (adapterError !== null) {
+      process.stderr.write(`charterfold: ${adapterError}\n`);
+      return 2;
+    }
 
-  const adapter = createLocalAdapter(values);
-  if (typeof adapter === "string") {
-    process.stderr.write(`charterfold: ${adapter}\n`);
-    return 2;
-  }
-
-  const unsupported = [...new Set(fold.bots.map((bot) => bot.spec.runtime.adapter))].filter(
-    (adapterId) => adapterId !== adapter.id,
-  );
-  if (unsupported.length > 0) {
-    process.stderr.write(
-      `charterfold: unsupported adapter(s) for ${fold.bots.length === 1 ? "bot" : "bots"}: ${unsupported.sort().join(", ")}; available adapters: ${adapter.id}\n`,
-    );
-    return 2;
-  }
-
-  try {
-    const snapshot = await adapter.inspect();
-    const actions = adapter.plan(fold, snapshot);
-    if (command === "plan") {
-      printPlan(fold, adapter.id, actions, values.json);
+    try {
+      const snapshot = await adapter.inspect();
+      const actions = adapter.plan(fold, snapshot);
+      if (command === "plan") {
+        printPlan(fold, adapter.id, actions, values.json);
+        return 0;
+      }
+      const result = await adapter.apply(fold, actions);
+      printApply(fold, adapter.id, actions, result, values.json);
       return 0;
-    }
-    const result = await adapter.apply(fold, actions);
-    printApply(fold, adapter.id, actions, result, values.json);
-    return 0;
-  } catch (error) {
-    if (error instanceof PlanError) {
-      process.stderr.write(`charterfold: ${error.message}\n`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`charterfold: ${message}\n`);
       return 2;
     }
-    const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`charterfold: ${message}\n`);
+  }
+
+  if (command === "prompt") {
+    const [subcommand, ...promptArgs] = args;
+    if (subcommand === undefined) {
+      process.stderr.write(`charterfold: missing prompt subcommand\n\n${USAGE}\n`);
+      return 2;
+    }
+    if (subcommand === "diff") {
+      if (promptArgs.length > 1) {
+        process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
+        return 2;
+      }
+      const fold = loadFoldOrExit(promptArgs[0]);
+      if (typeof fold === "number") return fold;
+      if (!fold.ok) {
+        printValidation(fold, values.json);
+        return 1;
+      }
+      const adapter = createLocalAdapter(values);
+      if (typeof adapter === "string") {
+        process.stderr.write(`charterfold: ${adapter}\n`);
+        return 2;
+      }
+      const adapterError = unsupportedAdapterError(fold, adapter);
+      if (adapterError !== null) {
+        process.stderr.write(`charterfold: ${adapterError}\n`);
+        return 2;
+      }
+      try {
+        const diffs = await diffPrompts(fold, adapter, { bot: values.bot });
+        printPromptDiffs(fold, adapter.id, diffs, values.json);
+        return 0;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        process.stderr.write(`charterfold: ${message}\n`);
+        return 2;
+      }
+    }
+    if (subcommand === "restore") {
+      if (promptArgs.length > 0) {
+        process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
+        return 2;
+      }
+      if (values.bot === undefined) {
+        process.stderr.write("charterfold: prompt restore requires --bot <name>\n");
+        return 2;
+      }
+      const adapter = createLocalAdapter(values);
+      if (typeof adapter === "string") {
+        process.stderr.write(`charterfold: ${adapter}\n`);
+        return 2;
+      }
+      try {
+        const result = await adapter.restoreBackup(values.bot, values.backup);
+        printRestore(result, values.json);
+        return 0;
+      } catch (error) {
+        if (error instanceof PlanError) {
+          process.stderr.write(`charterfold: ${error.message}\n`);
+          return 2;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        process.stderr.write(`charterfold: ${message}\n`);
+        return 2;
+      }
+    }
+    process.stderr.write(`charterfold: unknown prompt subcommand "${subcommand}"\n\n${USAGE}\n`);
     return 2;
   }
+
+  if (command === "history") {
+    if (args.length > 0) {
+      process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
+      return 2;
+    }
+    const adapter = createLocalAdapter(values);
+    if (typeof adapter === "string") {
+      process.stderr.write(`charterfold: ${adapter}\n`);
+      return 2;
+    }
+    try {
+      printHistory(adapter.listHistory(), values.json);
+      return 0;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`charterfold: ${message}\n`);
+      return 2;
+    }
+  }
+
+  process.stderr.write(`charterfold: unknown command "${command}"\n\n${USAGE}\n`);
+  return 2;
 }
 
 process.exitCode = await run(process.argv.slice(2));

@@ -72,15 +72,36 @@ monitoring:
 - `monitoring.staleRunMinutes` is an optional positive integer;
   `monitoring.alerts` is an optional list of non-empty strings.
 
+### Shared model policy
+
+`model-policy.yaml` at the fold root defines the `modelPolicy: shared` default:
+
+```yaml
+apiVersion: policy/v1alpha1
+kind: ModelPolicy
+shared:
+  model: provider/example-model
+```
+
+- `apiVersion` must be `policy/v1alpha1`; `kind` must be `ModelPolicy`;
+  `shared.model` is a required non-empty string.
+- When any bot uses `modelPolicy: shared`, the file is required
+  (`fold.shared-model-missing` if absent). Bots with an explicit `modelPolicy`
+  exception do not require it.
+- Effective policy per bot: explicit `{ model }` wins with source
+  `bot-exception`; `shared` resolves from `model-policy.yaml` with source
+  `shared`; without a shared policy it reports `unresolved`.
+
 ### Fold loading
 
 `loadFold(root)` discovers `bots/*.yaml` and `bots/*.yml` sorted by filename,
-parses each spec, resolves prompt references, and returns deterministic
-findings. Validation reports **all** findings rather than stopping at the first
-error. Finding codes are stable for tests and `--json` consumers. A missing
-`bots/` directory is an error (`fold.bots-missing`); an empty one is the warning
-`fold.no-bots`. Validation errors leave a spec out of `bots`; prompt
-confinement errors leave the bot loaded with a `null` resolved prompt path.
+parses each spec and optional `model-policy.yaml`, resolves prompt references,
+and returns deterministic findings. Validation reports **all** findings rather
+than stopping at the first error. Finding codes are stable for tests and
+`--json` consumers. A missing `bots/` directory is an error
+(`fold.bots-missing`); an empty one is the warning `fold.no-bots`. Validation
+errors leave a spec out of `bots`; prompt confinement errors leave the bot
+loaded with a `null` resolved prompt path.
 
 ## CLI contract
 
@@ -90,8 +111,12 @@ development; there is no build step for the CLI itself.
 
 ```
 charterfold validate [fold] [--json]
+charterfold list [fold] [--json]
 charterfold plan  [fold] [--adapter local] --state <dir> [--secrets-dir <dir>] [--json]
 charterfold apply [fold] [--adapter local] --state <dir> [--secrets-dir <dir>] [--json]
+charterfold prompt diff [fold] --state <dir> [--bot <name>] [--json]
+charterfold prompt restore --state <dir> --bot <name> [--backup <path>] [--json]
+charterfold history --state <dir> [--json]
 ```
 
 - `fold` defaults to `.`.
@@ -108,7 +133,20 @@ charterfold apply [fold] [--adapter local] --state <dir> [--secrets-dir <dir>] [
 - `apply` runs the same plan and then applies it explicitly. `--json` prints
   `{ ok, fold, adapter, actions, applied, changedBots, backups, summary }`.
   Backups are taken before any mutation and reported as paths relative to the
-  adapter state root.
+  adapter state root. Each non-empty apply appends a `history.jsonl` entry.
+- `list` prints each bot with adapter, placement, declared policy, effective
+  model and `policySource` (`shared`, `bot-exception`, or `unresolved`); `--json`
+  prints `{ ok, fold, bots, summary: { bots, unresolved } }`. Unresolved policy
+  exits `1`.
+- `prompt diff` compares desired prompt files with live runtime prompts and
+  prints unified patches for changed or missing prompts; `--json` returns
+  `{ ok, fold, adapter, diffs, summary: { total, same, changed, missingLive, missingDesired } }`.
+- `prompt restore` restores a bot's `state.json` and prompt files from a backup
+  under `backups/<bot>/` (latest by default; `--backup` takes a state-relative
+  path), leaves secrets alone, and records a `restore` history entry.
+- `history` prints local apply/restore entries (`timestamp`, `actor`, `action`,
+  `changedBots`, `actions`, `backups`, and optional `bot`/`backup`) as JSON or
+  human lines. It never includes secret values.
 - `--adapter` defaults to `local`; `--state` (or `CHARTERFOLD_STATE_DIR`) is
   required for the local adapter; `--secrets-dir` supplies source files for
   declared secret names. In v0 all bots in the fold must target the selected
@@ -119,7 +157,6 @@ Planned commands (separate issues):
 ```
 charterfold status [fold]                  # live state + drift summary
 charterfold watch [fold]                   # liveness, runs, drift checks
-charterfold prompt ...                     # diff/review versioned charters
 ```
 
 ## Adapter boundary
@@ -130,18 +167,21 @@ state, plans and findings; adapters never decide policy.
 ```ts
 interface Adapter {
   readonly id: string;
-  inspect(): Promise<RuntimeSnapshot>;                     // read-only
+  inspect(): Promise<RuntimeSnapshot>;                          // read-only
   plan(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[]; // pure
   apply(desired: Fold, actions: PlanAction[]): Promise<ApplyResult>; // explicit
   verify(desired: Fold): Promise<DriftFinding[]>;
+  readPrompt(bot: string, declared: string): Promise<string | null>;
 }
 ```
 
 The `local` reference adapter ships for development, tests, and self-hosting a
 single machine. Its state root contains `bots/<name>/state.json`,
 `bots/<name>/files/<declared prompt path>`, `bots/<name>/secrets/<name>` (files
-`0600` in a `0700` directory) and `backups/<name>/<timestamp>/` (old state and
-prompt files before mutation; secrets are not copied into backups). It tracks
+`0600` in a `0700` directory), `backups/<name>/<timestamp>/` (old state and
+prompt files before mutation; secrets are not copied into backups), and
+`history.jsonl` (mode `0600`; apply/restore audit entries with timestamp, actor,
+changed bots, action summaries and backup paths — no secret values). It tracks
 secret presence by name; content rotation detection is deferred (#10).
 
 A plan never mutates. An apply backs up state/prompt files before replacing
@@ -187,9 +227,12 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    Docker/SSH adapters ([#9](https://github.com/charterfold/charterfold/issues/9))
    and secret rotation ([#10](https://github.com/charterfold/charterfold/issues/10))
    are left undone.
-3. **Prompt + model governance** — versioned charters and job prompts, diffs and
-   rollback, shared model policy resolution, prompt agent with per-bot approval
-   ([#4](https://github.com/charterfold/charterfold/issues/4)).
+3. **Prompt + model governance** — shared/exception model policy resolution,
+   prompt diffs, backup restore, local change history, bot listing with effective
+   policy ([#4](https://github.com/charterfold/charterfold/issues/4)); the
+   review-gated bulk rewrite agent ([#13](https://github.com/charterfold/charterfold/issues/13))
+   and eval/smoke-run harness ([#14](https://github.com/charterfold/charterfold/issues/14))
+   are left undone.
 4. **Watch** — liveness, model/key consistency, stale-run and run-history checks,
    charter ↔ job-prompt drift alerts
    ([#5](https://github.com/charterfold/charterfold/issues/5)).
@@ -213,3 +256,5 @@ and not lost in PR prose:
 - [#8](https://github.com/charterfold/charterfold/issues/8) — live Orca runtime transport
 - [#9](https://github.com/charterfold/charterfold/issues/9) — Docker and SSH runtime adapters
 - [#10](https://github.com/charterfold/charterfold/issues/10) — secret content rotation detection
+- [#13](https://github.com/charterfold/charterfold/issues/13) — review-gated bulk rewrite agent
+- [#14](https://github.com/charterfold/charterfold/issues/14) — prompt evaluation and smoke-run harness

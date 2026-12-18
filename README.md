@@ -9,9 +9,10 @@ provisioning, versioned prompt and model governance, and operations monitoring
 built for long-running bots rather than one-off agents.
 
 **Status: pre-alpha.** The site, [design brief](docs/SPEC.md), v0 fold validation
-CLI, `plan`/`apply` with the `local` reference adapter, and the official Docker
-image are live; live Orca/Docker/SSH adapters, prompt governance, watch, and the
-console are next. Watch the repo or open an issue.
+CLI, `plan`/`apply` with the `local` reference adapter, model policy resolution,
+prompt diff/restore/history, and the official Docker image are live; live
+Orca/Docker/SSH adapters, the review-gated prompt agent, watch, the console, and
+provision templates are next. Watch the repo or open an issue.
 
 - Site: <https://charterfold.dev>
 - Issues: <https://github.com/charterfold/charterfold/issues>
@@ -58,9 +59,17 @@ npm run build
 npm run charterfold -- validate examples/examplebot
 npm run charterfold -- validate examples/localbot --json
 
+# List bots with effective model policy and source
+npm run charterfold -- list examples/localbot --json
+
 # Read-only plan and explicit apply with the local reference adapter
 npm run charterfold -- plan examples/localbot --adapter local --state /tmp/charterfold-state
 npm run charterfold -- apply examples/localbot --adapter local --state /tmp/charterfold-state --json
+
+# Inspect prompt drift, restore a backup, and view change history
+npm run charterfold -- prompt diff examples/localbot --state /tmp/charterfold-state
+npm run charterfold -- prompt restore --state /tmp/charterfold-state --bot localbot
+npm run charterfold -- history --state /tmp/charterfold-state
 ```
 
 `validate` exits `0` when valid (warnings allowed), `1` on validation errors,
@@ -73,7 +82,9 @@ The local adapter is the reference adapter for v0 — live Orca transport
 ([#10](https://github.com/charterfold/charterfold/issues/10)) are left undone.
 
 Bots are declared in `bots/<name>.yaml` with Markdown prompts under the fold
-root; the v0 schema is documented in [`docs/SPEC.md`](docs/SPEC.md).
+root and a shared `model-policy.yaml` (`modelPolicy: shared`, with optional
+per-bot `{ model }` exceptions); the v0 schema, CLI JSON shapes, and schema
+rules are documented in [`docs/SPEC.md`](docs/SPEC.md).
 
 ## Docker
 
@@ -164,8 +175,8 @@ and `Social / README banner — 1280×400`):
 
 ```
 docs/SPEC.md             v0 design brief and contracts
-packages/core/           @charterfold/core — spec schema, fold loader, validation, adapters
-packages/cli/            charterfold CLI — validate, plan, apply
+packages/core/           @charterfold/core — spec schema, fold loader, policy, prompt diff, adapters
+packages/cli/            charterfold CLI — validate, list, plan, apply, prompt, history
 examples/examplebot/     Fictional example fold (orca adapter spec)
 examples/localbot/       Fictional example fold for the local reference adapter
 Dockerfile               Node 26 runtime image (non-root, /state volume default)

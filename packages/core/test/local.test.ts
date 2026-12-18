@@ -16,6 +16,11 @@ import { loadFold, LocalAdapter, PlanError } from "../src/index.ts";
 const SOUL = "# Charter\n";
 const JOB = "# Job\n";
 const SECRET_VALUE = "super-secret-value-123";
+const MODEL_POLICY = `apiVersion: policy/v1alpha1
+kind: ModelPolicy
+shared:
+  model: provider/example-model
+`;
 
 function localSpec(
   name: string,
@@ -54,6 +59,7 @@ test("applies a fold, secures secrets, backs up changes, and converges to no-op"
   const stateRoot = mkdtempSync(path.join(os.tmpdir(), "charterfold-local-state-"));
   const secretsDir = mkdtempSync(path.join(os.tmpdir(), "charterfold-local-secrets-"));
   try {
+    writePrompt(foldRoot, "model-policy.yaml", MODEL_POLICY);
     writePrompt(foldRoot, "bots/examplebot.yaml", localSpec("examplebot", { secrets: ["provider-key"] }));
     writePrompt(foldRoot, "prompts/SOUL.md", SOUL);
     writePrompt(foldRoot, "prompts/daily-review.md", JOB);
@@ -173,6 +179,7 @@ test("rejects applying secrets without a source directory or missing source file
   const stateRoot2 = mkdtempSync(path.join(os.tmpdir(), "charterfold-local-state-"));
   const emptySecretsDir = mkdtempSync(path.join(os.tmpdir(), "charterfold-local-secrets-"));
   try {
+    writePrompt(foldRoot, "model-policy.yaml", MODEL_POLICY);
     writePrompt(foldRoot, "bots/examplebot.yaml", localSpec("examplebot", { secrets: ["provider-key"] }));
     writePrompt(foldRoot, "prompts/SOUL.md", SOUL);
     writePrompt(foldRoot, "prompts/daily-review.md", JOB);

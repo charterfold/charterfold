@@ -1,9 +1,10 @@
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { parseDocument } from "yaml";
 import { compareFindings } from "./findings.ts";
+import { MODEL_POLICY_FILENAME, parseModelPolicy } from "./policy.ts";
 import { parseBotSpec } from "./spec.ts";
-import type { Finding, Fold, LoadedBot, ResolvedPrompt } from "./types.ts";
+import type { Finding, Fold, LoadedBot, ResolvedPrompt, SharedModelPolicy } from "./types.ts";
 import { compareText, isOutside } from "./util.ts";
 
 export class FoldInputError extends Error {
@@ -292,13 +293,80 @@ export function loadFold(rootInput: string): Fold {
     });
   }
 
+  let sharedModelPolicy: SharedModelPolicy | undefined;
+  const policyFile = path.join(root, MODEL_POLICY_FILENAME);
+  if (existsSync(policyFile)) {
+    let source: string | undefined;
+    try {
+      source = readFileSync(policyFile, "utf8");
+    } catch (error) {
+      findings.push({
+        code: "policy.read-error",
+        severity: "error",
+        field: MODEL_POLICY_FILENAME,
+        message: `Cannot read ${MODEL_POLICY_FILENAME}: ${errorMessage(error)}`,
+      });
+    }
+    if (source !== undefined) {
+      let document: ReturnType<typeof parseDocument> | undefined;
+      try {
+        document = parseDocument(source, { strict: true });
+      } catch (error) {
+        findings.push({
+          code: "policy.yaml-error",
+          severity: "error",
+          field: MODEL_POLICY_FILENAME,
+          message: `Invalid YAML in ${MODEL_POLICY_FILENAME}: ${errorMessage(error)}`,
+        });
+      }
+      if (document !== undefined) {
+        if (document.errors.length > 0) {
+          for (const yamlError of document.errors) {
+            findings.push({
+              code: "policy.yaml-error",
+              severity: "error",
+              field: MODEL_POLICY_FILENAME,
+              message: `Invalid YAML in ${MODEL_POLICY_FILENAME}: ${yamlError.message}`,
+            });
+          }
+        } else {
+          let rawPolicy: unknown = undefined;
+          try {
+            rawPolicy = document.toJS();
+          } catch (error) {
+            findings.push({
+              code: "policy.yaml-error",
+              severity: "error",
+              field: MODEL_POLICY_FILENAME,
+              message: `Invalid YAML in ${MODEL_POLICY_FILENAME}: ${errorMessage(error)}`,
+            });
+          }
+          if (rawPolicy !== undefined) {
+            const parsedPolicy = parseModelPolicy(rawPolicy);
+            findings.push(...parsedPolicy.findings);
+            if (parsedPolicy.policy !== null) sharedModelPolicy = parsedPolicy.policy;
+          }
+        }
+      }
+    }
+  } else if (bots.some((bot) => bot.spec.modelPolicy === "shared")) {
+    findings.push({
+      code: "fold.shared-model-missing",
+      severity: "error",
+      field: "sharedModelPolicy",
+      message: `Bots use modelPolicy "shared" but ${MODEL_POLICY_FILENAME} is missing`,
+    });
+  }
+
   findings.sort(compareFindings);
 
-  return {
+  const fold: Fold = {
     root,
     botFiles: fileNames.map((name) => `bots/${name}`),
     bots,
     findings,
     ok: !findings.some((finding) => finding.severity === "error"),
   };
+  if (sharedModelPolicy !== undefined) fold.sharedModelPolicy = sharedModelPolicy;
+  return fold;
 }

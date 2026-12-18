@@ -8,6 +8,11 @@ import type { RuntimeSnapshot } from "../src/index.ts";
 
 const SOUL = "# Charter\n";
 const JOB = "# Job\n";
+const MODEL_POLICY = `apiVersion: policy/v1alpha1
+kind: ModelPolicy
+shared:
+  model: provider/example-model
+`;
 
 function localSpec(
   name: string,
@@ -38,7 +43,8 @@ prompts:
 function withFold(files: Record<string, string>, callback: (root: string) => void): void {
   const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-plan-"));
   try {
-    for (const [relative, content] of Object.entries(files)) {
+    const allFiles = { "model-policy.yaml": MODEL_POLICY, ...files };
+    for (const [relative, content] of Object.entries(allFiles)) {
       const target = path.join(root, relative);
       mkdirSync(path.dirname(target), { recursive: true });
       writeFileSync(target, content);

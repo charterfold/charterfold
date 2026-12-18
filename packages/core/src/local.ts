@@ -1,4 +1,5 @@
 import {
+  appendFileSync,
   chmodSync,
   cpSync,
   existsSync,
@@ -16,7 +17,9 @@ import type {
   Adapter,
   ApplyResult,
   DriftFinding,
+  HistoryEntry,
   PlanAction,
+  RestoreResult,
   RuntimeBot,
   RuntimeSnapshot,
 } from "./adapter.ts";
@@ -44,6 +47,7 @@ export interface LocalAdapterOptions {
   root: string;
   secretsDir?: string;
   clock?: () => Date;
+  actor?: string;
 }
 
 function errorMessage(error: unknown): string {
@@ -120,11 +124,13 @@ export class LocalAdapter implements Adapter {
   private readonly root: string;
   private readonly secretsDir: string | undefined;
   private readonly clock: () => Date;
+  private readonly actor: string;
 
   constructor(options: LocalAdapterOptions) {
     this.root = path.resolve(options.root);
     this.secretsDir = options.secretsDir ? path.resolve(options.secretsDir) : undefined;
     this.clock = options.clock ?? (() => new Date());
+    this.actor = options.actor ?? process.env.USER ?? "unknown";
   }
 
   async inspect(): Promise<RuntimeSnapshot> {
@@ -195,7 +201,8 @@ export class LocalAdapter implements Adapter {
       byBot.set(action.bot, list);
     }
 
-    const stamp = this.clock().toISOString().replace(/[:.]/g, "-");
+    const timestamp = this.clock().toISOString();
+    const stamp = timestamp.replace(/[:.]/g, "-");
     const backups: string[] = [];
     const changedBots = new Set<string>();
     let applied = 0;
@@ -349,12 +356,110 @@ export class LocalAdapter implements Adapter {
       changedBots.add(botName);
     }
 
-    return { applied, backups, changedBots: [...changedBots].sort(compareText) };
+    const sortedChanged = [...changedBots].sort(compareText);
+    this.appendHistory({
+      timestamp,
+      actor: this.actor,
+      action: "apply",
+      changedBots: sortedChanged,
+      actions: actionable,
+      backups,
+    });
+    return { applied, backups, changedBots: sortedChanged };
   }
 
   async verify(desired: Fold): Promise<DriftFinding[]> {
     const snapshot = await this.inspect();
     return driftFindings(this.plan(desired, snapshot));
+  }
+
+  async readPrompt(bot: string, declared: string): Promise<string | null> {
+    const botDir = path.join(this.root, "bots", bot);
+    if (!existsSync(botDir)) return null;
+    const target = storedFile(botDir, declared);
+    if (!existsSync(target) || !statSync(target).isFile()) return null;
+    return readFileSync(target, "utf8");
+  }
+
+  listHistory(): HistoryEntry[] {
+    const file = path.join(this.root, "history.jsonl");
+    if (!existsSync(file)) return [];
+    return readFileSync(file, "utf8")
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .map((line, index) => {
+        try {
+          return JSON.parse(line) as HistoryEntry;
+        } catch {
+          throw new Error(`Invalid history entry at line ${index + 1}`);
+        }
+      });
+  }
+
+  async restoreBackup(bot: string, backupRelative?: string): Promise<RestoreResult> {
+    const botBackupsRoot = path.join(this.root, "backups", bot);
+    if (!existsSync(botBackupsRoot)) {
+      throw new PlanError(`No backups found for bot "${bot}"`);
+    }
+
+    let backupRel: string;
+    if (backupRelative !== undefined) {
+      const candidate = path.resolve(this.root, backupRelative);
+      const relative = path.relative(botBackupsRoot, candidate);
+      if (isOutside(botBackupsRoot, candidate) || relative === "") {
+        throw new PlanError(`Backup path is outside backups for bot "${bot}"`);
+      }
+      if (!existsSync(candidate) || !statSync(candidate).isDirectory()) {
+        throw new PlanError(`Backup not found: ${backupRelative}`);
+      }
+      backupRel = path.relative(this.root, candidate).split(path.sep).join("/");
+    } else {
+      const directories = readdirSync(botBackupsRoot, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort(compareText);
+      if (directories.length === 0) {
+        throw new PlanError(`No backups found for bot "${bot}"`);
+      }
+      backupRel = path.posix.join("backups", bot, directories[directories.length - 1]);
+    }
+
+    const backupDir = path.join(this.root, backupRel);
+    const backupState = path.join(backupDir, "state.json");
+    if (!existsSync(backupState)) {
+      throw new PlanError(`Backup is missing state.json: ${backupRel}`);
+    }
+
+    const botDir = path.join(this.root, "bots", bot);
+    mkdirSync(botDir, { recursive: true, mode: 0o700 });
+    chmodSync(botDir, 0o700);
+    atomicWrite(path.join(botDir, "state.json"), readFileSync(backupState, "utf8"), 0o600);
+    const liveFiles = path.join(botDir, "files");
+    rmSync(liveFiles, { recursive: true, force: true });
+    const backupFiles = path.join(backupDir, "files");
+    if (existsSync(backupFiles)) {
+      cpSync(backupFiles, liveFiles, { recursive: true });
+    }
+
+    const timestamp = this.clock().toISOString();
+    this.appendHistory({
+      timestamp,
+      actor: this.actor,
+      action: "restore",
+      changedBots: [bot],
+      actions: [],
+      backups: [backupRel],
+      bot,
+      backup: backupRel,
+    });
+    return { bot, backup: backupRel, actor: this.actor, timestamp };
+  }
+
+  private appendHistory(entry: HistoryEntry): void {
+    const file = path.join(this.root, "history.jsonl");
+    mkdirSync(this.root, { recursive: true, mode: 0o700 });
+    appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    chmodSync(file, 0o600);
   }
 
   private backupBot(botName: string, stamp: string): string | null {

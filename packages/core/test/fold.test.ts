@@ -15,6 +15,11 @@ import { compareFindings, FoldInputError, loadFold } from "../src/index.ts";
 
 const SOUL = "# Charter\n";
 const JOB_PROMPT = "# Job\n";
+const MODEL_POLICY = `apiVersion: policy/v1alpha1
+kind: ModelPolicy
+shared:
+  model: provider/example-model
+`;
 
 function validSpec(name: string): string {
   return `apiVersion: bots/v1alpha1
@@ -42,7 +47,8 @@ monitoring:
 function withFold(files: Record<string, string>, callback: (root: string) => void): void {
   const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-core-"));
   try {
-    for (const [relative, content] of Object.entries(files)) {
+    const allFiles = { "model-policy.yaml": MODEL_POLICY, ...files };
+    for (const [relative, content] of Object.entries(allFiles)) {
       const target = path.join(root, relative);
       mkdirSync(path.dirname(target), { recursive: true });
       writeFileSync(target, content);

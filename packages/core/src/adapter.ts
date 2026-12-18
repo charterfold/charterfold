@@ -64,10 +64,29 @@ export interface DriftFinding {
   message: string;
 }
 
+export interface HistoryEntry {
+  timestamp: string;
+  actor: string;
+  action: "apply" | "restore";
+  changedBots: string[];
+  actions: PlanAction[];
+  backups: string[];
+  bot?: string;
+  backup?: string;
+}
+
+export interface RestoreResult {
+  bot: string;
+  backup: string;
+  actor: string;
+  timestamp: string;
+}
+
 export interface Adapter {
   readonly id: string;
   inspect(): Promise<RuntimeSnapshot>;
   plan(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[];
   apply(desired: Fold, actions: PlanAction[]): Promise<ApplyResult>;
   verify(desired: Fold): Promise<DriftFinding[]>;
+  readPrompt(bot: string, declared: string): Promise<string | null>;
 }

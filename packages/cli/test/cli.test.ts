@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -24,6 +32,10 @@ function withInvalidFold(callback: (root: string) => void): void {
     mkdirSync(path.join(root, "prompts"), { recursive: true });
     writeFileSync(path.join(root, "prompts", "SOUL.md"), "# Charter\n");
     writeFileSync(path.join(root, "prompts", "daily-review.md"), "# Job\n");
+    writeFileSync(
+      path.join(root, "model-policy.yaml"),
+      "apiVersion: policy/v1alpha1\nkind: ModelPolicy\nshared:\n  model: provider/example-model\n",
+    );
     writeFileSync(
       path.join(root, "bots", "brokenbot.yaml"),
       `apiVersion: bots/v1alpha1
@@ -74,6 +86,10 @@ function makeLocalFold(options: { secrets?: boolean } = {}) {
   mkdirSync(path.join(foldRoot, "bots"), { recursive: true });
   mkdirSync(path.join(foldRoot, "prompts"), { recursive: true });
   mkdirSync(secretsDir, { recursive: true });
+  writeFileSync(
+    path.join(foldRoot, "model-policy.yaml"),
+    "apiVersion: policy/v1alpha1\nkind: ModelPolicy\nshared:\n  model: provider/example-model\n",
+  );
   const secretsLine = options.secrets ? "  secrets:\n    - provider-key\n" : "";
   writeFileSync(
     path.join(foldRoot, "bots", "examplebot.yaml"),
@@ -355,6 +371,185 @@ test("plan and apply reject missing state, unsupported adapters, invalid folds, 
     } finally {
       missingSource.cleanup();
     }
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("list shows bots with effective model policy and source", () => {
+  const fixture = makeLocalFold();
+  try {
+    const json = runCli(["list", fixture.foldRoot, "--json"]);
+    assert.equal(json.status, 0);
+    const payload = JSON.parse(json.stdout);
+    assert.equal(payload.ok, true);
+    assert.deepEqual(payload.bots, [
+      {
+        name: "examplebot",
+        file: "bots/examplebot.yaml",
+        adapter: "local",
+        placement: "host:worker-1",
+        declared: "shared",
+        effectiveModel: "provider/example-model",
+        policySource: "shared",
+      },
+    ]);
+    assert.deepEqual(payload.summary, { bots: 1, unresolved: 0 });
+
+    const human = runCli(["list", fixture.foldRoot]);
+    assert.equal(human.status, 0);
+    assert.match(
+      human.stdout,
+      /BOT examplebot adapter=local placement=host:worker-1 declared=shared effective=provider\/example-model source=shared/,
+    );
+    assert.match(human.stdout, /POLICY: 1 resolved, 0 unresolved/);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("prompt diff, restore, and history expose reviewable changes without secrets", () => {
+  const fixture = makeLocalFold({ secrets: true });
+  try {
+    const initial = runCli([
+      "apply",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+    ]);
+    assert.equal(initial.status, 0);
+
+    const cleanDiff = runCli([
+      "prompt",
+      "diff",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+    ]);
+    assert.equal(cleanDiff.status, 0);
+    assert.match(cleanDiff.stdout, /PROMPT examplebot charter prompts\/SOUL\.md same/);
+    assert.match(cleanDiff.stdout, /No prompt drift\./);
+
+    writeFileSync(path.join(fixture.foldRoot, "prompts", "SOUL.md"), "# Charter changed\n");
+    const jsonDiff = runCli([
+      "prompt",
+      "diff",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--json",
+    ]);
+    assert.equal(jsonDiff.status, 0);
+    assert.equal(jsonDiff.stdout.includes(CLI_SECRET), false);
+    const diffPayload = JSON.parse(jsonDiff.stdout);
+    assert.equal(diffPayload.summary.changed, 1);
+    assert.equal(diffPayload.summary.same, 1);
+    const charterDiff = diffPayload.diffs.find(
+      (diff: { target: string }) => diff.target === "charter",
+    );
+    assert.equal(charterDiff.status, "changed");
+    assert.equal(charterDiff.patch.includes("+# Charter changed"), true);
+
+    const humanDiff = runCli([
+      "prompt",
+      "diff",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+    ]);
+    assert.equal(humanDiff.status, 0);
+    assert.match(humanDiff.stdout, /PROMPT examplebot charter prompts\/SOUL\.md changed/);
+    assert.match(humanDiff.stdout, /\+# Charter changed/);
+
+    const updated = runCli([
+      "apply",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+    ]);
+    assert.equal(updated.status, 0);
+    assert.match(updated.stdout, /APPLIED: 1 action, 1 bot, 1 backup/);
+    assert.equal(updated.stdout.includes(CLI_SECRET), false);
+
+    const restore = runCli([
+      "prompt",
+      "restore",
+      "--state",
+      fixture.stateRoot,
+      "--bot",
+      "examplebot",
+      "--json",
+    ]);
+    assert.equal(restore.status, 0);
+    assert.equal(restore.stdout.includes(CLI_SECRET), false);
+    const restorePayload = JSON.parse(restore.stdout);
+    assert.equal(restorePayload.ok, true);
+    assert.equal(restorePayload.bot, "examplebot");
+    assert.match(restorePayload.backup, /^backups\/examplebot\//);
+    const stateSoul = path.join(
+      fixture.stateRoot,
+      "bots",
+      "examplebot",
+      "files",
+      "prompts",
+      "SOUL.md",
+    );
+    assert.equal(readFileSync(stateSoul, "utf8"), "# Charter\n");
+
+    const history = runCli(["history", "--state", fixture.stateRoot, "--json"]);
+    assert.equal(history.status, 0);
+    assert.equal(history.stdout.includes(CLI_SECRET), false);
+    const historyPayload = JSON.parse(history.stdout);
+    assert.equal(historyPayload.entries.length, 3);
+    assert.equal(historyPayload.entries[2].action, "restore");
+    assert.equal(historyPayload.entries[2].bot, "examplebot");
+    assert.equal(typeof historyPayload.entries[0].actor, "string");
+
+    const historyHuman = runCli(["history", "--state", fixture.stateRoot]);
+    assert.equal(historyHuman.status, 0);
+    assert.match(historyHuman.stdout, /restore bot=examplebot backup=backups\/examplebot\//);
+
+    const missingBot = runCli(["prompt", "restore", "--state", fixture.stateRoot]);
+    assert.equal(missingBot.status, 2);
+    assert.match(missingBot.stderr, /requires --bot/);
+
+    const unknownBot = runCli([
+      "prompt",
+      "diff",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--bot",
+      "nobody",
+    ]);
+    assert.equal(unknownBot.status, 2);
+    assert.match(unknownBot.stderr, /Bot "nobody" not found/);
+
+    const badBackup = runCli([
+      "prompt",
+      "restore",
+      "--state",
+      fixture.stateRoot,
+      "--bot",
+      "examplebot",
+      "--backup",
+      "backups/examplebot/missing",
+    ]);
+    assert.equal(badBackup.status, 2);
+    assert.match(badBackup.stderr, /Backup not found/);
+    assert.doesNotMatch(badBackup.stderr, /\n\s+at /);
+
+    const historyNoState = runCli(["history"]);
+    assert.equal(historyNoState.status, 2);
+    assert.match(historyNoState.stderr, /requires --state/);
+
+    const badPromptSubcommand = runCli(["prompt", "bogus"]);
+    assert.equal(badPromptSubcommand.status, 2);
+    assert.match(badPromptSubcommand.stderr, /unknown prompt subcommand "bogus"/);
   } finally {
     fixture.cleanup();
   }

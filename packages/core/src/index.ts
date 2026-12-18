@@ -3,18 +3,32 @@ export { compareFindings } from "./findings.ts";
 export { FoldInputError, loadFold } from "./fold.ts";
 export { LocalAdapter } from "./local.ts";
 export { driftFindings, hashPrompt, PlanError, planFold } from "./plan.ts";
+export {
+  MODEL_POLICY_FILENAME,
+  parseModelPolicy,
+  resolveModelPolicies,
+} from "./policy.ts";
+export { diffPrompts } from "./prompt.ts";
 export { parseBotSpec } from "./spec.ts";
 export type {
   Adapter,
   ApplyResult,
   DriftFinding,
+  HistoryEntry,
   PlanAction,
+  RestoreResult,
   RuntimeBot,
   RuntimeJob,
   RuntimePrompt,
   RuntimeSnapshot,
 } from "./adapter.ts";
 export type { LocalAdapterOptions } from "./local.ts";
+export type {
+  EffectiveModelPolicy,
+  ModelPolicySource,
+  ParsedModelPolicy,
+} from "./policy.ts";
+export type { PromptDiff, PromptDiffOptions, PromptTarget } from "./prompt.ts";
 export type {
   BotJobSpec,
   BotSpec,
@@ -25,4 +39,5 @@ export type {
   LoadedJob,
   ModelPolicy,
   ResolvedPrompt,
+  SharedModelPolicy,
 } from "./types.ts";

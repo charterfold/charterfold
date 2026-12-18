@@ -32,8 +32,8 @@ const concepts = [
 ];
 
 const roadmap = [
-  { phase: "Now", items: ["Name, org, domain", "Public landing + docs scaffold", "Design brief", "Core spec + fold validation", "Adapter contract + local plan/apply"] },
-  { phase: "MVP", items: ["Official Docker image (GHCR)", "Docker/SSH + Orca adapters", "Prompt library + shared model policy", "Liveness, runs + drift monitors"] },
+  { phase: "Now", items: ["Name, org, domain", "Public landing + docs scaffold", "Design brief", "Core spec + fold validation", "Adapter contract + local plan/apply", "Model policy + prompt diff/restore", "Official Docker image (GHCR)"] },
+  { phase: "MVP", items: ["Docker/SSH + Orca adapters", "Review-gated bulk prompt agent", "Liveness, runs + drift monitors"] },
   { phase: "Later", items: ["GitOps reconciliation", "Prompt evals + smoke runs", "Kubernetes adapter", "Cost & budget alerts"] },
 ];
 
@@ -97,7 +97,7 @@ export default function App() {
             </div>
             <div className="status-row">
               <span className="badge">Pre-alpha</span>
-              <span>Core + local plan/apply underway · MIT</span>
+              <span>Plan/apply + prompt diff/restore live · MIT</span>
             </div>
           </div>
           <aside className="hero-panel" aria-label="Charterfold at a glance">
@@ -175,9 +175,10 @@ export default function App() {
             <h2>Small vocabulary, clear boundaries.</h2>
             <p className="prose">
               Charterfold keeps desired state in{" "}
-              <code>bots/&lt;name&gt;.yaml</code> plus plain Markdown prompts, and reconciles it
-              against live runtimes through a small adapter interface. The console and CLI speak the
-              same HTTP API, so an agent can drive it too.
+              <code>bots/&lt;name&gt;.yaml</code>, a shared <code>model-policy.yaml</code>, and
+              plain Markdown prompts, then reconciles it against live runtimes through a small
+              adapter interface. The console and CLI speak the same HTTP API, so an agent can drive
+              it too.
             </p>
           </div>
 

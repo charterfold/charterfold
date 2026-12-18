@@ -62,10 +62,15 @@ export interface LoadedBot {
   };
 }
 
+export interface SharedModelPolicy {
+  model: string;
+}
+
 export interface Fold {
   root: string;
   botFiles: string[];
   bots: LoadedBot[];
   findings: Finding[];
   ok: boolean;
+  sharedModelPolicy?: SharedModelPolicy;
 }

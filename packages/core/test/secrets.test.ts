@@ -24,6 +24,10 @@ function loadWith(secretsLine: string) {
     mkdirSync(path.join(root, "bots"), { recursive: true });
     mkdirSync(path.join(root, "prompts"), { recursive: true });
     writeFileSync(path.join(root, "prompts", "SOUL.md"), "# Charter\n");
+    writeFileSync(
+      path.join(root, "model-policy.yaml"),
+      "apiVersion: policy/v1alpha1\nkind: ModelPolicy\nshared:\n  model: provider/example-model\n",
+    );
     writeFileSync(path.join(root, "bots", "examplebot.yaml"), spec(secretsLine));
     return loadFold(root);
   } finally {
