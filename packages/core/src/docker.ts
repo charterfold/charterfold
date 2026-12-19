@@ -15,11 +15,12 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { stringify } from "yaml";
-import type { Adapter, ApplyResult, DriftFinding, HistoryEntry, PlanAction, RestoreResult, RuntimeBot, RuntimeJob, RuntimeProvisioningSnapshot, RuntimeSnapshot, WatchBotSignals, WatchKeyStatus, WatchRun, WatchSignals } from "./adapter.ts";
+import type { Adapter, ApplyResult, DriftFinding, HistoryEntry, PlanAction, RestoreResult, RuntimeBot, RuntimeJob, RuntimeProvisioningSnapshot, RuntimeSnapshot, WatchSignals } from "./adapter.ts";
 import { resolveAgentConfigForBot } from "./agent-config.ts";
 import { writeFileInPlace } from "./inplace.ts";
 import { mcpRuntimeConfigForBot } from "./mcp.ts";
 import { driftFindings, hashPrompt, hashSecret, PlanError, planFold } from "./plan.ts";
+import { readWatchSignalsFile } from "./signals.ts";
 import type { SecretStatusRow } from "./local.ts";
 import { secretScopeFor } from "./secrets.ts";
 import type { BotJobSpec, Fold, JobPrecheckSpec, LoadedBot, McpRuntimeConfig, ModelPolicy, RuntimeAgentConfig, RuntimePortSpec, RuntimeSecretBinding, RuntimeVolumeSpec } from "./types.ts";
@@ -482,70 +483,8 @@ function runtimeSummaryChanges(
 }
 
 export function sanitizeSignalsFile(file: string, adapterId: string): WatchSignals {
-  if (!existsSync(file)) return { adapter: adapterId, bots: [] };
-  let raw: unknown;
-  try {
-    raw = JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    throw new Error("Invalid watch signals file: signals.json is not valid JSON");
-  }
-  if (!isRecord(raw) || !Array.isArray(raw.bots)) {
-    throw new Error("Invalid watch signals file: expected a bots array");
-  }
-  const bots: WatchBotSignals[] = raw.bots.map((entry, index) => {
-    if (!isRecord(entry) || typeof entry.name !== "string" || typeof entry.alive !== "boolean") {
-      throw new Error(`Invalid watch signals entry at bots[${index}]`);
-    }
-    const signal: WatchBotSignals = { name: entry.name, alive: entry.alive };
-    if (entry.lastHeartbeatAt === null || typeof entry.lastHeartbeatAt === "string") {
-      signal.lastHeartbeatAt = entry.lastHeartbeatAt as string | null;
-    }
-    if (entry.model === null || typeof entry.model === "string") {
-      signal.model = entry.model as string | null;
-    }
-    if (entry.keys !== undefined) {
-      if (
-        !Array.isArray(entry.keys) ||
-        !entry.keys.every(
-          (key) => isRecord(key) && typeof key.name === "string" && typeof key.present === "boolean",
-        )
-      ) {
-        throw new Error(`Invalid watch signals keys at bots[${index}]`);
-      }
-      signal.keys = entry.keys.map((key) => ({
-        name: (key as WatchKeyStatus).name,
-        present: (key as WatchKeyStatus).present,
-      }));
-    }
-    if (entry.runs !== undefined) {
-      if (!Array.isArray(entry.runs)) {
-        throw new Error(`Invalid watch signals runs at bots[${index}]`);
-      }
-      signal.runs = entry.runs.map((run, runIndex) => {
-        if (
-          !isRecord(run) ||
-          typeof run.id !== "string" ||
-          typeof run.startedAt !== "string" ||
-          (run.status !== "success" && run.status !== "failed" && run.status !== "running")
-        ) {
-          throw new Error(`Invalid watch signals run at bots[${index}].runs[${runIndex}]`);
-        }
-        const parsed: WatchRun = {
-          id: run.id,
-          startedAt: run.startedAt,
-          status: run.status,
-        };
-        if (typeof run.job === "string") parsed.job = run.job;
-        if (run.finishedAt === null || typeof run.finishedAt === "string") {
-          parsed.finishedAt = run.finishedAt as string | null;
-        }
-        return parsed;
-      });
-    }
-    return signal;
-  });
-  bots.sort((a, b) => compareText(a.name, b.name));
-  return { adapter: adapterId, bots };
+  const signals = readWatchSignalsFile(file, adapterId);
+  return signals ?? { adapter: adapterId, bots: [] };
 }
 
 /**

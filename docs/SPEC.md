@@ -791,7 +791,8 @@ atomically replaces the scoped file preserving `0600`/`0700`. Missing sources
 are errors at plan/apply time (reported separately by `secrets` status).
 
 `signals()` reads an optional `<state>/watch.json` fixture for the local
-reference adapter:
+reference adapter; Docker (`signals.json`) and Orca (`signals.json` fixture or
+injected runner) sanitize the same live signal contract:
 
 ```json
 {
@@ -805,8 +806,22 @@ reference adapter:
       "startedAt": "2026-12-18T15:00:00Z",
       "finishedAt": "2026-12-18T15:01:00Z",
       "status": "success"
-    }]
-  }]
+    }],
+    "container": {
+      "name": "localbot-runtime",
+      "running": true,
+      "bots": ["localbot"],
+      "isolation": "ok",
+      "ports": [{ "bind": "192.0.2.10", "publish": 6700, "target": 6700, "protocol": "tcp", "listening": true }],
+      "mounts": [{ "source": "/srv/localbot/data", "target": "/home/node/.orca", "readOnly": false }],
+      "secretModes": [{ "dir": "/run/secrets", "dirMode": "700", "files": [{ "name": "provider_key", "mode": "600" }] }]
+    },
+    "automations": [{ "name": "daily-review", "id": "auto-1", "enabled": true }],
+    "modelCatalog": ["provider/example-model"],
+    "agentConfigModel": "provider/example-model",
+    "owner": { "homeChat": true, "avatar": true }
+  }],
+  "errors": [{ "code": "runner-failed", "bot": "localbot", "message": "container inspector exited 1" }]
 }
 ```
 
@@ -829,18 +844,60 @@ deterministic against `fold`, runtime snapshot, watch signals, drift findings,
 and `now`. Each `WatchCheck` has an `id` and returns structured `WatchFinding`s
 with severity `error` or `warning`, sorted errors-first by bot/code/message.
 
+Live signal contract (`WatchSignals`): per-bot `alive`, optional `model`,
+`keys` (presence booleans only), `runs`, `container` (`name`, `running`,
+`bots`, `isolation: ok|multi-bot`, `ports` with bind/publish/target/protocol/
+`listening`, `mounts` with source/target/`readOnly`, `secretModes` directory/
+file modes), `automations` (name/id/enabled/ownerOverride), `modelCatalog`,
+`agentConfigModel`, and `owner` (`homeChat`/`avatar` booleans), plus top-level
+`errors` for partial/failed providers. Sanitizers keep only known fields and
+statuses — never secret values, key contents, prompt contents or extra fields.
+Missing signal sections and provider errors degrade to warnings, never crashes
+or blocking; CLI/API wrap thrown signal providers into a `watch.signal-error`
+warning.
+
 - **liveness** — missing signal warns `watch.liveness-unknown`; `alive: false`
   errors `watch.unhealthy`.
+- **container** — missing container signal warns
+  `watch.container-signal-missing`; not running errors
+  `watch.container-not-running`; multiple bots/isolation error
+  `watch.multi-bot-container`; missing port/mount/secret-mode sections with
+  configured resources warn `watch.port-signal-missing`,
+  `watch.mount-signal-missing`, `watch.secret-mode-signal-missing`; missing or
+  mismatched ports error `watch.port-mismatch`; unlistening ports error
+  `watch.port-not-bound`; missing mounts error `watch.mount-missing`, source
+  mismatch `watch.mount-mismatch`, read-only violations `watch.mount-unsafe`;
+  unsafe secret directory/file modes error `watch.secret-mode-unsafe` and
+  missing binding files error `watch.secret-file-missing`.
 - **model-keys** — unresolved policy errors `watch.policy-unresolved`; observed
   runtime model differing from the resolved policy errors `watch.model-mismatch`;
-  declared secret names missing from stored secrets or marked absent in signals
-  error `watch.key-missing` (names only — never values).
+  missing model catalog/agent-config model visits warn
+  `watch.model-catalog-signal-missing`/`watch.agent-config-signal-missing`;
+  policy or job models absent from the catalog error `watch.model-not-in-catalog`;
+  agent config model mismatch errors `watch.agent-config-model-mismatch`;
+  missing key-presence signals warn `watch.key-signal-missing`; declared secret
+  names missing from stored secrets or marked absent error `watch.key-missing`
+  (names only — never values).
+- **owner-artifacts** — missing owner signals warn `watch.owner-signal-missing`;
+  missing avatar/home chat warn `watch.avatar-missing` / `watch.home-chat-missing`.
+- **automations** — missing automation list warns
+  `watch.automation-signal-missing`; missing job automation errors
+  `watch.automation-missing`; unexpectedly disabled automation errors
+  `watch.automation-disabled`; owner-overridden automation warns
+  `watch.automation-owner-overridden`.
 - **run-history** — for bots with `monitoring.staleRunMinutes`, missing/empty
   runs warn `watch.no-run-history`, invalid timestamps warn
   `watch.invalid-run-history`, latest failed run errors `watch.last-run-failed`,
   and age past the threshold errors `watch.stale-run`.
+- **signal-errors** — provider `errors` become deterministic
+  `watch.signal-error` warnings containing codes/statuses only.
 - **drift** — adapter `verify` findings (`drift.*`) are surfaced as error
   findings, covering charter/job prompt drift and missing/extra runtime state.
+
+`charterfold status`/`watch`, `GET /api/watch` and the console surface these
+findings/alerts; Docker/Orca live providers sanitize runner/fixture signals via
+the same contract, and fake-runner/fixture tests cover healthy behavior, every
+failure mode, missing signals, invalid timestamps and redaction.
 
 Alert dispatch (`dispatchAlerts`) targets error findings for each bot's
 `monitoring.alerts`: `webhook:<name>` entries either log dry-run lines or POST a

@@ -196,6 +196,59 @@ export interface WatchKeyStatus {
   present: boolean;
 }
 
+export interface WatchPortBinding {
+  bind?: string;
+  publish: number;
+  target: number;
+  protocol?: "tcp" | "udp";
+  listening: boolean;
+}
+
+export interface WatchMountStatus {
+  source: string;
+  target: string;
+  readOnly: boolean;
+}
+
+export interface WatchSecretFileMode {
+  name: string;
+  mode: string;
+}
+
+export interface WatchSecretModeSummary {
+  dir: string;
+  dirMode?: string;
+  files: WatchSecretFileMode[];
+}
+
+export interface WatchContainerSignal {
+  name?: string;
+  running: boolean;
+  bots?: string[];
+  isolation?: "ok" | "multi-bot";
+  ports?: WatchPortBinding[];
+  mounts?: WatchMountStatus[];
+  secretModes?: WatchSecretModeSummary[];
+}
+
+export interface WatchAutomationSignal {
+  name: string;
+  id?: string;
+  enabled?: boolean;
+  ownerOverride?: boolean;
+}
+
+export interface WatchOwnerSignal {
+  homeChat: boolean;
+  avatar: boolean;
+}
+
+export interface WatchSignalError {
+  bot?: string;
+  code: string;
+  message: string;
+}
+
 export interface WatchRun {
   id: string;
   job?: string;
@@ -211,11 +264,17 @@ export interface WatchBotSignals {
   model?: string | null;
   keys?: WatchKeyStatus[];
   runs?: WatchRun[];
+  container?: WatchContainerSignal;
+  automations?: WatchAutomationSignal[];
+  modelCatalog?: string[];
+  agentConfigModel?: string | null;
+  owner?: WatchOwnerSignal;
 }
 
 export interface WatchSignals {
   adapter: string;
   bots: WatchBotSignals[];
+  errors?: WatchSignalError[];
 }
 
 export interface Adapter {

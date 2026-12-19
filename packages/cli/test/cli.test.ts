@@ -945,6 +945,23 @@ test("status and watch summarize checks and dispatch dry-run alerts", () => {
               status: "success",
             },
           ],
+          container: {
+            name: "examplebot-runtime",
+            running: true,
+            bots: ["examplebot"],
+            isolation: "ok",
+            secretModes: [
+              {
+                dir: "/run/secrets",
+                dirMode: "700",
+                files: [{ name: "provider-key", mode: "600" }],
+              },
+            ],
+          },
+          automations: [{ name: "daily-review", id: "auto-1", enabled: true }],
+          modelCatalog: ["provider/example-model"],
+          agentConfigModel: "provider/example-model",
+          owner: { homeChat: true, avatar: true },
         },
       ],
     };

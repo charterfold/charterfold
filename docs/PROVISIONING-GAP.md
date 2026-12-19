@@ -102,7 +102,7 @@ placeholders only):
 | Container policy/network | `runtime.placement` string only | Ports/bind/parity, hostname/instance ID, restart, shm/memory caps, user, serve flags, health/preflight |
 | Mounts/environment | None in Bot spec | Config/workspaces/home/secret/skills/data mounts, read-only flags, non-secret env vars |
 | Secret injection/wrappers | Local file copies only | Mounted secret path conventions, file→env-at-startup, on-demand CLI/git credential wrappers, deploy-key env |
-| Live watch signals | Pure checks over fixture signals/`watch.json` | Container running, port bind, automation/run history, model catalog consistency, secret modes, isolation |
+| Live watch signals | Live signal contract + pure checks over local/Docker/Orca sanitized fixtures/providers (container/ports/mounts/secret modes/keys/catalog/owner/automations/runs) with warning degradation (#27) | Time-series/hosted alerting remain non-goals; fixture runner coverage |
 | Migration/adoption | Read-only snapshot adoption preview + confirm/override-gated fold import with backups/history and no-op plan (#28) | Live owner UI actions remain external; adoption does not mutate containers/secrets |
 
 ## Capability gaps in detail

@@ -116,11 +116,17 @@ message here.
   actor, changed bots, action summaries and backup paths — never secret values.
 - **Watch checks are pure and signals are sanitized.** `runWatchChecks` is
   deterministic against fold/snapshot/signals/drift/`now`, errors sort before
-  warnings, and messages contain only secret/key *names* and statuses. The local
-  adapter's `signals()` reads optional `<state>/watch.json` and drops unknown
-  fields (key values, tokens, run outputs). Alert dispatch defaults to dry-run
-  logging for `webhook:<name>`, supports `--send-alerts` webhook POSTs with a
-  timeout, and swallows sink failures — never throw or block watch runs.
+  warnings, and messages contain only secret/key/file names and statuses.
+  `signals.ts` sanitizes the live contract (`container` running/isolation/
+  ports/mounts/secret modes, `automations`, `modelCatalog`, `agentConfigModel`,
+  `owner`, `errors`) and drops unknown fields/values like key tokens or run
+  outputs; local `watch.json`, Docker `signals.json` and Orca providers share it.
+  Checks cover liveness/container/ports/mounts/secret modes/model+key/catalog/
+  agent-config consistency/owner artifacts/automations/run-history/signal
+  errors/drift; missing signals and failed providers degrade to warnings, never
+  crashes or blocks. Alert dispatch defaults to dry-run logging for
+  `webhook:<name>`, supports `--send-alerts` webhook POSTs with a timeout, and
+  swallows sink failures — never throw or block watch runs.
 - **Prompt paths are confined to the fold root.** Validation rejects absolute
   paths, `..` escapes and symlinks that resolve outside the fold.
 - **Review before apply.** Prompt/model changes are diffed and backed up before

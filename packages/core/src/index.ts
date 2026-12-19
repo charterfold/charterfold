@@ -112,14 +112,19 @@ export {
 export { parseRuntimeProvisioning } from "./runtime.ts";
 export { parseBotSpec } from "./spec.ts";
 export {
+  automationCheck,
+  containerCheck,
   DEFAULT_WATCH_CHECKS,
   dispatchAlerts,
   driftCheck,
   livenessCheck,
   modelKeyCheck,
+  ownerCheck,
   runHistoryCheck,
   runWatchChecks,
+  signalErrorCheck,
 } from "./watch.ts";
+export { readWatchSignalsFile, sanitizeWatchSignals } from "./signals.ts";
 export type {
   Adapter,
   ApplyResult,
@@ -138,9 +143,17 @@ export type {
   RuntimePrompt,
   RuntimeSecret,
   RuntimeSnapshot,
+  WatchAutomationSignal,
   WatchBotSignals,
+  WatchContainerSignal,
   WatchKeyStatus,
+  WatchMountStatus,
+  WatchOwnerSignal,
+  WatchPortBinding,
   WatchRun,
+  WatchSecretFileMode,
+  WatchSecretModeSummary,
+  WatchSignalError,
   WatchSignals,
 } from "./adapter.ts";
 export type { LocalAdapterOptions, SecretStatusRow } from "./local.ts";

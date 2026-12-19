@@ -653,7 +653,17 @@ async function handleRequest(
     }
 
     const snapshot = await adapter.inspect();
-    const signals = await adapter.signals();
+    let signals;
+    try {
+      signals = await adapter.signals();
+    } catch (error) {
+      const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
+      signals = {
+        adapter: adapter.id,
+        bots: [],
+        errors: [{ code: "signal-provider-failed", message }],
+      };
+    }
     const drift = await adapter.verify(fold);
     const now = new Date();
     const findings = runWatchChecks({ fold, snapshot, signals, drift, now });

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import {
+  DockerAdapter,
   dispatchAlerts,
   hashPrompt,
   loadFold,
@@ -113,6 +114,25 @@ function healthySignals(): WatchSignals {
             status: "success",
           },
         ],
+        container: {
+          name: "examplebot-runtime",
+          running: true,
+          bots: ["examplebot"],
+          isolation: "ok",
+          ports: [],
+          mounts: [],
+          secretModes: [
+            {
+              dir: "/run/secrets",
+              dirMode: "700",
+              files: [{ name: "provider-key", mode: "600" }],
+            },
+          ],
+        },
+        automations: [{ name: "daily-review", id: "auto-1", enabled: true }],
+        modelCatalog: ["provider/example-model"],
+        agentConfigModel: "provider/example-model",
+        owner: { homeChat: true, avatar: true },
       },
     ],
   };
@@ -168,6 +188,25 @@ test("reports liveness, model, key, stale-run, and drift findings deterministica
                 status: "failed",
               },
             ],
+            container: {
+              name: "examplebot-runtime",
+              running: false,
+              bots: ["examplebot"],
+              isolation: "ok",
+              ports: [],
+              mounts: [],
+              secretModes: [
+                {
+                  dir: "/run/secrets",
+                  dirMode: "700",
+                  files: [{ name: "provider-key", mode: "600" }],
+                },
+              ],
+            },
+            automations: [{ name: "daily-review", id: "auto-1", enabled: true }],
+            modelCatalog: ["provider/example-model"],
+            agentConfigModel: "provider/other-model",
+            owner: { homeChat: true, avatar: true },
           },
         ],
       };
@@ -355,6 +394,382 @@ test("dispatches webhook alerts in dry-run and safely handles failing or hanging
       assert.equal(skipped[0].status, "skipped");
     },
   );
+});
+
+const RICH_SPEC = `apiVersion: bots/v1alpha1
+kind: Bot
+metadata:
+  name: examplebot
+runtime:
+  adapter: local
+  placement: host:worker-1
+  secrets:
+    - provider-key
+  ports:
+    - bind: 192.0.2.10
+      publish: 6700
+      target: 6700
+      protocol: tcp
+  volumes:
+    - type: bind
+      source: /srv/examplebot/data
+      target: /home/node/.orca
+  secretBindings:
+    - secret: provider-key
+      targetDir: /run/secrets
+      fileName: provider_key
+      readOnly: true
+      consumer: env-at-startup
+      envName: PROVIDER_API_KEY
+modelPolicy: shared
+prompts:
+  charter: prompts/SOUL.md
+  jobs:
+    - name: daily-review
+      schedule: "0 10 * * *"
+      prompt: prompts/daily-review.md
+monitoring:
+  staleRunMinutes: 60
+  alerts: [webhook:ops]
+`;
+
+function richSignals(): WatchSignals {
+  return {
+    adapter: "local",
+    bots: [
+      {
+        name: "examplebot",
+        alive: true,
+        model: "provider/example-model",
+        keys: [{ name: "provider-key", present: true }],
+        runs: [
+          {
+            id: "run-1",
+            job: "daily-review",
+            startedAt: "2026-12-18T15:00:00Z",
+            finishedAt: "2026-12-18T15:01:00Z",
+            status: "success",
+          },
+        ],
+        container: {
+          name: "examplebot-runtime",
+          running: true,
+          bots: ["examplebot"],
+          isolation: "ok",
+          ports: [
+            {
+              bind: "192.0.2.10",
+              publish: 6700,
+              target: 6700,
+              protocol: "tcp",
+              listening: true,
+            },
+          ],
+          mounts: [
+            {
+              source: "/srv/examplebot/data",
+              target: "/home/node/.orca",
+              readOnly: false,
+            },
+            {
+              source: "secret:provider-key",
+              target: "/run/secrets/provider_key",
+              readOnly: true,
+            },
+          ],
+          secretModes: [
+            {
+              dir: "/run/secrets",
+              dirMode: "700",
+              files: [{ name: "provider_key", mode: "600" }],
+            },
+          ],
+        },
+        automations: [{ name: "daily-review", id: "auto-1", enabled: true }],
+        modelCatalog: ["provider/example-model"],
+        agentConfigModel: "provider/example-model",
+        owner: { homeChat: true, avatar: true },
+      },
+    ],
+  };
+}
+
+test("reports no findings for rich healthy container, port, mount, secret, owner, and automation signals", () => {
+  withFold(
+    {
+      "model-policy.yaml": POLICY,
+      "bots/examplebot.yaml": RICH_SPEC,
+      "prompts/SOUL.md": SOUL,
+      "prompts/daily-review.md": JOB,
+    },
+    (root) => {
+      const fold = loadFold(root);
+      assert.equal(fold.ok, true);
+      const findings = runWatchChecks({
+        fold,
+        snapshot: healthySnapshot(),
+        signals: richSignals(),
+        drift: [],
+        now: new Date("2026-12-18T16:00:00Z"),
+      });
+      assert.deepEqual(findings, []);
+    },
+  );
+});
+
+test("reports container, port, mount, secret-mode, owner, automation, catalog, and invalid-run findings without secrets", () => {
+  withFold(
+    {
+      "model-policy.yaml": POLICY,
+      "bots/examplebot.yaml": RICH_SPEC,
+      "prompts/SOUL.md": SOUL,
+      "prompts/daily-review.md": JOB,
+    },
+    (root) => {
+      const fold = loadFold(root);
+      const signals = richSignals();
+      const bot = signals.bots[0];
+      bot.container = {
+        ...bot.container!,
+        running: false,
+        bots: ["examplebot", "otherbot"],
+        isolation: "multi-bot",
+        ports: [
+          {
+            bind: "192.0.2.99",
+            publish: 6700,
+            target: 6700,
+            protocol: "tcp",
+            listening: true,
+          },
+        ],
+        mounts: [
+          {
+            source: "/srv/other/data",
+            target: "/home/node/.orca",
+            readOnly: false,
+          },
+          {
+            source: "secret:provider-key",
+            target: "/run/secrets/provider_key",
+            readOnly: false,
+          },
+        ],
+        secretModes: [
+          {
+            dir: "/run/secrets",
+            dirMode: "755",
+            files: [{ name: "provider_key", mode: "644" }],
+          },
+        ],
+      };
+      bot.modelCatalog = ["provider/other-model"];
+      bot.agentConfigModel = "provider/other-model";
+      bot.owner = { homeChat: false, avatar: false };
+      bot.automations = [{ name: "daily-review", id: "auto-1", enabled: false }];
+      const now = new Date("2026-12-18T16:00:00Z");
+      const findings = runWatchChecks({
+        fold,
+        snapshot: healthySnapshot(),
+        signals,
+        drift: [],
+        now,
+      });
+      const codes = new Set(findings.map((finding) => finding.code));
+      for (const code of [
+        "watch.container-not-running",
+        "watch.multi-bot-container",
+        "watch.port-mismatch",
+        "watch.mount-mismatch",
+        "watch.mount-unsafe",
+        "watch.secret-mode-unsafe",
+        "watch.model-not-in-catalog",
+        "watch.agent-config-model-mismatch",
+        "watch.home-chat-missing",
+        "watch.avatar-missing",
+        "watch.automation-disabled",
+      ]) {
+        assert.equal(codes.has(code), true, code);
+      }
+      assert.equal(
+        findings
+          .filter((finding) => finding.code === "watch.secret-mode-unsafe")
+          .length,
+        2,
+      );
+      assert.equal(
+        findings.some((finding) => finding.severity === "warning"),
+        true,
+      );
+      assert.equal(JSON.stringify(findings).includes("SECRET-VALUE"), false);
+
+      // Path/listening/secret-file/automation-missing failure modes.
+      const second = richSignals();
+      const secondBot = second.bots[0];
+      secondBot.container!.ports = [
+        {
+          bind: "192.0.2.10",
+          publish: 6700,
+          target: 6700,
+          protocol: "tcp",
+          listening: false,
+        },
+      ];
+      secondBot.container!.mounts = secondBot.container!.mounts!.filter(
+        (mount) => mount.target !== "/run/secrets/provider_key",
+      );
+      secondBot.container!.secretModes = [];
+      secondBot.automations = [];
+      secondBot.runs = [
+        { id: "run-bad", job: "daily-review", startedAt: "not-a-date", status: "success" },
+      ];
+      secondBot.modelCatalog = ["provider/example-model", "provider/job-model"];
+      const secondFindings = runWatchChecks({
+        fold,
+        snapshot: healthySnapshot(),
+        signals: second,
+        drift: [],
+        now,
+      });
+      const secondCodes = new Set(secondFindings.map((finding) => finding.code));
+      for (const code of [
+        "watch.port-not-bound",
+        "watch.mount-missing",
+        "watch.secret-file-missing",
+        "watch.automation-missing",
+        "watch.invalid-run-history",
+      ]) {
+        assert.equal(secondCodes.has(code), true, code);
+      }
+      const warning = secondFindings.find((finding) => finding.code === "watch.invalid-run-history");
+      assert.equal(warning?.severity, "warning");
+      assert.deepEqual(
+        runWatchChecks({ fold, snapshot: healthySnapshot(), signals: second, drift: [], now }),
+        secondFindings,
+      );
+    },
+  );
+});
+
+test("missing live signals and provider errors degrade to deterministic warnings", () => {
+  withFold(
+    {
+      "model-policy.yaml": POLICY,
+      "bots/examplebot.yaml": RICH_SPEC,
+      "prompts/SOUL.md": SOUL,
+      "prompts/daily-review.md": JOB,
+    },
+    (root) => {
+      const fold = loadFold(root);
+      const signals: WatchSignals = {
+        adapter: "local",
+        bots: [{ name: "examplebot", alive: true }],
+        errors: [
+          {
+            bot: "examplebot",
+            code: "runner-failed",
+            message: "container inspector exited 1",
+          },
+        ],
+      };
+      const findings = runWatchChecks({
+        fold,
+        snapshot: healthySnapshot(),
+        signals,
+        drift: [],
+        now: new Date("2026-12-18T16:00:00Z"),
+      });
+      assert.equal(findings.every((finding) => finding.severity === "warning"), true);
+      const codes = new Set(findings.map((finding) => finding.code));
+      for (const code of [
+        "watch.container-signal-missing",
+        "watch.model-catalog-signal-missing",
+        "watch.agent-config-signal-missing",
+        "watch.key-signal-missing",
+        "watch.owner-signal-missing",
+        "watch.automation-signal-missing",
+        "watch.signal-error",
+      ]) {
+        assert.equal(codes.has(code), true, code);
+      }
+      assert.equal(
+        findings.some((finding) => finding.message.includes("container inspector exited 1")),
+        true,
+      );
+      assert.deepEqual(findings, [...findings].sort((a, b) => {
+        if (a.severity !== b.severity) return a.severity === "error" ? -1 : 1;
+        return (
+          (a.bot < b.bot ? -1 : a.bot > b.bot ? 1 : 0) ||
+          (a.code < b.code ? -1 : a.code > b.code ? 1 : 0) ||
+          (a.message < b.message ? -1 : a.message > b.message ? 1 : 0)
+        );
+      }));
+    },
+  );
+});
+
+test("Docker/Orca signals fixture sanitizer keeps live contract fields and drops secret payloads", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-watch-docker-"));
+  try {
+    const CANARY = "SECRET-CANARY-VALUE";
+    writeFileSync(
+      path.join(root, "signals.json"),
+      JSON.stringify({
+        bots: [
+          {
+            name: "examplebot",
+            alive: true,
+            extra: CANARY,
+            container: {
+              name: "examplebot-runtime",
+              running: true,
+              bots: ["examplebot"],
+              isolation: "ok",
+              token: CANARY,
+              ports: [
+                { bind: "192.0.2.10", publish: 6700, target: 6700, protocol: "tcp", listening: true },
+              ],
+              mounts: [
+                { source: "/srv/examplebot/data", target: "/home/node/.orca", readOnly: false },
+              ],
+              secretModes: [
+                {
+                  dir: "/run/secrets",
+                  dirMode: "0700",
+                  secretValue: CANARY,
+                  files: [{ name: "provider_key", mode: 0o600, content: CANARY }],
+                },
+              ],
+            },
+            keys: [{ name: "provider-key", present: true, value: CANARY }],
+            automations: [{ name: "daily-review", id: "auto-1", enabled: true, prompt: CANARY }],
+            modelCatalog: ["provider/example-model"],
+            agentConfigModel: "provider/example-model",
+            owner: { homeChat: true, avatar: true, note: CANARY },
+            errors: undefined,
+          },
+        ],
+        errors: [{ code: "partial", bot: "examplebot", message: "some checks skipped", secret: CANARY }],
+      }),
+    );
+    const adapter = new DockerAdapter({ root });
+    const signals = await adapter.signals();
+    assert.equal(JSON.stringify(signals).includes(CANARY), false);
+    const bot = signals.bots[0];
+    assert.equal(bot.container?.name, "examplebot-runtime");
+    assert.equal(bot.container?.ports?.[0].listening, true);
+    assert.equal(bot.container?.mounts?.[0].readOnly, false);
+    assert.equal(bot.container?.secretModes?.[0].dirMode, "700");
+    assert.equal(bot.container?.secretModes?.[0].files[0].mode, "600");
+    assert.deepEqual(bot.automations, [{ name: "daily-review", id: "auto-1", enabled: true }]);
+    assert.deepEqual(bot.owner, { homeChat: true, avatar: true });
+    assert.equal(bot.modelCatalog?.[0], "provider/example-model");
+    assert.equal(bot.agentConfigModel, "provider/example-model");
+    assert.equal(signals.errors?.[0].code, "partial");
+    assert.equal("extra" in bot, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("LocalAdapter reads sanitized watch.json signals", async () => {
