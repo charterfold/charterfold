@@ -508,6 +508,110 @@ test("optional bearer token protects API routes while static console stays publi
   }
 });
 
+test("adopt API previews read-only, confirm-gates writes, preserves backups/history, and redacts secrets", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-api-adopt-"));
+  const sourceFold = path.join(root, "source");
+  const adoptedFold = path.join(root, "adopted");
+  const stateRoot = path.join(root, "state");
+  const secretsDir = path.join(root, "secrets");
+  const CANARY = "api-adopt-secret-canary-value";
+  const sourceSpec = SPEC.replace(
+    `  image:\n    recipe: example-runtime\n  ports:\n    - publish: 8787\n      target: 8787\n  secretBindings:\n    - secret: provider-key\n      targetDir: /run/secrets\n      fileName: provider_key\n      consumer: env-at-startup\n      envName: PROVIDER_API_KEY\n`,
+    "",
+  );
+  writeFile(sourceFold, "model-policy.yaml", POLICY);
+  writeFile(sourceFold, "mcp.yaml", `apiVersion: mcp/v1alpha1
+kind: McpConfig
+servers:
+  docs:
+    command: /opt/tools/docs-mcp
+    args: ["--stdio"]
+    env:
+      DOCS_TOKEN:
+        secret: provider-key
+      LOG_LEVEL:
+        value: info
+`);
+  writeFile(sourceFold, "bots/examplebot.yaml", sourceSpec);
+  writeFile(sourceFold, "prompts/SOUL.md", "# Charter\n");
+  writeFile(sourceFold, "prompts/daily-review.md", "# Job\n");
+  writeFile(secretsDir, "bots/examplebot/provider-key", CANARY);
+  const { LocalAdapter, loadFold } = await import("@charterfold/core");
+  const local = new LocalAdapter({ root: stateRoot, secretsDir, actor: "tester" });
+  const source = loadFold(sourceFold);
+  await local.apply(source, local.plan(source, await local.inspect()));
+  const handle = await startServer({ foldRoot: adoptedFold, stateRoot, secretsDir });
+  try {
+    const preview = await request(handle.base, "/api/adopt");
+    assert.equal(preview.status, 200);
+    assert.equal(preview.text.includes(CANARY), false);
+    assert.equal(preview.body.preview, true);
+    const report = preview.body.report as Record<string, unknown>;
+    assert.equal(report.ok, true);
+    assert.equal(report.requiresOverride, false);
+    assert.equal((report.summary as { bots: number }).bots, 1);
+    assert.equal(existsSync(adoptedFold), false);
+
+    const noConfirm = await request(handle.base, "/api/adopt", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(noConfirm.status, 400);
+    assert.match(String(noConfirm.body.error), /explicit confirmation/);
+    assert.equal(existsSync(adoptedFold), false);
+
+    const adopted = await request(handle.base, "/api/adopt", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true }),
+    });
+    assert.equal(adopted.status, 200);
+    assert.equal(adopted.text.includes(CANARY), false);
+    assert.equal(adopted.body.preview, false);
+    assert.equal((adopted.body.written as string[]).includes("bots/examplebot.yaml"), true);
+    assert.deepEqual(adopted.body.backups, []);
+    assert.equal(adopted.body.findings instanceof Array, true);
+    const fold = await request(handle.base, "/api/fold");
+    assert.equal(fold.status, 200);
+    assert.equal(fold.body.ok, true);
+    assert.equal(fold.text.includes(CANARY), false);
+    const plan = await request(handle.base, "/api/plan");
+    assert.equal((plan.body.summary as { changes: number }).changes, 0);
+    const again = await request(handle.base, "/api/adopt");
+    assert.equal(again.status, 200);
+    assert.equal(
+      (again.body.report as { summary: { changedFiles: number } }).summary.changedFiles,
+      0,
+    );
+
+    // Differing fold files require explicit override and create backups/history.
+    const botFile = path.join(adoptedFold, "bots", "examplebot.yaml");
+    writeFileSync(botFile, `${readFileSync(botFile, "utf8")}# local edit\n`);
+    const conflict = await request(handle.base, "/api/adopt", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true }),
+    });
+    assert.equal(conflict.status, 400);
+    assert.match(String(conflict.body.error), /override/);
+    const overridden = await request(handle.base, "/api/adopt", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true, override: true }),
+    });
+    assert.equal(overridden.status, 200);
+    assert.equal((overridden.body.backups as string[]).length, 1);
+    assert.equal(overridden.text.includes(CANARY), false);
+    const historyText = readFileSync(path.join(stateRoot, "history.jsonl"), "utf8");
+    assert.equal(historyText.includes(CANARY), false);
+    assert.match(historyText, /"action":"adopt"/);
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("job CRUD API lists, previews read-only, confirm-gates mutations, and backs up desired state", async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-api-jobs-"));
   const foldRoot = path.join(root, "fold");

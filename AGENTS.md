@@ -97,6 +97,18 @@ message here.
   target/SHA-256 hashes only — never prompt contents or secret values. API
   writes require `{"confirm": true}`; preview is read-only. Console editors must
   show review → confirm before saving.
+- **Adoption is preview-first and override-gated.** `adopt.ts` turns an adapter
+  snapshot + prompt contents into a redacted report (provisioning, secrets by
+  name/binding presence only, owner artifacts, automation IDs, unmappable
+  fields, conflicts) and proposed fold files. Writes require explicit
+  confirmation (`confirm: true`, CLI `--confirm` or `--preview`), refuse path
+  escapes/symlinks/`MEMORY.md` and error findings, require `override: true` to
+  replace differing fold files or claim owner-overridden automations, back up
+  old fold files under `<stateRoot>/fold-backups/`, append `adopt` history with
+  file paths/hashes only, preserve unknown/owner-owned files and existing bots
+  absent from the snapshot, and converge to a no-op plan for an accurate
+  snapshot. Adoption never mutates containers/data/secret mounts or extracts
+  secret values.
 - **Prompt restores and history are auditable and secret-free.** `prompt diff`
   compares desired vs live `readPrompt` content via SHA-256/patch; `prompt restore`
   only restores from `backups/<bot>/` (latest by default), never touches secrets,

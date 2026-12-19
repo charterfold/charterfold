@@ -5,10 +5,25 @@ import type {
   McpRuntimeConfig,
   ModelPolicy,
   RuntimeAgentConfig,
+  RuntimeContainerSpec,
+  RuntimeImageSpec,
+  RuntimePortSpec,
+  RuntimeSecretBinding,
+  RuntimeVolumeSpec,
 } from "./types.ts";
 
 export interface RuntimePrompt {
+  declared?: string;
   sha256: string | null;
+}
+
+export interface RuntimeProvisioningSnapshot {
+  image?: RuntimeImageSpec;
+  container?: RuntimeContainerSpec;
+  ports?: RuntimePortSpec[];
+  volumes?: RuntimeVolumeSpec[];
+  env?: Record<string, string>;
+  secretBindings?: RuntimeSecretBinding[];
 }
 
 export interface RuntimeJob {
@@ -59,6 +74,7 @@ export interface RuntimeBot {
   runtimeSpecSha256?: string | null;
   container?: RuntimeContainerInfo;
   owner?: RuntimeBotOwner;
+  provisioning?: RuntimeProvisioningSnapshot;
   prompts: {
     charter: RuntimePrompt;
     jobs: RuntimeJob[];
@@ -69,6 +85,7 @@ export interface RuntimeSnapshot {
   adapter: string;
   bots: RuntimeBot[];
   modelCatalog?: string[];
+  sharedModel?: string;
 }
 
 export interface OwnerAction {
@@ -142,7 +159,7 @@ export interface DriftFinding {
   message: string;
 }
 
-export type HistoryAction = "apply" | "restore" | "edit-model" | "edit-prompt" | "edit-job";
+export type HistoryAction = "apply" | "restore" | "edit-model" | "edit-prompt" | "edit-job" | "adopt";
 export type JobMutationAction = "create" | "update" | "delete";
 
 export interface HistoryEntry {
@@ -164,6 +181,7 @@ export interface HistoryEntry {
   changes?: string[];
   promptOldSha256?: string;
   promptNewSha256?: string;
+  files?: string[];
 }
 
 export interface RestoreResult {

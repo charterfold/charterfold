@@ -1,4 +1,24 @@
 export {
+  adoptFromAdapter,
+  adoptSnapshot,
+  previewAdoption,
+  previewAdoptionFromAdapter,
+} from "./adopt.ts";
+export type {
+  AdoptionBotReport,
+  AdoptionConflict,
+  AdoptionFileReport,
+  AdoptionFinding,
+  AdoptionJobReport,
+  AdoptionOptions,
+  AdoptionOwnerReport,
+  AdoptionPreviewOptions,
+  AdoptionReport,
+  AdoptionResult,
+  AdoptionSecretReport,
+  AdoptionUnmappable,
+} from "./adopt.ts";
+export {
   AGENT_CONFIG_PROFILES,
   agentConfigMetadataForBot,
   AgentConfigError,
@@ -113,6 +133,7 @@ export type {
   RuntimeBot,
   RuntimeBotOwner,
   RuntimeContainerInfo,
+  RuntimeProvisioningSnapshot,
   RuntimeJob,
   RuntimePrompt,
   RuntimeSecret,

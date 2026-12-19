@@ -15,14 +15,14 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { stringify } from "yaml";
-import type { Adapter, ApplyResult, DriftFinding, HistoryEntry, PlanAction, RestoreResult, RuntimeBot, RuntimeJob, RuntimeSnapshot, WatchBotSignals, WatchKeyStatus, WatchRun, WatchSignals } from "./adapter.ts";
+import type { Adapter, ApplyResult, DriftFinding, HistoryEntry, PlanAction, RestoreResult, RuntimeBot, RuntimeJob, RuntimeProvisioningSnapshot, RuntimeSnapshot, WatchBotSignals, WatchKeyStatus, WatchRun, WatchSignals } from "./adapter.ts";
 import { resolveAgentConfigForBot } from "./agent-config.ts";
 import { writeFileInPlace } from "./inplace.ts";
 import { mcpRuntimeConfigForBot } from "./mcp.ts";
 import { driftFindings, hashPrompt, hashSecret, PlanError, planFold } from "./plan.ts";
 import type { SecretStatusRow } from "./local.ts";
 import { secretScopeFor } from "./secrets.ts";
-import type { BotJobSpec, Fold, JobPrecheckSpec, LoadedBot, McpRuntimeConfig, ModelPolicy, RuntimeAgentConfig, RuntimeSecretBinding } from "./types.ts";
+import type { BotJobSpec, Fold, JobPrecheckSpec, LoadedBot, McpRuntimeConfig, ModelPolicy, RuntimeAgentConfig, RuntimePortSpec, RuntimeSecretBinding, RuntimeVolumeSpec } from "./types.ts";
 import { compareText, isOutside } from "./util.ts";
 
 export interface CommandResult {
@@ -115,6 +115,7 @@ interface DockerBotState {
   mcp?: McpRuntimeConfig;
   agentConfig?: RuntimeAgentConfig;
   runtimeSpec?: DockerRuntimeSummary;
+  sharedModel?: string;
 }
 
 export interface DockerAdapterOptions {
@@ -404,6 +405,68 @@ export function buildDockerRuntime(
   return { summary, compose, composeSha256: hashPrompt(compose), manifest };
 }
 
+function provisioningFromSummary(summary: DockerRuntimeSummary): RuntimeProvisioningSnapshot {
+  const containerRaw = summary.container;
+  const container: NonNullable<RuntimeProvisioningSnapshot["container"]> = {};
+  for (const key of ["name", "hostname", "instanceId", "user", "restart", "shmSize", "memoryMax", "memorySwapMax"] as const) {
+    const value = containerRaw[key];
+    if (typeof value === "string") {
+      (container as Record<string, unknown>)[key] = value;
+    }
+  }
+  if (Array.isArray(containerRaw.command)) {
+    const parts = containerRaw.command.filter((entry): entry is string => typeof entry === "string");
+    if (parts.length > 0) {
+      container.command = parts[0];
+      if (parts.length > 1) container.args = parts.slice(1);
+    }
+  }
+  const ports: RuntimePortSpec[] = [];
+  for (const port of summary.ports) {
+    const [address, protocolRaw] = port.split("/");
+    const protocol = protocolRaw === "udp" ? "udp" : "tcp";
+    const parts = address.split(":");
+    if (parts.length === 3) {
+      const publish = Number(parts[1]);
+      const target = Number(parts[2]);
+      if (Number.isInteger(publish) && Number.isInteger(target)) {
+        ports.push({ bind: parts[0], publish, target, protocol });
+      }
+    } else if (parts.length === 2) {
+      const publish = Number(parts[0]);
+      const target = Number(parts[1]);
+      if (Number.isInteger(publish) && Number.isInteger(target)) {
+        ports.push({ publish, target, protocol });
+      }
+    }
+  }
+  const volumes: RuntimeVolumeSpec[] = [];
+  for (const volume of summary.volumes) {
+    const readOnly = volume.endsWith(":ro");
+    const body = readOnly ? volume.slice(0, -3) : volume;
+    const parts = body.split(":");
+    if (parts.length >= 2) {
+      const source = parts[0];
+      const target = parts[1];
+      volumes.push({
+        type: source.startsWith("/") ? "bind" : "volume",
+        source,
+        target,
+        ...(readOnly ? { readOnly: true } : {}),
+      });
+    }
+  }
+  const provisioning: RuntimeProvisioningSnapshot = {
+    image: { recipe: "example-runtime", override: { base: summary.image } },
+    container,
+    ports,
+    volumes,
+    env: { ...summary.env },
+    secretBindings: summary.secretBindings.map((binding) => ({ ...binding })),
+  };
+  return provisioning;
+}
+
 function runtimeSummaryChanges(
   desired: DockerRuntimeSummary,
   live: DockerRuntimeSummary | undefined,
@@ -520,6 +583,8 @@ export class DockerAdapter implements Adapter {
       .map((entry) => entry.name)
       .sort(compareText);
     const bots: RuntimeBot[] = [];
+    let sharedModel: string | undefined;
+    let sharedModelConflict = false;
     for (const name of names) {
       const botDir = path.join(botsDir, name);
       const state = readState(botDir, name);
@@ -529,7 +594,7 @@ export class DockerAdapter implements Adapter {
           const runtimeJob: RuntimeJob = {
             name: job.name,
             schedule: job.schedule,
-            prompt: { sha256: storedPromptSha(botDir, job.prompt) },
+            prompt: { declared: job.prompt, sha256: storedPromptSha(botDir, job.prompt) },
           };
           if (job.timezone !== undefined) runtimeJob.timezone = job.timezone;
           if (job.agent !== undefined) runtimeJob.agent = job.agent;
@@ -556,10 +621,17 @@ export class DockerAdapter implements Adapter {
         modelPolicy: state.modelPolicy,
         secrets,
         prompts: {
-          charter: { sha256: storedPromptSha(botDir, state.charter) },
+          charter: { declared: state.charter, sha256: storedPromptSha(botDir, state.charter) },
           jobs,
         },
       };
+      if (state.sharedModel !== undefined) {
+        if (sharedModel === undefined) sharedModel = state.sharedModel;
+        else if (sharedModel !== state.sharedModel) sharedModelConflict = true;
+      }
+      if (state.runtimeSpec !== undefined) {
+        bot.provisioning = provisioningFromSummary(state.runtimeSpec);
+      }
       if (state.placement !== undefined) bot.placement = state.placement;
       if (state.mcp !== undefined) bot.mcp = state.mcp;
       if (state.agentConfig !== undefined) {
@@ -577,7 +649,9 @@ export class DockerAdapter implements Adapter {
           : null;
       bots.push(bot);
     }
-    return { adapter: this.id, bots };
+    const snapshot: RuntimeSnapshot = { adapter: this.id, bots };
+    if (sharedModel !== undefined && !sharedModelConflict) snapshot.sharedModel = sharedModel;
+    return snapshot;
   }
 
   plan(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[] {
@@ -885,6 +959,11 @@ export class DockerAdapter implements Adapter {
         }
       }
 
+      if (desired.sharedModelPolicy !== undefined) {
+        state.sharedModel = desired.sharedModelPolicy.model;
+      } else {
+        delete state.sharedModel;
+      }
       atomicWrite(path.join(botDir, "state.json"), `${JSON.stringify(state, null, 2)}\n`, 0o600);
       changedBots.add(botName);
       await this.remoteDeployBot(desiredBot, botName, botDir);

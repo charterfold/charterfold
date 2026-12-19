@@ -90,6 +90,7 @@ interface LocalBotState {
   jobs: LocalJobState[];
   mcp?: McpRuntimeConfig;
   agentConfig?: RuntimeAgentConfig;
+  sharedModel?: string;
 }
 
 const AGENT_CONFIG_FILENAME = "agent-config.json";
@@ -212,6 +213,8 @@ export class LocalAdapter implements Adapter {
       .sort(compareText);
 
     const bots: RuntimeBot[] = [];
+    let sharedModel: string | undefined;
+    let sharedModelConflict = false;
     for (const name of names) {
       const botDir = path.join(botsDir, name);
       const state = readState(botDir, name);
@@ -221,7 +224,7 @@ export class LocalAdapter implements Adapter {
           const runtimeJob: RuntimeJob = {
             name: job.name,
             schedule: job.schedule,
-            prompt: { sha256: storedPromptSha(botDir, job.prompt) },
+            prompt: { declared: job.prompt, sha256: storedPromptSha(botDir, job.prompt) },
           };
           if (job.timezone !== undefined) runtimeJob.timezone = job.timezone;
           if (job.agent !== undefined) runtimeJob.agent = job.agent;
@@ -248,10 +251,14 @@ export class LocalAdapter implements Adapter {
         modelPolicy: state.modelPolicy,
         secrets,
         prompts: {
-          charter: { sha256: storedPromptSha(botDir, state.charter) },
+          charter: { declared: state.charter, sha256: storedPromptSha(botDir, state.charter) },
           jobs,
         },
       };
+      if (state.sharedModel !== undefined) {
+        if (sharedModel === undefined) sharedModel = state.sharedModel;
+        else if (sharedModel !== state.sharedModel) sharedModelConflict = true;
+      }
       if (state.placement !== undefined) bot.placement = state.placement;
       if (state.mcp !== undefined) bot.mcp = state.mcp;
       if (state.agentConfig !== undefined) {
@@ -265,7 +272,9 @@ export class LocalAdapter implements Adapter {
       bots.push(bot);
     }
 
-    return { adapter: this.id, bots };
+    const snapshot: RuntimeSnapshot = { adapter: this.id, bots };
+    if (sharedModel !== undefined && !sharedModelConflict) snapshot.sharedModel = sharedModel;
+    return snapshot;
   }
 
   plan(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[] {
@@ -489,6 +498,11 @@ export class LocalAdapter implements Adapter {
         }
       }
 
+      if (desired.sharedModelPolicy !== undefined) {
+        state.sharedModel = desired.sharedModelPolicy.model;
+      } else {
+        delete state.sharedModel;
+      }
       atomicWrite(path.join(botDir, "state.json"), `${JSON.stringify(state, null, 2)}\n`, 0o600);
       changedBots.add(botName);
     }

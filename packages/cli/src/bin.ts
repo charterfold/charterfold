@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import { parseArgs } from "node:util";
 import {
+  adoptFromAdapter,
   agentConfigMetadataForBot,
   createJob,
   deleteJob,
@@ -16,6 +18,7 @@ import {
   LocalAdapter,
   OrcaAdapter,
   PlanError,
+  previewAdoptionFromAdapter,
   previewJobMutation,
   resolveJobModelPolicies,
   resolveMcpConfig,
@@ -24,6 +27,8 @@ import {
   updateJob,
 } from "@charterfold/core";
 import type {
+  AdoptionReport,
+  AdoptionResult,
   AlertDispatchResult,
   Finding,
   Fold,
@@ -56,6 +61,7 @@ Commands:
   jobs get [fold]                Read one job automation by --bot and --job
   jobs create|update|delete [fold]
                                  Preview/confirm per-job desired-state CRUD
+  adopt [fold]                   Preview/confirm adoption of a live runtime snapshot into a fold
   history                        Show the local change history
   status [fold]                  Summarize liveness, model/key, run, and drift checks
   watch [fold]                   Run watch checks and dispatch alerts (dry-run by default)
@@ -81,8 +87,10 @@ Options:
   --enabled <true|false>         Enable or disable the job
   --content <text>               New job prompt content (or --content-file <path>)
   --content-file <path>          Read new job prompt content from a file
-  --preview                      Print a read-only job mutation preview/diff
-  --confirm                      Explicitly confirm a jobs create/update/delete
+  --preview                      Print a read-only preview/diff (jobs, adopt)
+  --confirm                      Explicitly confirm a jobs create/update/delete or adopt write
+  --override                     Allow adoption to overwrite differing fold files/owner resources
+  --shared-model <model>         Shared model override for adoption when absent from snapshot
   --backup <path>                Backup path for prompt restore (default: latest)
   --now <iso>                    Check time for deterministic watch/status runs
   --send-alerts                  Actually send webhook alerts (default: dry-run)
@@ -588,6 +596,8 @@ interface JobsValues {
   confirm: boolean;
   json: boolean;
   state?: string;
+  override?: boolean;
+  "shared-model"?: string;
 }
 
 function buildJobFields(values: JobsValues, forCreate: boolean): JobPatch | string {
@@ -830,6 +840,47 @@ function runJobsCommand(
   return 2;
 }
 
+function printAdoptionReport(report: AdoptionReport, preview: boolean, json: boolean): void {
+  if (json) {
+    process.stdout.write(
+      `${JSON.stringify(
+        { ok: preview ? report.ok : true, preview, report },
+        null,
+        2,
+      )}\n`,
+    );
+    return;
+  }
+  const lines = [
+    `ADOPT ${report.adapter} bots=${report.summary.bots} files=${report.summary.files} changed=${report.summary.changedFiles} conflicts=${report.summary.conflicts} requiresOverride=${report.requiresOverride}`,
+  ];
+  for (const finding of report.findings) {
+    lines.push(`ADOPT-${finding.severity.toUpperCase()} ${finding.bot ?? "fold"} ${finding.path ?? finding.field ?? "-"} [${finding.code}] ${finding.message}`);
+  }
+  for (const file of report.files) {
+    lines.push(
+      `ADOPT-FILE ${file.path} kind=${file.kind} changed=${file.changed} exists=${file.exists} sha256:${file.sha256.slice(0, 12)}`,
+    );
+    if (file.patch !== null) {
+      for (const line of file.patch.trimEnd().split("\n")) lines.push(`  ${line}`);
+    }
+  }
+  if (report.files.length === 0) lines.push("No fold files proposed.");
+  process.stdout.write(`${lines.join("\n")}\n`);
+}
+
+function printAdoptionResult(result: AdoptionResult, json: boolean): void {
+  if (json) {
+    process.stdout.write(`${JSON.stringify({ ...result, ok: true, preview: false, report: result }, null, 2)}\n`);
+    return;
+  }
+  process.stdout.write(
+    `ADOPTED files=${result.written.length} backups=${result.backups.length}\n`,
+  );
+  for (const file of result.written) process.stdout.write(`WRITE ${file}\n`);
+  for (const backup of result.backups) process.stdout.write(`BACKUP ${backup}\n`);
+}
+
 function printHistory(entries: HistoryEntry[], json: boolean): void {
   if (json) {
     process.stdout.write(`${JSON.stringify({ ok: true, entries }, null, 2)}\n`);
@@ -849,6 +900,8 @@ function printHistory(entries: HistoryEntry[], json: boolean): void {
       what = `edit-prompt bot=${entry.bot ?? "-"} target=${entry.target ?? "-"}${entry.job ? `/${entry.job}` : ""} file=${entry.declared ?? "-"}`;
     } else if (entry.action === "edit-job") {
       what = `edit-job bot=${entry.bot ?? "-"} job=${entry.job ?? "-"} action=${entry.jobAction ?? "-"} changes=${(entry.changes ?? []).join(",") || "-"} file=${entry.declared ?? "-"} backups=${entry.backups.length}`;
+    } else if (entry.action === "adopt") {
+      what = `adopt bots=${entry.changedBots.join(",")} files=${(entry.files ?? []).join(",") || "-"} backups=${entry.backups.length}`;
     } else {
       const kinds = entry.actions.map((action) => action.kind).join(",");
       what = `apply bots=${entry.changedBots.join(",")} actions=${kinds} backups=${entry.backups.length}`;
@@ -885,6 +938,36 @@ function createLocalAdapter(values: {
     return "local adapter requires --state <dir> (or CHARTERFOLD_STATE_DIR)";
   }
   return new LocalAdapter({ root: state, secretsDir: values["secrets-dir"] });
+}
+
+function createAdoptionAdapter(values: {
+  adapter?: string;
+  state?: string;
+  "secrets-dir"?: string;
+}): LocalAdapter | DockerAdapter | OrcaAdapter | string {
+  const state = values.state ?? process.env.CHARTERFOLD_STATE_DIR;
+  if (state === undefined || state.trim() === "") {
+    return `${values.adapter ?? "local"} adapter requires --state <dir> (or CHARTERFOLD_STATE_DIR)`;
+  }
+  const adapterId = values.adapter ?? "local";
+  if (adapterId === "local") {
+    return new LocalAdapter({ root: state, secretsDir: values["secrets-dir"] });
+  }
+  if (adapterId === "docker" || adapterId === "ssh") {
+    return new DockerAdapter({
+      id: adapterId,
+      root: state,
+      secretsDir: values["secrets-dir"],
+      runner: new LocalCommandRunner(),
+      ...(process.env.CHARTERFOLD_REMOTE_RUNTIME_ROOT !== undefined
+        ? { remoteRoot: process.env.CHARTERFOLD_REMOTE_RUNTIME_ROOT }
+        : {}),
+    });
+  }
+  if (adapterId === "orca") {
+    return new OrcaAdapter({ root: state, runner: new LocalCommandRunner() });
+  }
+  return `adapter "${adapterId}" is not implemented; available adapters: local, docker, ssh, orca`;
 }
 
 function createAdapter(
@@ -958,6 +1041,8 @@ async function run(argv: string[]): Promise<number> {
         "send-alerts": { type: "boolean", default: false },
         confirm: { type: "boolean", default: false },
         preview: { type: "boolean", default: false },
+        override: { type: "boolean", default: false },
+        "shared-model": { type: "string" },
         job: { type: "string" },
         schedule: { type: "string" },
         prompt: { type: "string" },
@@ -999,6 +1084,50 @@ async function run(argv: string[]): Promise<number> {
 
   if (command === "jobs") {
     return runJobsCommand(args, values as JobsValues, values);
+  }
+
+  if (command === "adopt") {
+    if (args.length > 1) {
+      process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
+      return 2;
+    }
+    if (values.preview && values.confirm) {
+      process.stderr.write("charterfold: use either --preview or --confirm, not both\n");
+      return 2;
+    }
+    if (!values.confirm && !values.preview) {
+      process.stderr.write(
+        "charterfold: adopt requires --confirm to write (or --preview for read-only)\n",
+      );
+      return 2;
+    }
+    const foldRoot = path.resolve(args[0] ?? ".");
+    const adapter = createAdoptionAdapter(values);
+    if (typeof adapter === "string") {
+      process.stderr.write(`charterfold: ${adapter}\n`);
+      return 2;
+    }
+    const sharedOptions =
+      values["shared-model"] !== undefined ? { sharedModel: values["shared-model"] } : {};
+    try {
+      if (values.preview) {
+        const report = await previewAdoptionFromAdapter(foldRoot, adapter, sharedOptions);
+        printAdoptionReport(report, true, values.json);
+        return report.ok ? 0 : 1;
+      }
+      const result = await adoptFromAdapter(foldRoot, adapter, {
+        stateRoot: values.state as string,
+        confirm: true,
+        override: values.override === true,
+        ...sharedOptions,
+      });
+      printAdoptionResult(result, values.json);
+      return 0;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`charterfold: ${message}\n`);
+      return 2;
+    }
   }
 
   if (

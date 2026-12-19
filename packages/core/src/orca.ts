@@ -17,6 +17,7 @@ import type {
   PlanAction,
   RuntimeBot,
   RuntimeJob,
+  RuntimeProvisioningSnapshot,
   RuntimeSnapshot,
   WatchSignals,
 } from "./adapter.ts";
@@ -44,6 +45,7 @@ interface OrcaLocalState {
   placement?: string;
   modelPolicy: ModelPolicy;
   mcp?: McpRuntimeConfig;
+  sharedModel?: string;
 }
 
 interface ContainerEntry {
@@ -62,6 +64,8 @@ interface RuntimeInspectData {
   promptRoot: string;
   charterPrompt: string;
   promptFiles: string[];
+  sharedModel?: string;
+  provisioning?: RuntimeProvisioningSnapshot;
 }
 
 interface AutomationRecord {
@@ -154,6 +158,7 @@ export class OrcaAdapter implements Adapter {
     const containers = this.parseContainers(ps.stdout);
     const bots: RuntimeBot[] = [];
     let modelCatalog: string[] | undefined;
+    let sharedModel: string | undefined;
     for (const container of containers) {
       if (container.bots.length === 0) continue;
       const inspectResult = await this.runner.run("docker", ["inspect", container.name]);
@@ -198,7 +203,7 @@ export class OrcaAdapter implements Adapter {
         const job: RuntimeJob = {
           name,
           schedule: typeof automation.schedule === "string" ? automation.schedule : "",
-          prompt: { sha256: promptHashes.get(promptPath) ?? null },
+          prompt: { declared: promptPath, sha256: promptHashes.get(promptPath) ?? null },
         };
         if (typeof automation.timezone === "string") job.timezone = automation.timezone;
         if (typeof automation.agent === "string") job.agent = automation.agent;
@@ -230,13 +235,16 @@ export class OrcaAdapter implements Adapter {
       const charterSha = promptHashes.get(runtime.charterPrompt) ?? null;
       for (const botName of containerBots) {
         const local = this.readLocalState(botName);
+        if (sharedModel === undefined) {
+          sharedModel = runtime.sharedModel ?? local?.sharedModel;
+        }
         const bot: RuntimeBot = {
           name: botName,
           adapter: this.id,
           modelPolicy: local?.modelPolicy ?? "shared",
           secrets: [],
           prompts: {
-            charter: { sha256: charterSha },
+            charter: { declared: runtime.charterPrompt, sha256: charterSha },
             jobs,
           },
           container: {
@@ -256,6 +264,7 @@ export class OrcaAdapter implements Adapter {
         };
         if (local?.placement !== undefined) bot.placement = local.placement;
         if (local?.mcp !== undefined) bot.mcp = local.mcp;
+        if (runtime.provisioning !== undefined) bot.provisioning = runtime.provisioning;
         if (runtime.botName !== undefined) bot.alias = runtime.botName;
         if (agentConfigSha !== null) {
           bot.agentConfig = { profile: "opencode", sha256: agentConfigSha };
@@ -266,6 +275,7 @@ export class OrcaAdapter implements Adapter {
     bots.sort((a, b) => compareText(a.name, b.name));
     const snapshot: RuntimeSnapshot = { adapter: this.id, bots };
     if (modelCatalog !== undefined) snapshot.modelCatalog = modelCatalog;
+    if (sharedModel !== undefined) snapshot.sharedModel = sharedModel;
     return snapshot;
   }
 
@@ -713,6 +723,11 @@ export class OrcaAdapter implements Adapter {
       }
 
       if (stateChanged && state !== undefined) {
+        if (desired.sharedModelPolicy !== undefined) {
+          state.sharedModel = desired.sharedModelPolicy.model;
+        } else {
+          delete state.sharedModel;
+        }
         const stateFile = path.join(this.root, "bots", botName, "state.json");
         if (existsSync(stateFile) && mutationSeen) {
           const dir = ensureBackupDir();
@@ -1001,6 +1016,10 @@ export class OrcaAdapter implements Adapter {
     if (typeof bot.name === "string") data.botName = bot.name;
     if (modelCatalog !== undefined) data.modelCatalog = modelCatalog;
     if (Array.isArray(raw.runs)) data.runs = raw.runs;
+    if (typeof raw.sharedModel === "string") data.sharedModel = raw.sharedModel;
+    if (isRecord(raw.provisioning)) {
+      data.provisioning = raw.provisioning as unknown as RuntimeProvisioningSnapshot;
+    }
     return data;
   }
 

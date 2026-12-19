@@ -4,9 +4,11 @@ import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import path from "node:path";
 import {
+  adoptFromAdapter,
   agentConfigMetadataForBot,
   AgentConfigError,
   createJob,
+  previewAdoptionFromAdapter,
   deleteJob,
   diffPrompts,
   dispatchAlerts,
@@ -443,6 +445,42 @@ async function handleRequest(
       stateRoot: options.stateRoot,
     });
     sendJson(res, 200, { ok: true, ...result });
+    return;
+  }
+
+  if (pathname === "/api/adopt") {
+    const adapter = new LocalAdapter({
+      root: options.stateRoot,
+      secretsDir: options.secretsDir,
+    });
+    if (method === "GET") {
+      const report = await previewAdoptionFromAdapter(options.foldRoot, adapter);
+      sendJson(res, 200, { ok: true, preview: true, report });
+      return;
+    }
+    if (method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!isRecord(body)) throw new RequestError(400, "JSON object body is required");
+    if (body.confirm !== true) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Adopting requires explicit confirmation: send {"confirm": true}',
+      });
+      return;
+    }
+    if (body.sharedModel !== undefined && typeof body.sharedModel !== "string") {
+      throw new RequestError(400, "sharedModel must be a string");
+    }
+    const result = await adoptFromAdapter(options.foldRoot, adapter, {
+      stateRoot: options.stateRoot,
+      confirm: true,
+      override: body.override === true,
+      ...(typeof body.sharedModel === "string" ? { sharedModel: body.sharedModel } : {}),
+    });
+    sendJson(res, 200, { ...result, ok: true, preview: false });
     return;
   }
 

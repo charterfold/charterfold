@@ -1126,6 +1126,107 @@ test("status and watch summarize checks and dispatch dry-run alerts", () => {
   }
 });
 
+test("adopt CLI previews read-only, requires confirmation, adopts with history, and converges to no-op", () => {
+  const fixture = makeLocalFold({ secrets: true });
+  const adoptedRoot = path.join(path.dirname(fixture.foldRoot), "adopted");
+  try {
+    const applied = runCli([
+      "apply",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+    ]);
+    assert.equal(applied.status, 0, applied.stderr);
+
+    const noConfirm = runCli([
+      "adopt",
+      adoptedRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+    ]);
+    assert.equal(noConfirm.status, 2);
+    assert.match(noConfirm.stderr, /requires --confirm/);
+
+    const preview = runCli([
+      "adopt",
+      adoptedRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--preview",
+      "--json",
+    ]);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.equal(preview.stdout.includes(CLI_SECRET), false);
+    const previewPayload = JSON.parse(preview.stdout);
+    assert.equal(previewPayload.preview, true);
+    assert.equal(previewPayload.report.ok, true);
+    assert.equal(previewPayload.report.requiresOverride, false);
+    assert.equal(existsSync(adoptedRoot), false);
+
+    const adopted = runCli([
+      "adopt",
+      adoptedRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--confirm",
+      "--json",
+    ]);
+    assert.equal(adopted.status, 0, adopted.stderr);
+    assert.equal(adopted.stdout.includes(CLI_SECRET), false);
+    const adoptedPayload = JSON.parse(adopted.stdout);
+    assert.equal(adoptedPayload.ok, true);
+    assert.equal(adoptedPayload.preview, false);
+    assert.equal(adoptedPayload.written.includes("bots/examplebot.yaml"), true);
+    assert.equal(adoptedPayload.written.includes("model-policy.yaml"), true);
+    assert.equal(JSON.stringify(adoptedPayload.backups), "[]");
+    assert.equal(existsSync(path.join(adoptedRoot, "bots", "examplebot.yaml")), true);
+
+    const validate = runCli(["validate", adoptedRoot, "--json"]);
+    assert.equal(validate.status, 0);
+    assert.equal(JSON.parse(validate.stdout).ok, true);
+
+    const plan = runCli([
+      "plan",
+      adoptedRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--json",
+    ]);
+    assert.equal(plan.status, 0, plan.stderr);
+    assert.equal(JSON.parse(plan.stdout).summary.changes, 0);
+
+    const history = runCli(["history", "--state", fixture.stateRoot]);
+    assert.equal(history.status, 0);
+    assert.match(history.stdout, / adopt bots=examplebot files=/);
+
+    const again = runCli([
+      "adopt",
+      adoptedRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--preview",
+      "--json",
+    ]);
+    assert.equal(again.status, 0, again.stderr);
+    const againPayload = JSON.parse(again.stdout);
+    assert.equal(againPayload.report.summary.changedFiles, 0);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test("jobs CLI lists, previews, confirms, enables/disables, creates, and deletes automations", () => {
   const fixture = makeLocalFold({ secrets: true });
   try {

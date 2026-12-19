@@ -586,6 +586,87 @@ services:
       CHARTERFOLD_GIT_TOKEN_FILE: /run/secrets/github_token
 ```
 
+### Adoption / import
+
+`previewAdoption` / `previewAdoptionFromAdapter` and `adoptSnapshot` /
+`adoptFromAdapter` (`packages/core/src/adopt.ts`) turn an adapter runtime
+snapshot plus prompt contents read through `adapter.readPrompt` into a proposed
+fold or a safe write:
+
+- **Read-only preview** derives proposed files (`model-policy.yaml`,
+  `bots/<name>.yaml`, prompt files) from the snapshot: adapter/placement/bot
+  alias, image/container/ports/volumes/env/secret bindings (when exposed as
+  `bot.provisioning`), secret names and bindings (presence/status only, never
+  values), effective MCP servers with secret refs by name, per-job fields and
+  prompt paths, shared model policy, and prompt content hashes. Secret values
+  are never read or copied.
+- The report includes per-bot details, owner-artifact presence
+  (`botIdentity`/`avatar`/`homeChat`: present/pending/unknown), automation IDs
+  and churn notes, unmappable fields (e.g. `metadata.repo`,
+  `githubIdentity`, runtime provisioning when the snapshot lacks it), stable
+  findings/conflicts (`adopt.*` codes, errors sorted before warnings),
+  `requiresOverride`, file hashes/patches and summary counts. Findings cover
+  duplicate bots/jobs, missing/invalid/escaping prompts, bot-owned `MEMORY.md`
+  refusal, missing shared model, unknown MCP secret refs, invalid specs,
+  existing differing files, owner-overridden automations, inferred prompt paths
+  and preserved existing fold bots.
+- **Writing** requires explicit confirmation (`confirm: true`; CLI `--confirm`
+  or read-only `--preview`; API `POST {"confirm": true}`) and refuses when error
+  findings exist or when `requiresOverride` is true unless `override: true` is
+  passed. Differing existing fold files are backed up under
+  `<stateRoot>/fold-backups/<timestamp>/<path>` (`0600` files in `0700` dirs,
+  never under the fold) before atomic replacement preserving existing mode;
+  new files use `0644`. Unknown/owner-owned files and bots absent from the
+  snapshot are preserved (warning `adopt.preserved-existing-bot`); symlink/path
+  escapes are refused; `MEMORY.md` is never written. Each non-empty write
+  appends an `adopt` history entry with changed bots, written files and backup
+  paths — no prompt contents or secrets. Re-adopting an unchanged snapshot
+  writes nothing, creates no backups/history, and a `plan` immediately after
+  adoption reports no destructive changes (no-op for an accurate snapshot).
+  Adoption writes only fold desired state; it never mutates containers, data
+  mounts or secrets (adapter apply remains explicit).
+
+CLI and API:
+
+```
+charterfold adopt [fold] --state <dir> [--adapter <id>] [--secrets-dir <dir>]
+                  [--shared-model <model>] [--preview | --confirm] [--override] [--json]
+# preview --json: { ok, preview: true, report }
+# confirm --json: { ...result, ok: true, preview: false, report }
+
+GET  /api/adopt   -> { ok: true, preview: true, report }
+POST /api/adopt   -> requires {"confirm": true, "override"?: bool, "sharedModel"?: string}
+                     -> { ...result, ok: true, preview: false }
+```
+
+The server API currently adopts from its configured local adapter snapshot.
+Fictional preview excerpt:
+
+```json
+{
+  "ok": true,
+  "preview": true,
+  "report": {
+    "ok": true,
+    "adapter": "orca",
+    "bots": [
+      {
+        "name": "examplebot",
+        "alias": "examplebot-folder",
+        "ownerArtifacts": { "botIdentity": "present", "avatar": "pending", "homeChat": "present" },
+        "automationIds": { "daily-review": "auto-1" },
+        "secrets": [{ "name": "provider-key", "present": true, "bindings": [] }]
+      }
+    ],
+    "files": [{ "path": "bots/examplebot.yaml", "kind": "bot", "changed": true, "patch": "@@ ..." }],
+    "conflicts": [],
+    "findings": [{ "code": "adopt.automation-id", "severity": "warning", "message": "..." }],
+    "requiresOverride": false,
+    "summary": { "bots": 1, "files": 3, "changedFiles": 3, "conflicts": 0, "errors": 0, "warnings": 2 }
+  }
+}
+```
+
 ### Fold loading
 
 `loadFold(root)` discovers `bots/*.yaml` and `bots/*.yml` sorted by filename,
@@ -611,6 +692,7 @@ charterfold apply [fold] [--adapter local] --state <dir> [--secrets-dir <dir>] [
 charterfold prompt diff [fold] --state <dir> [--bot <name>] [--json]
 charterfold prompt restore --state <dir> --bot <name> [--backup <path>] [--json]
 charterfold jobs list|get|create|update|delete [fold] ... [--preview] [--confirm] [--state <dir>] [--json]
+charterfold adopt [fold] --state <dir> [--adapter <id>] [--shared-model <model>] [--preview|--confirm] [--override] [--json]
 charterfold history --state <dir> [--json]
 charterfold status [fold] --state <dir> [--now <iso>] [--json]
 charterfold watch [fold] --state <dir> [--now <iso>] [--send-alerts] [--json]
@@ -650,8 +732,9 @@ charterfold secrets [fold] --state <dir> [--secrets-dir <dir>] [--json]
 - `history` prints local apply/restore/edit entries (`timestamp`, `actor`,
   `action`, `changedBots`, `actions`, `backups`, and optional `bot`/`backup`/
   `model`/`target`/`job`/`declared`/`oldSha256`/`newSha256`/`jobAction`/
-  `changes`/`promptOldSha256`/`promptNewSha256`) as JSON or human lines. It
-  never includes secret values or prompt contents.
+  `changes`/`promptOldSha256`/`promptNewSha256`/`files`) as JSON or human lines.
+  It includes `adopt` and `edit-job` entries and never includes secret values or
+  prompt contents.
 - `status` runs the watch checks (liveness, model/key, run history, drift) and
   summarizes findings; `--json` prints
   `{ ok, fold, adapter, findings, summary: { bots, errors, warnings } }`.
@@ -789,6 +872,8 @@ GET  /api/jobs?bot=                       -> { ok, jobs (redacted), summary }
 GET  /api/job?bot=&job=                   -> { ok, job }
 POST /api/job/preview                     -> read-only job create/update/delete preview
 POST /api/job/create|update|delete        -> requires {"confirm": true}; per-job CRUD
+GET  /api/adopt                           -> read-only adoption report from adapter snapshot
+POST /api/adopt                           -> requires {"confirm": true}; writes adopted fold with backups/history
 ```
 
 - API responses are derived from core and never return secret values; fold
@@ -883,7 +968,9 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    ([#9](https://github.com/charterfold/charterfold/issues/9)); live Orca
    runtime transport with in-container automation ops, owner-action reporting,
    in-place config writes and model catalog validation
-   ([#8](https://github.com/charterfold/charterfold/issues/8)).
+   ([#8](https://github.com/charterfold/charterfold/issues/8)); read-only
+   adoption preview and confirm/override-gated fold import
+   ([#28](https://github.com/charterfold/charterfold/issues/28)).
 3. **Prompt + model governance** — shared/exception model policy resolution,
    prompt diffs, backup restore, local change history, bot listing with effective
    policy ([#4](https://github.com/charterfold/charterfold/issues/4)); manual
