@@ -54,7 +54,8 @@ monitoring:
 - `metadata.repo` and `metadata.githubIdentity` are optional non-empty strings.
 - `runtime.adapter` is a required non-empty identifier (`orca`, `docker`, `ssh`,
   `local`, …). `runtime.placement` is an optional non-empty string such as
-  `host:worker-1`.
+  `host:worker-1`; `runtime.botName` is an optional lowercase runtime bot-folder
+  alias (may differ from the Charterfold bot name).
 - `runtime.secrets` is an optional list of unique secret names
   (`[a-z0-9][a-z0-9._-]*`). Names reference secrets; values never live in the
   fold. Adapters read values from their configured secret source and write
@@ -439,6 +440,82 @@ Pinned bot runtime base recipes and thin per-bot derivations live under
   non-placeholder URLs, and exercises the entrypoint manifest without printing
   values.
 
+### Orca runtime adapter
+
+`OrcaAdapter` (`packages/core/src/orca.ts`, id `orca`) implements live Orca
+transport through an injected `CommandRunner`; tests use fake runners only and
+never touch a live host or real bot inventory.
+
+- **Inspect (read-only)**: lists containers via `docker ps` labels
+  (`charterfold.bot` or `charterfold.bots`), reads `docker inspect` for
+  container identity/running state, and runs `docker exec <container> orca
+  runtime inspect --json` for bot-folder alias, owner presence
+  (`avatar`/`homeChat`), model catalog, automations, runs, prompt files and
+  paths. It reads prompt/config files with `docker exec … cat` and captures
+  container identity, one-bot-per-container isolation (`ok`/`multi-bot`), alias,
+  prompt hashes, automation IDs/fields/owner-override flags, agent-config hash,
+  and run history. Secret values are never read or returned.
+- **Plan** reuses `planFold` with Orca live state: bot/runtime metadata, per-job
+  `create-job`/`update-job`/`remove-job` (enriched with expected `automationId`),
+  prompt sync, agent-config updates, and shared/exception model propagation to
+  the agent config and every automation. Secret file actions are filtered out
+  because Orca secret injection stays deployment-managed. Missing bots emit
+  `create-bot` plus an explicit `owner-action` pending; existing bots missing
+  avatar/home-chat emit owner-action pending entries; owner-overridden
+  automations and asset mismatches surface in `verify` drift. Plan is
+  read-only.
+- **Apply** validates the effective bot/job models against the container model
+  catalog first, then re-reads automations before each create/update/delete.
+  Duplicate names, missing targets, automation ID churn (expected ID differs
+  from live), and owner-overridden automations are refused with `PlanError`.
+  Automation CLI operations pass all job fields (`--bot`, `--name`, `--schedule`,
+  `--timezone`, `--agent`, `--model` with the effective model, `--effort`,
+  `--runs-in`, shell-free precheck flags, `--enabled`/`--disabled`,
+  `--prompt-file`). Agent config and prompt files are written **in place**
+  through `docker exec -i <container> tee <path>` (preserving bind-mount
+  inodes), with old content backed up under
+  `<stateRoot>/backups/<bot>/<timestamp>/` (`0600`/`0700`) before writing;
+  `MEMORY.md` (bot-owned) is never overwritten and prompt/config history entries
+  contain hashes only — no secrets or prompt contents. Owner-only actions
+  (bot/container creation, avatar, home-chat initialization) are reported as
+  pending/external in plan actions and `ownerActions` in apply results, never
+  faked; bot removal is an owner-only refusal. Apply appends `history.jsonl`
+  audit entries and returns backups/changed bots.
+- **Drift**: `verify` reports normal plan drift plus
+  `drift.container-not-running`, `drift.isolation` (multi-bot container),
+  `drift.bot-alias`, `drift.model-not-in-catalog`, and
+  `drift.owner-overridden`.
+- **CLI**: `plan`/`apply`/`status`/`watch` infer `orca` when the fold's bots use
+  `spec.runtime.adapter: orca` (or accept `--adapter orca`); `--state` supplies
+  the local history/backups/state root. `secrets` remains deployment-managed for
+  Orca. `signals()` reads an optional `<state>/signals.json` fixture sanitized
+  to known fields (contract extended in #27).
+
+Fictional Orca runtime-inspect contract:
+
+```json
+{
+  "bot": { "name": "examplebot-folder", "homeChat": true, "avatar": true },
+  "modelCatalog": ["provider/example-model"],
+  "agentConfigPath": "/home/node/.config/opencode/opencode.json",
+  "promptRoot": "/home/node/.charterfold/files",
+  "charterPrompt": "prompts/SOUL.md",
+  "promptFiles": ["prompts/SOUL.md", "prompts/daily-review.md"],
+  "automations": [
+    {
+      "id": "auto-1",
+      "name": "daily-review",
+      "schedule": "0 10 * * *",
+      "prompt": "prompts/daily-review.md",
+      "model": "provider/example-model",
+      "enabled": true,
+      "ownerOverride": false
+    }
+  ],
+  "runs": []
+}
+```
+
 ### Docker/SSH runtime adapter
 
 `DockerAdapter` (`packages/core/src/docker.ts`, ids `docker` and `ssh`) uses the
@@ -592,10 +669,10 @@ charterfold secrets [fold] --state <dir> [--secrets-dir <dir>] [--json]
   `--json` prints `{ ok, fold, adapter, secrets, summary }`; human output prints
   one `SECRET` line per row and a `SECRETS:` summary.
 - `--adapter` defaults to `local`, except that `plan`/`apply`/`status`/`watch`
-  infer `docker` or `ssh` when every bot uses that `spec.runtime.adapter`;
-  `--state` (or `CHARTERFOLD_STATE_DIR`) is required for the selected adapter;
-  `--secrets-dir` supplies source files for declared secret names. In v0 all
-  bots in the fold must target the selected adapter.
+  infer `orca`, `docker`, or `ssh` when every bot uses that
+  `spec.runtime.adapter`; `--state` (or `CHARTERFOLD_STATE_DIR`) is required for
+  the selected adapter; `--secrets-dir` supplies source files for declared
+  secret names. In v0 all bots in the fold must target the selected adapter.
 
 ## Adapter boundary
 
@@ -655,8 +732,8 @@ never secret values, key contents or extra fields.
 
 A plan never mutates. An apply backs up state/prompt files before replacing
 them and never emits a secret value in plan/apply output, logs, errors, or
-backups. The Docker/SSH adapter (#9) implements this contract as described
-above; live Orca transport (#8) is deferred. See [`PROVISIONING-GAP.md`](PROVISIONING-GAP.md) for the
+backups. The Orca (#8) and Docker/SSH (#9) adapters implement this contract as
+described above. See [`PROVISIONING-GAP.md`](PROVISIONING-GAP.md) for the
 provisioning gap analysis between the current model and a full production
 containerized bot deployment (analysis only; those runtime fields are not
 implemented yet). That work is tracked in GitHub stories
@@ -804,8 +881,9 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    ([#29](https://github.com/charterfold/charterfold/issues/29)); Docker/SSH
    adapter generating per-bot runtime dirs/Compose over an injected SSH runner
    ([#9](https://github.com/charterfold/charterfold/issues/9)); live Orca
-   transport ([#8](https://github.com/charterfold/charterfold/issues/8)) is
-   left undone.
+   runtime transport with in-container automation ops, owner-action reporting,
+   in-place config writes and model catalog validation
+   ([#8](https://github.com/charterfold/charterfold/issues/8)).
 3. **Prompt + model governance** — shared/exception model policy resolution,
    prompt diffs, backup restore, local change history, bot listing with effective
    policy ([#4](https://github.com/charterfold/charterfold/issues/4)); manual
@@ -846,7 +924,6 @@ self-hosting task ([#11](https://github.com/charterfold/charterfold/issues/11)).
 Deferrals get one `left-undone` issue each, linked here, so they are searchable
 and not lost in PR prose:
 
-- [#8](https://github.com/charterfold/charterfold/issues/8) — live Orca runtime transport
 - [#13](https://github.com/charterfold/charterfold/issues/13) — review-gated bulk rewrite agent
 - [#14](https://github.com/charterfold/charterfold/issues/14) — prompt evaluation and smoke-run harness
 - [#16](https://github.com/charterfold/charterfold/issues/16) — browser-level console UI tests and screenshots

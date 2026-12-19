@@ -20,6 +20,7 @@ const SECRET_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const JOB_AGENT_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const JOB_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 const JOB_EFFORT_RE = /^[a-z0-9][a-z0-9._-]*$/;
+const BOT_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -102,6 +103,7 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
 
   let adapter = "";
   let placement: string | undefined;
+  let botName: string | undefined;
   let secrets: string[] | undefined;
   let image: RuntimeImageSpec | undefined;
   let container: RuntimeContainerSpec | undefined;
@@ -128,6 +130,17 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
         error("runtime.placement", "runtime.placement", "runtime.placement must be a non-empty string");
       } else {
         placement = runtime.placement.trim();
+      }
+    }
+    if (runtime.botName !== undefined) {
+      if (typeof runtime.botName !== "string" || !BOT_NAME_RE.test(runtime.botName)) {
+        error(
+          "runtime.bot-name",
+          "runtime.botName",
+          "runtime.botName must be a safe lowercase runtime bot-folder alias",
+        );
+      } else {
+        botName = runtime.botName;
       }
     }
     if (runtime.secrets !== undefined) {
@@ -414,6 +427,7 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
 
   const runtime: BotSpec["runtime"] = { adapter };
   if (placement !== undefined) runtime.placement = placement;
+  if (botName !== undefined) runtime.botName = botName;
   if (secrets !== undefined) runtime.secrets = secrets;
   if (image !== undefined) runtime.image = image;
   if (container !== undefined) runtime.container = container;

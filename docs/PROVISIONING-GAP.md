@@ -97,7 +97,7 @@ placeholders only):
 | Charter + scheduled jobs | Cron + prompt paths validated/planned | Missing timezone, agent, model/effort, run mode, precheck, automation IDs/removal semantics |
 | Secrets scoping + rotation | Per-bot/shared policy, hashes, `0600`/`0700` local files | No source→destination mount path, filename, env-injection or wrapper semantics |
 | MCP server configuration | `mcp.yaml` defaults + per-bot overrides, validated command/args/env refs | No renderer for agent `opencode.json`; absolute binary commands rejected today; runtime tool paths unknown |
-| Container/runtime provisioning | Local reference + Docker/SSH generated runtime dirs/Compose over SSH runner (#9) | Live Orca adapter/transport absent (#8); adoption safety (#28) |
+| Container/runtime provisioning | Local reference + Docker/SSH generated runtime dirs/Compose over SSH runner (#9) + Orca runner adapter with automation/model sync and owner-action reporting (#8) | Adoption safety (#28) |
 | Images/toolchains | Charterfold CLI image plus pinned base/per-bot runtime recipes and tool profiles under `templates/runtime/` (#29) | Live adapters must still build/materialize recipe images; workload templates remain #12 |
 | Container policy/network | `runtime.placement` string only | Ports/bind/parity, hostname/instance ID, restart, shm/memory caps, user, serve flags, health/preflight |
 | Mounts/environment | None in Bot spec | Config/workspaces/home/secret/skills/data mounts, read-only flags, non-secret env vars |

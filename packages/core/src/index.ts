@@ -34,12 +34,15 @@ export {
   buildDockerRuntime,
   DockerAdapter,
   LocalCommandRunner,
+  sanitizeSignalsFile,
 } from "./docker.ts";
 export type {
   CommandResult,
   CommandRunner,
   DockerAdapterOptions,
 } from "./docker.ts";
+export { OrcaAdapter } from "./orca.ts";
+export type { OrcaAdapterOptions } from "./orca.ts";
 export { FoldInputError, loadFold, resolvePrompt } from "./fold.ts";
 export {
   createJob,
@@ -104,9 +107,12 @@ export type {
   HistoryAction,
   HistoryEntry,
   JobMutationAction,
+  OwnerAction,
   PlanAction,
   RestoreResult,
   RuntimeBot,
+  RuntimeBotOwner,
+  RuntimeContainerInfo,
   RuntimeJob,
   RuntimePrompt,
   RuntimeSecret,

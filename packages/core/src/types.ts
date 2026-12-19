@@ -139,6 +139,7 @@ export interface BotSpec {
   runtime: {
     adapter: string;
     placement?: string;
+    botName?: string;
     secrets?: string[];
     image?: RuntimeImageSpec;
     container?: RuntimeContainerSpec;

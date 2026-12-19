@@ -14,6 +14,7 @@ import {
   listJobs,
   loadFold,
   LocalAdapter,
+  OrcaAdapter,
   PlanError,
   previewJobMutation,
   resolveJobModelPolicies,
@@ -33,6 +34,7 @@ import type {
   JobPatch,
   JobPreviewResult,
   ModelPolicy,
+  OwnerAction,
   PlanAction,
   PromptDiff,
   RestoreResult,
@@ -185,6 +187,8 @@ function formatAction(action: PlanAction): string {
       return `update-agent-config ${action.bot} ${action.mode} profile=${action.profile} model=${action.model} servers=${action.servers.join(",") || "none"} sha256:${action.sha256.slice(0, 12)}`;
     case "update-container":
       return `update-container ${action.bot} ${action.mode} (${action.changes.join(", ") || "compose"}) sha256:${action.composeSha256.slice(0, 12)}`;
+    case "owner-action":
+      return `owner-action ${action.bot} ${action.action} ${action.status}`;
     case "no-op":
       return `no-op ${action.bot}`;
   }
@@ -222,7 +226,7 @@ function printApply(
   fold: Fold,
   adapterId: string,
   actions: PlanAction[],
-  result: { applied: number; backups: string[]; changedBots: string[] },
+  result: { applied: number; backups: string[]; changedBots: string[]; ownerActions?: OwnerAction[] },
   json: boolean,
 ): void {
   if (json) {
@@ -236,10 +240,16 @@ function printApply(
           applied: result.applied,
           changedBots: result.changedBots,
           backups: result.backups,
+          ...(result.ownerActions !== undefined && result.ownerActions.length > 0
+            ? { ownerActions: result.ownerActions }
+            : {}),
           summary: {
             applied: result.applied,
             changedBots: result.changedBots.length,
             backups: result.backups.length,
+            ...(result.ownerActions !== undefined
+              ? { ownerActions: result.ownerActions.length }
+              : {}),
           },
         },
         null,
@@ -261,6 +271,9 @@ function printApply(
       `APPLIED: ${result.applied} ${actionWord}, ${result.changedBots.length} ${botWord}, ${result.backups.length} ${result.backups.length === 1 ? "backup" : "backups"}`,
     );
     for (const backup of result.backups) lines.push(`BACKUP ${backup}`);
+  }
+  for (const owner of result.ownerActions ?? []) {
+    lines.push(`OWNER pending ${owner.bot} ${owner.action}: ${owner.message}`);
   }
   process.stdout.write(`${lines.join("\n")}\n`);
 }
@@ -881,7 +894,7 @@ function createAdapter(
     "secrets-dir"?: string;
   },
   fold: Fold,
-): LocalAdapter | DockerAdapter | string {
+): LocalAdapter | DockerAdapter | OrcaAdapter | string {
   const state = values.state ?? process.env.CHARTERFOLD_STATE_DIR;
   if (state === undefined || state.trim() === "") {
     return `${values.adapter ?? "local"} adapter requires --state <dir> (or CHARTERFOLD_STATE_DIR)`;
@@ -889,7 +902,10 @@ function createAdapter(
   let adapterId = values.adapter;
   if (adapterId === undefined) {
     const specAdapters = new Set(fold.bots.map((bot) => bot.spec.runtime.adapter));
-    if (specAdapters.size === 1 && (specAdapters.has("docker") || specAdapters.has("ssh"))) {
+    if (
+      specAdapters.size === 1 &&
+      (specAdapters.has("docker") || specAdapters.has("ssh") || specAdapters.has("orca"))
+    ) {
       adapterId = [...specAdapters][0];
     } else {
       adapterId = "local";
@@ -909,7 +925,10 @@ function createAdapter(
         : {}),
     });
   }
-  return `adapter "${adapterId}" is not implemented; available adapters: local, docker, ssh`;
+  if (adapterId === "orca") {
+    return new OrcaAdapter({ root: state, runner: new LocalCommandRunner() });
+  }
+  return `adapter "${adapterId}" is not implemented; available adapters: local, docker, ssh, orca`;
 }
 
 function unsupportedAdapterError(fold: Fold, adapter: { id: string }): string | null {
@@ -1023,6 +1042,12 @@ async function run(argv: string[]): Promise<number> {
 
     try {
       if (command === "secrets") {
+        if (!(adapter instanceof LocalAdapter) && !(adapter instanceof DockerAdapter)) {
+          process.stderr.write(
+            "charterfold: secrets command is not supported by the orca adapter (secret bindings stay deployment-managed)\n",
+          );
+          return 2;
+        }
         const rows = await adapter.secretStatus(fold);
         const summary = {
           total: rows.length,

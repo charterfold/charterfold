@@ -178,8 +178,14 @@ Dockerfile               Node 26 runtime image (non-root node user, /state defau
   `npm run server` run each alone. Extra `npm run dev -- <args>` go to the API
   server; set `CHARTERFOLD_DEV_FOLD`/`CHARTERFOLD_DEV_STATE`/
   `CHARTERFOLD_DEV_SECRETS_DIR` to override dev defaults.
-- **Local and Docker/SSH adapters are wired to `plan`/`apply`.** Live Orca
-  transport is deferred to issue #8 (`left-undone`). The local adapter state
+- **Local, Orca, and Docker/SSH adapters are wired to `plan`/`apply`.** The
+  `OrcaAdapter` uses an injected `CommandRunner` (fake runners only in tests):
+  read-only `docker`/`orca` inspect, per-job automation create/update/delete
+  with effective model sync, re-read + automation-ID-churn/owner-override
+  refusal, in-container `tee` in-place config/prompt writes with backups/history
+  (never overwriting `MEMORY.md`), model catalog validation, and explicit
+  `owner-action` pending reporting for bot/avatar/home-chat UI steps. CLI infers
+  `orca` from `spec.runtime.adapter`. The local adapter state
   root stores `bots/`, `files/`, `secrets/`, `backups/`; the `DockerAdapter`
   (`docker`/`ssh` ids) generates per-bot runtime directories with
   `compose.yaml`, `agent-config.json`, `env-at-startup.list`, prompts and

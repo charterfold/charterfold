@@ -444,6 +444,29 @@ test("secrets command exposes redacted fingerprints and detects rotation", () =>
   }
 });
 
+test("plan infers orca adapter and reports owner-only bot creation as pending", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-cli-orca-"));
+  try {
+    const stateRoot = path.join(root, "state");
+    const result = runCli([
+      "plan",
+      "examples/examplebot",
+      "--state",
+      stateRoot,
+      "--json",
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    const payload = JSON.parse(result.stdout);
+    assert.equal(payload.adapter, "orca");
+    const kinds = payload.actions.map((action: { kind: string }) => action.kind);
+    assert.equal(kinds.includes("create-bot"), true);
+    assert.equal(kinds.includes("owner-action"), true);
+    assert.equal(existsSync(path.join(stateRoot, "history.jsonl")), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("plan infers docker/ssh adapter from spec.runtime.adapter and emits container actions", () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-cli-docker-"));
   const foldRoot = path.join(root, "fold");
@@ -517,16 +540,18 @@ test("plan and apply reject missing state, unsupported adapters, invalid folds, 
       "plan",
       fixture.foldRoot,
       "--adapter",
-      "orca",
+      "kubernetes",
       "--state",
       fixture.stateRoot,
     ]);
     assert.equal(unsupportedAdapter.status, 2);
-    assert.match(unsupportedAdapter.stderr, /adapter "orca" is not implemented/);
+    assert.match(unsupportedAdapter.stderr, /adapter "kubernetes" is not implemented/);
 
     const exampleFold = runCli([
       "plan",
       "examples/examplebot",
+      "--adapter",
+      "local",
       "--state",
       stateRoot,
     ]);

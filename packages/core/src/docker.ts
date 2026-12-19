@@ -418,7 +418,7 @@ function runtimeSummaryChanges(
   return changes;
 }
 
-function sanitizeSignalsFile(file: string, adapterId: string): WatchSignals {
+export function sanitizeSignalsFile(file: string, adapterId: string): WatchSignals {
   if (!existsSync(file)) return { adapter: adapterId, bots: [] };
   let raw: unknown;
   try {

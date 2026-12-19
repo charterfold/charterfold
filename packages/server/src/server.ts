@@ -559,10 +559,16 @@ async function handleRequest(
         applied: result.applied,
         changedBots: result.changedBots,
         backups: result.backups,
+        ...(result.ownerActions !== undefined && result.ownerActions.length > 0
+          ? { ownerActions: result.ownerActions }
+          : {}),
         summary: {
           applied: result.applied,
           changedBots: result.changedBots.length,
           backups: result.backups.length,
+          ...(result.ownerActions !== undefined
+            ? { ownerActions: result.ownerActions.length }
+            : {}),
         },
       });
       return;

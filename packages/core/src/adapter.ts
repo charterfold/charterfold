@@ -22,6 +22,8 @@ export interface RuntimeJob {
   runsIn?: "new" | "existing";
   precheck?: JobPrecheckSpec;
   enabled?: boolean;
+  automationId?: string;
+  ownerOverride?: boolean;
 }
 
 export interface RuntimeSecret {
@@ -29,15 +31,34 @@ export interface RuntimeSecret {
   sha256: string | null;
 }
 
+export interface RuntimeContainerInfo {
+  name: string;
+  running: boolean;
+  hostname?: string;
+  user?: string;
+  bots: string[];
+  isolation: "ok" | "multi-bot";
+  agentConfigPath?: string;
+  promptRoot?: string;
+}
+
+export interface RuntimeBotOwner {
+  avatar: boolean;
+  homeChat: boolean;
+}
+
 export interface RuntimeBot {
   name: string;
   adapter: string;
   placement?: string;
+  alias?: string;
   modelPolicy: ModelPolicy;
   secrets: RuntimeSecret[];
   mcp?: McpRuntimeConfig;
   agentConfig?: RuntimeAgentConfig;
   runtimeSpecSha256?: string | null;
+  container?: RuntimeContainerInfo;
+  owner?: RuntimeBotOwner;
   prompts: {
     charter: RuntimePrompt;
     jobs: RuntimeJob[];
@@ -47,6 +68,14 @@ export interface RuntimeBot {
 export interface RuntimeSnapshot {
   adapter: string;
   bots: RuntimeBot[];
+  modelCatalog?: string[];
+}
+
+export interface OwnerAction {
+  bot: string;
+  action: "create-bot" | "set-avatar" | "init-home-chat";
+  status: "pending";
+  message: string;
 }
 
 export type PlanAction =
@@ -67,9 +96,16 @@ export type PlanAction =
       mode: "create" | "update";
       sha256: string;
     }
-  | { kind: "create-job"; bot: string; job: string; schedule: string }
-  | { kind: "update-job"; bot: string; job: string; changes: string[]; schedule: string }
-  | { kind: "remove-job"; bot: string; job: string }
+  | { kind: "create-job"; bot: string; job: string; schedule: string; automationId?: string }
+  | {
+      kind: "update-job";
+      bot: string;
+      job: string;
+      changes: string[];
+      schedule: string;
+      automationId?: string;
+    }
+  | { kind: "remove-job"; bot: string; job: string; automationId?: string }
   | { kind: "write-secret"; bot: string; secret: string; mode: "create" | "update" }
   | { kind: "remove-secret"; bot: string; secret: string }
   | { kind: "update-mcp"; bot: string; servers: string[]; disabled: string[] }
@@ -90,12 +126,14 @@ export type PlanAction =
       changes: string[];
       composeSha256: string;
     }
+  | { kind: "owner-action"; bot: string; action: OwnerAction["action"]; status: "pending"; message: string }
   | { kind: "no-op"; bot: string };
 
 export interface ApplyResult {
   applied: number;
   backups: string[];
   changedBots: string[];
+  ownerActions?: OwnerAction[];
 }
 
 export interface DriftFinding {

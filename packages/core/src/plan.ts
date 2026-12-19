@@ -419,6 +419,13 @@ export function driftFindings(actions: PlanAction[]): DriftFinding[] {
           message: `Container runtime config differs: ${action.changes.join(", ") || "compose"}`,
         });
         break;
+      case "owner-action":
+        findings.push({
+          bot: action.bot,
+          code: `owner.${action.action}-pending`,
+          message: action.message,
+        });
+        break;
     }
   }
   return findings;
