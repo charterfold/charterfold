@@ -33,6 +33,8 @@ class FakeOrcaRunner implements CommandRunner {
   automations: FakeAutomation[];
   hostConfigPath: string;
   hostOrcaHome: string;
+  catalogError: string | null = null;
+  modelCatalog = ["provider/example-model", "provider/example-model-v2"];
 
   constructor(base: string) {
     const hostRoot = path.join(base, "host");
@@ -158,10 +160,23 @@ class FakeOrcaRunner implements CommandRunner {
       return this.ok(JSON.stringify({ ok: true, result: { automations: this.automations } }));
     }
     if (rest[0] === "agent" && rest[1] === "models") {
+      if (this.catalogError !== null) return this.fail(this.catalogError);
       return this.ok(
         JSON.stringify({
           ok: true,
-          result: { models: [{ id: "provider/example-model", label: "model" }] },
+          result: {
+            fetchedAt: 1766332800000,
+            models: this.modelCatalog.map((id) => ({
+              id,
+              label: id,
+              isDefault: id === "provider/example-model",
+              efforts: [
+                { value: "low", label: "Low" },
+                { value: "high", label: "High" },
+              ],
+              declaredDefaultEffort: "high",
+            })),
+          },
         }),
       );
     }
@@ -278,6 +293,28 @@ test("serves the Orca adapter through health, plan, apply, prompts, watch and se
       assert.equal(health.status, 200);
       assert.deepEqual(health.body, { ok: true, name: "charterfold", adapter: "orca" });
 
+      const models = await request(handle.base, "/api/models");
+      assert.equal(models.status, 200);
+      assert.equal(models.body.ok, true);
+      assert.equal(models.body.adapter, "orca");
+      assert.equal(models.body.source, "orca");
+      assert.equal(models.body.error, null);
+      assert.equal(models.body.fetchedAt, "2025-12-21T16:00:00.000Z");
+      const catalog = models.body.models as Array<{
+        id: string;
+        efforts: Array<{ value: string }>;
+        defaultEffort: string;
+      }>;
+      assert.deepEqual(
+        catalog.map((model) => model.id),
+        ["provider/example-model", "provider/example-model-v2"],
+      );
+      assert.deepEqual(
+        catalog[0].efforts.map((effort) => effort.value),
+        ["low", "high"],
+      );
+      assert.equal(catalog[0].defaultEffort, "high");
+
       const secrets = await request(handle.base, "/api/secrets");
       assert.equal(secrets.status, 200);
       assert.equal(secrets.body.supported, false);
@@ -333,6 +370,63 @@ test("serves the Orca adapter through health, plan, apply, prompts, watch and se
       );
     } finally {
       await handle.close();
+    }
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("validates shared model and effort against the live catalog and degrades clearly when unavailable", async () => {
+  const fixture = setup();
+  try {
+    const runner = new FakeOrcaRunner(fixture.base);
+    runner.automations = [];
+    const handle = await start({
+      foldRoot: fixture.foldRoot,
+      stateRoot: fixture.stateRoot,
+      adapter: "orca",
+      runner,
+    });
+    try {
+      const postPolicy = (body: Record<string, unknown>) =>
+        request(handle.base, "/api/policy", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ confirm: true, ...body }),
+        });
+      const unknownModel = await postPolicy({ model: "provider/unknown-model" });
+      assert.equal(unknownModel.status, 400);
+      assert.match(String(unknownModel.body.error), /unknown model "provider\/unknown-model"/);
+      const badEffort = await postPolicy({ model: "provider/example-model", effort: "ultra" });
+      assert.equal(badEffort.status, 400);
+      assert.match(String(badEffort.body.error), /effort "ultra" is not supported by model/);
+      assert.match(String(badEffort.body.error), /supported: low, high/);
+      const valid = await postPolicy({ model: "provider/example-model-v2", effort: "low" });
+      assert.equal(valid.status, 200, valid.text);
+      const fold = await request(handle.base, "/api/fold");
+      assert.equal(fold.body.sharedModel, "provider/example-model-v2");
+      assert.equal(fold.body.sharedEffort, "low");
+    } finally {
+      await handle.close();
+    }
+
+    runner.catalogError = "catalog unavailable";
+    const degraded = await start({
+      foldRoot: path.join(fixture.base, "degraded-fold"),
+      stateRoot: path.join(fixture.base, "degraded-state"),
+      adapter: "orca",
+      runner,
+    });
+    try {
+      const health = await request(degraded.base, "/api/health");
+      assert.equal(health.body.adapter, "orca");
+      const models = await request(degraded.base, "/api/models");
+      assert.equal(models.status, 200);
+      assert.equal(models.body.adapter, "orca");
+      assert.deepEqual(models.body.models, []);
+      assert.match(String(models.body.error), /catalog unavailable/);
+    } finally {
+      await degraded.close();
     }
   } finally {
     fixture.cleanup();

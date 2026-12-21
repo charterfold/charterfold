@@ -1,5 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import type {
+  ModelCatalogEntry,
+  ModelCatalogInfo,
   WatchAutomationSignal,
   WatchBotSignals,
   WatchContainerSignal,
@@ -226,8 +228,63 @@ export function sanitizeWatchSignals(
   const result: WatchSignals = { adapter: adapterId, bots };
   const errors = sanitizeErrors(raw.errors);
   if (errors !== undefined && errors.length > 0) result.errors = errors;
+  if (raw.modelCatalogInfo !== undefined) {
+    const info = sanitizeModelCatalogInfo(raw.modelCatalogInfo, adapterId);
+    if (info !== undefined) result.modelCatalogInfo = info;
+  }
   void sourceName;
   return result;
+}
+
+export function sanitizeModelCatalogInfo(
+  raw: unknown,
+  fallbackSource: string,
+): ModelCatalogInfo | undefined {
+  if (!isRecord(raw)) return undefined;
+  const models: ModelCatalogEntry[] = [];
+  if (Array.isArray(raw.models)) {
+    for (const entry of raw.models) {
+      if (!isRecord(entry) || typeof entry.id !== "string" || entry.id.trim().length === 0) {
+        continue;
+      }
+      const model: ModelCatalogEntry = {
+        id: entry.id.trim(),
+        efforts: [],
+        defaultEffort: null,
+      };
+      if (typeof entry.label === "string") model.label = entry.label;
+      if (Array.isArray(entry.efforts)) {
+        const seen = new Set<string>();
+        for (const effort of entry.efforts) {
+          if (typeof effort === "string" && effort.length > 0 && !seen.has(effort)) {
+            seen.add(effort);
+            model.efforts.push({ value: effort });
+          } else if (
+            isRecord(effort) &&
+            typeof effort.value === "string" &&
+            effort.value.length > 0 &&
+            !seen.has(effort.value)
+          ) {
+            seen.add(effort.value);
+            const parsed = { value: effort.value } as { value: string; label?: string };
+            if (typeof effort.label === "string") parsed.label = effort.label;
+            model.efforts.push(parsed);
+          }
+        }
+      }
+      if (typeof entry.defaultEffort === "string") model.defaultEffort = entry.defaultEffort;
+      if (typeof entry.isDefault === "boolean") model.isDefault = entry.isDefault;
+      models.push(model);
+    }
+  }
+  models.sort((a, b) => compareText(a.id, b.id));
+  const info: ModelCatalogInfo = {
+    models,
+    source: typeof raw.source === "string" && raw.source.length > 0 ? raw.source : fallbackSource,
+    fetchedAt: typeof raw.fetchedAt === "string" ? raw.fetchedAt : null,
+    error: typeof raw.error === "string" ? raw.error.slice(0, 300) : null,
+  };
+  return info;
 }
 
 export function readWatchSignalsFile(file: string, adapterId: string): WatchSignals | null {

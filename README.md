@@ -242,17 +242,22 @@ Extra arguments passed to `npm run dev -- ...` go to the API server. The API has
 no authentication/RBAC in v0, so keep it on loopback or behind your own
 authenticated reverse proxy.
 
-API endpoints: `GET /api/health`, `/api/fold`, `/api/validate`, `/api/plan`,
-`/api/prompts`, `/api/watch`, `/api/secrets`, `GET /api/prompt`, `POST
-/api/prompt/preview`, `POST /api/prompt/edit`, `POST /api/policy`, and `POST
-/api/apply` (explicit confirmation). Manual policy/prompt edits save desired
+API endpoints: `GET /api/health`, `/api/models`, `/api/fold`, `/api/validate`,
+`/api/plan`, `/api/prompts`, `/api/watch`, `/api/secrets`, `GET /api/prompt`,
+`POST /api/prompt/preview`, `POST /api/prompt/edit`, `POST /api/policy`, and
+`POST /api/apply` (explicit confirmation). `/api/models` returns the live
+sanitized model catalog with supported efforts and defaults (or `models: []`
+plus a clear `error` when unavailable); the console uses it for shared
+model/effort selects, and `/api/policy` rejects unknown models or unsupported
+efforts with `400` when the catalog is available. Manual policy/prompt edits save desired
 state atomically, back up old files under `<state>/fold-backups/<timestamp>/`,
 and append `edit-model`/`edit-prompt` entries to `history.jsonl` (actor/time/
 file/SHA-256 only; no prompt contents or secrets).
 The console lists bots with effective model policy/source, shows plan actions
 with a review → confirm apply flow, renders prompt diffs, displays watch findings
-and dry-run alerts, and includes shared-model and prompt editors with diff
-preview → confirm save, using the Charterfold brand tokens on desktop and mobile
+and dry-run alerts, and includes shared model/effort (catalog-driven selects
+with manual fallback) and prompt editors with diff preview → confirm save, using
+the Charterfold brand tokens on desktop and mobile
 widths. The published Docker image also serves the console/API via its
 `server` mode (see Docker above); browser-level console tests are tracked in
 [#16](https://github.com/charterfold/charterfold/issues/16).

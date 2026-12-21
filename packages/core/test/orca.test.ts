@@ -150,6 +150,7 @@ class FakeOrcaRunner implements CommandRunner {
   containerName = CONTAINER;
   running = true;
   nextId = 10;
+  catalogError: string | null = null;
   canary = "orca-secret-value-never-seen";
   hostConfigPath: string;
   hostOrcaHome: string;
@@ -342,16 +343,19 @@ class FakeOrcaRunner implements CommandRunner {
       return this.ok(JSON.stringify({ ok: true, result: { automations: this.automations } }));
     }
     if (rest[0] === "agent" && rest[1] === "models" && rest[2] === "--agent") {
+      if (this.catalogError !== null) return this.fail(this.catalogError);
       return this.ok(
         JSON.stringify({
           ok: true,
           result: {
+            fetchedAt: 1766332800000,
             models: this.modelCatalog.map((id) => ({
               id,
               label: id,
               isDefault: false,
               efforts: [
                 { value: "low", label: "Low" },
+                { value: "medium", label: "Medium" },
                 { value: "high", label: "High" },
               ],
               declaredDefaultEffort: "low",
@@ -459,6 +463,23 @@ test("inspects real orca-ide shapes and converges to a no-op plan after apply", 
       "provider/example-model-v2",
       "provider/job-model",
     ]);
+    assert.equal(snapshot.modelCatalogInfo?.source, "orca");
+    assert.equal(snapshot.modelCatalogInfo?.error, null);
+    assert.equal(snapshot.modelCatalogInfo?.fetchedAt, "2025-12-21T16:00:00.000Z");
+    assert.deepEqual(
+      snapshot.modelCatalogInfo?.models.find((model) => model.id === "provider/example-model"),
+      {
+        id: "provider/example-model",
+        label: "provider/example-model",
+        efforts: [
+          { value: "low", label: "Low" },
+          { value: "medium", label: "Medium" },
+          { value: "high", label: "High" },
+        ],
+        defaultEffort: "low",
+        isDefault: false,
+      },
+    );
     assert.deepEqual(
       live.prompts.jobs.map((job) => [
         job.name,
@@ -843,6 +864,60 @@ shared:
       "low",
     );
     assert.deepEqual(await adapter.verify(changedFold), []);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("validates efforts against the catalog and degrades catalog failures clearly", async () => {
+  const fixture = setup();
+  try {
+    const runner = new FakeOrcaRunner(fixture.base);
+    runner.automations = [runner.automations[0]];
+    const adapter = new OrcaAdapter({ root: fixture.stateRoot, runner, actor: "tester" });
+    fixture.write(
+      "model-policy.yaml",
+      `apiVersion: policy/v1alpha1
+kind: ModelPolicy
+shared:
+  model: provider/example-model
+  effort: ultra
+`,
+    );
+    fixture.write(
+      "bots/examplebot.yaml",
+      foldSpec().replace("      effort: medium\n", "").replace("      effort: high\n", "").replace("      effort: low\n", ""),
+    );
+    const invalidFold = loadFold(fixture.foldRoot);
+    assert.equal(invalidFold.ok, true);
+    const drift = await adapter.verify(invalidFold);
+    assert.equal(
+      drift.some((finding) => finding.code === "drift.effort-not-supported"),
+      true,
+    );
+    const invalidPlan = adapter.plan(invalidFold, await adapter.inspect());
+    await assert.rejects(
+      () => adapter.apply(invalidFold, invalidPlan),
+      (error: unknown) =>
+        error instanceof PlanError &&
+        /Effort "ultra" for bot "examplebot" is not supported by model "provider\/example-model"/.test(
+          error.message,
+        ) &&
+        /supported: low, medium, high/.test(error.message),
+    );
+
+    fixture.write("model-policy.yaml", POLICY);
+    runner.catalogError = "catalog unavailable";
+    const snapshot = await adapter.inspect();
+    assert.equal(snapshot.modelCatalog, undefined);
+    assert.deepEqual(snapshot.modelCatalogInfo?.models, []);
+    assert.equal(snapshot.modelCatalogInfo?.source, "orca");
+    assert.equal(snapshot.modelCatalogInfo?.fetchedAt, null);
+    assert.match(String(snapshot.modelCatalogInfo?.error), /catalog unavailable/);
+    const signals = await adapter.signals();
+    assert.match(String(signals.modelCatalogInfo?.error), /catalog unavailable/);
+    const plan = adapter.plan(loadFold(fixture.foldRoot), snapshot);
+    assert.equal(Array.isArray(plan), true);
   } finally {
     fixture.cleanup();
   }

@@ -482,8 +482,14 @@ the `orca-ide` container CLI observed at Orca `1.4.293`:
   fold prompt paths, and `runsIn` `new`/`chat` maps to `new`/`existing`.
   Container isolation (`ok`/`multi-bot`), alias, prompt hashes, automation
   IDs/fields, agent-config hash/model and normalized MCP config are captured;
-  secret values are never read or returned. When a container is stopped, bot
-  names fall back to labels or the host-side `<orca-home>/bots` directory.
+  secret values are never read or returned. The `agent models` response also
+  populates `snapshot.modelCatalogInfo` with sanitized model entries
+  (`id`, optional `label`, `efforts: [{ value, label? }]`, `defaultEffort`,
+  `isDefault`), `source: "orca"`, `fetchedAt`, and `error: null`; when the
+  catalog command fails the snapshot keeps `models: []` with a clear `error`
+  string instead of throwing, and `signals()` carries the same sanitized info.
+  When a container is stopped, bot names fall back to labels or the host-side
+  `<orca-home>/bots` directory.
 - **Plan** reuses `planFold` with Orca live state: bot/runtime metadata, per-job
   `create-job`/`update-job`/`remove-job` (enriched with expected `automationId`,
   including prompt-update actions), prompt sync, agent-config updates, and
@@ -931,6 +937,7 @@ The server serves the built console from `packages/console/dist` by default.
 
 ```
 GET  /api/health    -> { ok, name, adapter } (unauthenticated probe)
+GET  /api/models    -> { ok, adapter, models (efforts/defaultEffort/source/fetchedAt/error), source, fetchedAt, error }
 GET  /api/fold      -> { ok, bots, findings, summary }   (also /api/validate)
 GET  /api/plan      -> { ok, actions, summary: { changes, noOps } }
 GET  /api/prompts   -> { ok, diffs, summary }
@@ -964,6 +971,18 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
   whose secrets are deployment-managed (Orca); the console shows that message
   instead of treating it as an error. Console topbar/apply confirmation show
   the active adapter rather than assuming local.
+- **Model catalog:** `GET /api/models` returns the live catalog
+  (`models[].id/label/efforts/defaultEffort/isDefault`, `source`, `fetchedAt`,
+  `error`) without secret values. For Orca it comes from `agent models`; if the
+  command is unavailable the endpoint still returns `200` with `models: []`
+  and a clear `error` string so the console can degrade to manual entry. The
+  console shared-model control uses selects for model and effort (showing the
+  current value as "(not in catalog)" when absent, and a note instead of an
+  effort select when the model has no efforts). `POST /api/policy` validates the
+  requested model and effort against the live catalog when an adapter catalog
+  is available and returns `400` for an unknown model or an effort not supported
+  by that model; when the catalog is unavailable validation is skipped and the
+  console shows the degraded warning.
 - The API binds `127.0.0.1` by default. Multi-user accounts/RBAC/OAuth remain
   non-goals for v0, but an **optional bearer token** can protect `/api/*`:
   configure `CHARTERFOLD_API_TOKEN` or `--token-file <path>` (avoid secrets in
@@ -978,9 +997,11 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
 - The console lists bots with effective model policy/source, shows plan actions
   with an explicit review → confirm apply step, renders prompt diffs, shows
   watch findings/alerts, displays redacted secret metadata/fingerprints, and
-  provides manual editors for the shared model and prompt files (select bot/
-  target, edit, preview diff, confirm save). The UI never reimplements
-  validation.
+  provides manual editors for the shared model/effort and prompt files (select
+  bot/target, edit, preview diff, confirm save). The shared model control uses
+  the `/api/models` catalog selects when available and falls back to text
+  inputs with a clear warning when the catalog is unavailable. The UI never
+  reimplements validation.
 - **Manual fold edits** (`editSharedModel`, `editPrompt`, `previewPromptEdit`,
   `readPromptContent`, and job CRUD in `jobs.ts`): edits write only
   desired-state files inside the fold (`model-policy.yaml`, an existing

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-type Policy = "shared" | { model: string };
+type Policy = "shared" | { model: string; effort?: string };
 
 interface Finding {
   code: string;
@@ -83,9 +83,32 @@ interface BotRow {
 interface FoldResponse {
   ok: boolean;
   sharedModel: string | null;
+  sharedEffort: string | null;
   bots: BotRow[];
   findings: Finding[];
   summary: { bots: number; errors: number; warnings: number };
+}
+
+interface CatalogEffortView {
+  value: string;
+  label?: string;
+}
+
+interface CatalogModelView {
+  id: string;
+  label?: string;
+  efforts: CatalogEffortView[];
+  defaultEffort: string | null;
+  isDefault?: boolean;
+}
+
+interface CatalogResponse {
+  ok: boolean;
+  adapter: string;
+  models: CatalogModelView[];
+  source: string;
+  fetchedAt: string | null;
+  error: string | null;
 }
 
 interface PromptFileResponse {
@@ -108,6 +131,7 @@ interface PromptEditResponse {
 interface PolicyEditResponse {
   ok: boolean;
   model: string;
+  effort?: string;
   changed: boolean;
   backup?: string;
 }
@@ -253,7 +277,8 @@ function secretBindingText(binding: SecretBindingView | undefined): string {
 }
 
 function formatPolicy(policy: Policy): string {
-  return typeof policy === "string" ? policy : policy.model;
+  if (typeof policy === "string") return policy;
+  return policy.effort ? `${policy.model} · effort ${policy.effort}` : policy.model;
 }
 
 function formatAction(action: PlanAction): string {
@@ -288,12 +313,14 @@ export default function App() {
   const [prompts, setPrompts] = useState<PromptsResponse | null>(null);
   const [watch, setWatch] = useState<WatchResponse | null>(null);
   const [secrets, setSecrets] = useState<SecretsResponse | null>(null);
+  const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyResult, setApplyResult] = useState<ApplyResponse | null>(null);
   const [modelInput, setModelInput] = useState("");
+  const [effortInput, setEffortInput] = useState("");
   const [modelConfirming, setModelConfirming] = useState(false);
   const [modelSaving, setModelSaving] = useState(false);
   const [modelMessage, setModelMessage] = useState<string | null>(null);
@@ -328,22 +355,26 @@ export default function App() {
       if (healthData !== null) setActiveAdapter(healthData.adapter);
       setFold(foldData);
       setModelInput(foldData.sharedModel ?? "");
+      setEffortInput(foldData.sharedEffort ?? "");
       if (foldData.ok) {
-        const [planData, promptData, watchData, secretData] = await Promise.all([
+        const [planData, promptData, watchData, secretData, catalogData] = await Promise.all([
           getJson<PlanResponse>("/api/plan"),
           getJson<PromptsResponse>("/api/prompts"),
           getJson<WatchResponse>("/api/watch"),
           getJson<SecretsResponse>("/api/secrets"),
+          getJson<CatalogResponse>("/api/models").catch(() => null),
         ]);
         setPlan(planData);
         setPrompts(promptData);
         setWatch(watchData);
         setSecrets(secretData);
+        setCatalog(catalogData);
       } else {
         setPlan(null);
         setPrompts(null);
         setWatch(null);
         setSecrets(null);
+        setCatalog(null);
       }
     } catch (caught) {
       if (!(caught instanceof Error && caught.message === "Authentication required")) {
@@ -416,10 +447,11 @@ export default function App() {
     setError(null);
     setModelMessage(null);
     try {
+      const effortValue = effortInput.trim() === "" ? null : effortInput.trim();
       const response = await apiFetch("/api/policy", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ confirm: true, model: modelInput }),
+        body: JSON.stringify({ confirm: true, model: modelInput, effort: effortValue }),
       });
       const data = (await response.json().catch(() => null)) as
         | (PolicyEditResponse & { error?: string })
@@ -430,14 +462,39 @@ export default function App() {
       setModelConfirming(false);
       setModelMessage(
         data.changed
-          ? `Saved shared model (${data.model})${data.backup ? ` · backup ${data.backup}` : ""}`
-          : "No model change.",
+          ? `Saved shared model (${data.model}${data.effort ? ` · effort ${data.effort}` : ""})${data.backup ? ` · backup ${data.backup}` : ""}`
+          : "No model or effort change.",
       );
       await loadAll();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setModelSaving(false);
+    }
+  }
+
+  const catalogModels = catalog?.models ?? [];
+  const selectedCatalogModel = catalogModels.find((entry) => entry.id === modelInput);
+  const modelInCatalog = selectedCatalogModel !== undefined;
+  const catalogEfforts = selectedCatalogModel?.efforts ?? [];
+  const effortInCatalog = catalogEfforts.some((entry) => entry.value === effortInput);
+  const modelChanged = modelInput !== (fold?.sharedModel ?? "");
+  const effortChanged = effortInput.trim() !== (fold?.sharedEffort ?? "");
+  const canReviewModel = modelInput.trim() !== "" && (modelChanged || effortChanged);
+
+  function chooseModel(next: string) {
+    setModelInput(next);
+    setModelConfirming(false);
+    setModelMessage(null);
+    const entry = catalogModels.find((candidate) => candidate.id === next);
+    if (entry === undefined) return;
+    if (entry.efforts.length === 0) {
+      setEffortInput("");
+    } else if (
+      effortInput !== "" &&
+      !entry.efforts.some((candidate) => candidate.value === effortInput)
+    ) {
+      setEffortInput(entry.defaultEffort ?? "");
     }
   }
 
@@ -709,6 +766,7 @@ export default function App() {
                                 </span>
                                 <span className="source">
                                   {job.effectiveModel ?? "unresolved"} · {job.modelSource ?? "unresolved"}
+                                  {job.effectiveEffort ? ` · effort ${job.effectiveEffort}` : ""}
                                   {job.timezone ? ` · ${job.timezone}` : ""}
                                 </span>
                               </span>
@@ -862,24 +920,87 @@ export default function App() {
             <section className="panel" id="policy">
               <div className="panel-head">
                 <h2>Shared model</h2>
-                <span className="count">{fold.sharedModel ?? "unset"}</span>
+                <span className="count">
+                  {fold.sharedModel ?? "unset"}
+                  {fold.sharedEffort ? ` · ${fold.sharedEffort}` : ""}
+                </span>
               </div>
               <div className="editor-row">
-                <input
-                  aria-label="Shared model"
-                  value={modelInput}
-                  placeholder="provider/model"
-                  onChange={(event) => {
-                    setModelInput(event.target.value);
-                    setModelConfirming(false);
-                    setModelMessage(null);
-                  }}
-                />
+                {catalogModels.length > 0 ? (
+                  <select
+                    aria-label="Shared model"
+                    value={modelInput}
+                    onChange={(event) => chooseModel(event.target.value)}
+                  >
+                    {modelInput === "" && (
+                      <option value="" disabled>
+                        Select a model…
+                      </option>
+                    )}
+                    {!modelInCatalog && modelInput !== "" && (
+                      <option value={modelInput}>{modelInput} (not in catalog)</option>
+                    )}
+                    {catalogModels.map((entry) => (
+                      <option key={entry.id} value={entry.id}>
+                        {entry.label ?? entry.id}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    aria-label="Shared model"
+                    value={modelInput}
+                    placeholder="provider/model"
+                    onChange={(event) => {
+                      setModelInput(event.target.value);
+                      setModelConfirming(false);
+                      setModelMessage(null);
+                    }}
+                  />
+                )}
+                {catalogModels.length > 0 ? (
+                  selectedCatalogModel !== undefined && catalogEfforts.length === 0 ? (
+                    <span className="muted small">
+                      No effort options for this model{effortInput !== "" ? ` (current: ${effortInput})` : ""}.
+                    </span>
+                  ) : (
+                    <select
+                      aria-label="Shared effort"
+                      value={effortInput}
+                      onChange={(event) => {
+                        setEffortInput(event.target.value);
+                        setModelConfirming(false);
+                        setModelMessage(null);
+                      }}
+                    >
+                      <option value="">(no shared effort)</option>
+                      {catalogEfforts.map((entry) => (
+                        <option key={entry.value} value={entry.value}>
+                          {entry.label ?? entry.value}
+                        </option>
+                      ))}
+                      {effortInput !== "" && !effortInCatalog && (
+                        <option value={effortInput}>{effortInput} (not in catalog)</option>
+                      )}
+                    </select>
+                  )
+                ) : (
+                  <input
+                    aria-label="Shared effort"
+                    value={effortInput}
+                    placeholder="effort (optional)"
+                    onChange={(event) => {
+                      setEffortInput(event.target.value);
+                      setModelConfirming(false);
+                      setModelMessage(null);
+                    }}
+                  />
+                )}
                 {!modelConfirming ? (
                   <button
                     className="btn ghost"
                     onClick={() => setModelConfirming(true)}
-                    disabled={modelInput.trim() === "" || modelInput === (fold.sharedModel ?? "")}
+                    disabled={!canReviewModel}
                   >
                     Review change…
                   </button>
@@ -902,11 +1023,21 @@ export default function App() {
                   </>
                 )}
               </div>
+              {catalog?.error != null && (
+                <p className="muted small">
+                  Model catalog unavailable: {catalog.error}
+                  {catalogModels.length === 0
+                    ? " You can still enter values manually; validation happens on apply."
+                    : ""}
+                </p>
+              )}
               {modelConfirming && (
                 <p className="muted small">
-                  Save shared model <code>{fold.sharedModel ?? "unset"}</code> →{" "}
-                  <code>{modelInput}</code>? Writes <code>model-policy.yaml</code> after backing up
-                  the old file.
+                  Save shared model <code>{fold.sharedModel ?? "unset"}</code>
+                  {fold.sharedEffort ? ` (effort ${fold.sharedEffort})` : ""} →{" "}
+                  <code>{modelInput}</code>
+                  {effortInput.trim() !== "" ? ` (effort ${effortInput.trim()})` : " (no shared effort)"}?
+                  Writes <code>model-policy.yaml</code> after backing up the old file.
                 </p>
               )}
               {modelMessage !== null && (

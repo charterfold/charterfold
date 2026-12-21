@@ -15,6 +15,8 @@ import type {
   ApplyResult,
   DriftFinding,
   HistoryEntry,
+  ModelCatalogEntry,
+  ModelCatalogInfo,
   OwnerAction,
   PlanAction,
   PromptLookup,
@@ -103,6 +105,60 @@ interface AutomationRecord {
 interface ParsedOpencodeConfig {
   model: string | null;
   mcp: McpRuntimeConfig;
+}
+
+interface CatalogAccumulator {
+  models: Map<string, ModelCatalogEntry>;
+  fetchedAt: string | null;
+  errors: string[];
+}
+
+function parseCatalogEntry(raw: Record<string, unknown>): ModelCatalogEntry | null {
+  if (typeof raw.id !== "string" || raw.id.trim().length === 0) return null;
+  const entry: ModelCatalogEntry = {
+    id: raw.id.trim(),
+    efforts: [],
+    defaultEffort: null,
+  };
+  if (typeof raw.label === "string") entry.label = raw.label;
+  if (Array.isArray(raw.efforts)) {
+    const seen = new Set<string>();
+    for (const effort of raw.efforts) {
+      if (typeof effort === "string" && effort.length > 0 && !seen.has(effort)) {
+        seen.add(effort);
+        entry.efforts.push({ value: effort });
+      } else if (
+        isRecord(effort) &&
+        typeof effort.value === "string" &&
+        effort.value.length > 0 &&
+        !seen.has(effort.value)
+      ) {
+        seen.add(effort.value);
+        entry.efforts.push(
+          typeof effort.label === "string"
+            ? { value: effort.value, label: effort.label }
+            : { value: effort.value },
+        );
+      }
+    }
+  }
+  const defaultEffort = raw.declaredDefaultEffort ?? raw.defaultEffort;
+  if (typeof defaultEffort === "string" && defaultEffort.length > 0) {
+    entry.defaultEffort = defaultEffort;
+  }
+  if (typeof raw.isDefault === "boolean") entry.isDefault = raw.isDefault;
+  return entry;
+}
+
+function effortSupportedByModel(
+  info: ModelCatalogInfo | undefined,
+  model: string,
+  effort: string,
+): boolean {
+  if (info === undefined) return true;
+  const entry = info.models.find((candidate) => candidate.id === model);
+  if (entry === undefined || entry.efforts.length === 0) return true;
+  return entry.efforts.some((candidate) => candidate.value === effort);
 }
 
 const DEFAULT_AGENT_CONFIG_PATH = "/home/node/.config/opencode/opencode.json";
@@ -405,6 +461,7 @@ export class OrcaAdapter implements Adapter {
   private readonly orcaBin: string;
   private readonly runtimeUser: string;
   private readonly defaultAgent: string;
+  private lastCatalogInfo: ModelCatalogInfo | undefined;
 
   constructor(options: OrcaAdapterOptions) {
     this.root = path.resolve(options.root);
@@ -533,7 +590,7 @@ export class OrcaAdapter implements Adapter {
 
   private async inspectContainer(
     entry: ContainerEntry,
-    modelCatalog: Set<string>,
+    catalog: CatalogAccumulator,
   ): Promise<RuntimeBot[]> {
     const inspectResult = await this.runner.run("docker", ["inspect", entry.name]);
     if (inspectResult.exitCode !== 0) return [];
@@ -626,11 +683,20 @@ export class OrcaAdapter implements Adapter {
       const catalogResult = isRecord(catalogRaw.result) ? catalogRaw.result : {};
       if (Array.isArray(catalogResult.models)) {
         for (const model of catalogResult.models) {
-          if (isRecord(model) && typeof model.id === "string") modelCatalog.add(model.id);
+          if (!isRecord(model)) continue;
+          const entry = parseCatalogEntry(model);
+          if (entry !== null) catalog.models.set(entry.id, entry);
         }
       }
-    } catch {
-      // A missing catalog degrades inspection; model validation is skipped.
+      if (catalog.fetchedAt === null) {
+        if (typeof catalogResult.fetchedAt === "number" && Number.isFinite(catalogResult.fetchedAt)) {
+          catalog.fetchedAt = new Date(catalogResult.fetchedAt).toISOString();
+        } else if (typeof catalogResult.fetchedAt === "string") {
+          catalog.fetchedAt = catalogResult.fetchedAt;
+        }
+      }
+    } catch (error) {
+      catalog.errors.push(firstLine(errorMessage(error)));
     }
 
     const agentConfigMount = inspect.mounts.find(
@@ -838,7 +904,13 @@ export class OrcaAdapter implements Adapter {
   async inspect(): Promise<RuntimeSnapshot> {
     const ps = await this.runner.run("docker", ["ps", "--format", "{{json .}}"]);
     if (ps.exitCode === 127 || /not found|ENOENT/i.test(ps.stderr)) {
-      return { adapter: this.id, bots: [] };
+      this.lastCatalogInfo = {
+        models: [],
+        source: this.id,
+        fetchedAt: null,
+        error: "docker CLI is not available on the control host",
+      };
+      return { adapter: this.id, bots: [], modelCatalogInfo: this.lastCatalogInfo };
     }
     if (ps.exitCode !== 0) {
       throw new PlanError(`Cannot list Orca containers: ${firstLine(ps.stderr || ps.stdout)}`);
@@ -852,10 +924,10 @@ export class OrcaAdapter implements Adapter {
       return entry.labels["com.docker.compose.service"] === "orca";
     });
     const bots: RuntimeBot[] = [];
-    const modelCatalog = new Set<string>();
+    const catalog: CatalogAccumulator = { models: new Map(), fetchedAt: null, errors: [] };
     let sharedModel: string | undefined;
     for (const entry of candidates) {
-      const containerBots = await this.inspectContainer(entry, modelCatalog);
+      const containerBots = await this.inspectContainer(entry, catalog);
       for (const bot of containerBots) {
         if (sharedModel === undefined && bot.agentConfig?.model !== undefined && bot.agentConfig.model !== null) {
           sharedModel = bot.agentConfig.model;
@@ -865,7 +937,25 @@ export class OrcaAdapter implements Adapter {
     }
     bots.sort((a, b) => compareText(a.name, b.name));
     const snapshot: RuntimeSnapshot = { adapter: this.id, bots };
-    if (modelCatalog.size > 0) snapshot.modelCatalog = [...modelCatalog].sort(compareText);
+    const models = [...catalog.models.values()].sort((a, b) => compareText(a.id, b.id));
+    if (models.length > 0) snapshot.modelCatalog = models.map((model) => model.id);
+    let catalogInfo: ModelCatalogInfo | undefined;
+    if (candidates.length > 0 || catalog.errors.length > 0) {
+      const error =
+        catalog.errors.length > 0
+          ? catalog.errors.join("; ")
+          : models.length === 0
+            ? "no models returned by the Orca runtime"
+            : null;
+      catalogInfo = {
+        models,
+        source: this.id,
+        fetchedAt: catalog.fetchedAt,
+        error,
+      };
+      snapshot.modelCatalogInfo = catalogInfo;
+    }
+    this.lastCatalogInfo = catalogInfo;
     if (sharedModel !== undefined) snapshot.sharedModel = sharedModel;
     return snapshot;
   }
@@ -1532,6 +1622,7 @@ export class OrcaAdapter implements Adapter {
         });
       }
       const catalog = snapshot.modelCatalog;
+      const catalogInfo = snapshot.modelCatalogInfo;
       if (catalog !== undefined) {
         const policy = resolveModelPolicies(desired).find((entry) => entry.bot === bot.name);
         if (policy?.model != null && !catalog.includes(policy.model)) {
@@ -1539,6 +1630,17 @@ export class OrcaAdapter implements Adapter {
             bot: bot.name,
             code: "drift.model-not-in-catalog",
             message: `Model "${policy.model}" is not in the container model catalog`,
+          });
+        }
+        if (
+          policy?.model != null &&
+          policy.effort != null &&
+          !effortSupportedByModel(catalogInfo, policy.model, policy.effort)
+        ) {
+          findings.push({
+            bot: bot.name,
+            code: "drift.effort-not-supported",
+            message: `Effort "${policy.effort}" is not supported by model "${policy.model}"`,
           });
         }
         for (const jobPolicy of resolveJobModelPolicies(desired).filter(
@@ -1549,6 +1651,17 @@ export class OrcaAdapter implements Adapter {
               bot: bot.name,
               code: "drift.model-not-in-catalog",
               message: `Model "${jobPolicy.model}" for job "${jobPolicy.job}" is not in the container model catalog`,
+            });
+          }
+          if (
+            jobPolicy.model != null &&
+            jobPolicy.effort != null &&
+            !effortSupportedByModel(catalogInfo, jobPolicy.model, jobPolicy.effort)
+          ) {
+            findings.push({
+              bot: bot.name,
+              code: "drift.effort-not-supported",
+              message: `Effort "${jobPolicy.effort}" for job "${jobPolicy.job}" is not supported by model "${jobPolicy.model}"`,
             });
           }
         }
@@ -1601,7 +1714,11 @@ export class OrcaAdapter implements Adapter {
   }
 
   async signals(): Promise<WatchSignals> {
-    return sanitizeSignalsFile(path.join(this.root, "signals.json"), this.id);
+    const signals = sanitizeSignalsFile(path.join(this.root, "signals.json"), this.id);
+    if (signals.modelCatalogInfo === undefined && this.lastCatalogInfo !== undefined) {
+      signals.modelCatalogInfo = this.lastCatalogInfo;
+    }
+    return signals;
   }
 
   listHistory(): HistoryEntry[] {
@@ -1622,6 +1739,15 @@ export class OrcaAdapter implements Adapter {
   private validateModelCatalog(desired: Fold, snapshot: RuntimeSnapshot): void {
     const catalog = snapshot.modelCatalog;
     if (catalog === undefined) return;
+    const catalogInfo = snapshot.modelCatalogInfo;
+    const validateEffort = (label: string, model: string, effort: string): void => {
+      if (effortSupportedByModel(catalogInfo, model, effort)) return;
+      const entry = catalogInfo?.models.find((candidate) => candidate.id === model);
+      const supported = entry?.efforts.map((candidate) => candidate.value).join(", ") ?? "";
+      throw new PlanError(
+        `Effort "${effort}" for ${label} is not supported by model "${model}"${supported.length > 0 ? ` (supported: ${supported})` : ""}`,
+      );
+    };
     for (const bot of desired.bots) {
       if (bot.spec.runtime.adapter !== this.id) continue;
       const policy = resolveModelPolicies(desired).find((entry) => entry.bot === bot.name);
@@ -1630,12 +1756,28 @@ export class OrcaAdapter implements Adapter {
           `Model "${policy.model}" for bot "${bot.name}" is not in the container model catalog`,
         );
       }
+      if (policy?.model != null && policy.effort != null) {
+        validateEffort(`bot "${bot.name}"`, policy.model, policy.effort);
+      }
       for (const jobPolicy of resolveJobModelPolicies(desired).filter(
         (entry) => entry.bot === bot.name,
       )) {
         if (jobPolicy.model != null && !catalog.includes(jobPolicy.model)) {
           throw new PlanError(
             `Model "${jobPolicy.model}" for bot "${bot.name}" job "${jobPolicy.job}" is not in the container model catalog`,
+          );
+        }
+        if (
+          jobPolicy.model != null &&
+          jobPolicy.effort != null &&
+          (jobPolicy.effortSource === "job-exception" ||
+            jobPolicy.model !== policy?.model ||
+            jobPolicy.effort !== policy?.effort)
+        ) {
+          validateEffort(
+            `bot "${bot.name}" job "${jobPolicy.job}"`,
+            jobPolicy.model,
+            jobPolicy.effort,
           );
         }
       }

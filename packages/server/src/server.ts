@@ -38,6 +38,7 @@ import type {
   Fold,
   JobMutationRequest,
   JobPatch,
+  ModelCatalogInfo,
   PromptSelector,
   SecretStatusRow,
 } from "@charterfold/core";
@@ -367,6 +368,39 @@ function createAdapterForFold(fold: Fold | null, options: ServerOptions): Adapte
   return `adapter "${id}" is not implemented; available adapters: local, docker, ssh, orca`;
 }
 
+async function validateSharedSelection(
+  options: ServerOptions,
+  fold: Fold,
+  modelInput: string,
+  effortInput: string | null | undefined,
+): Promise<string | null> {
+  const adapter = createAdapterForFold(fold, options);
+  if (typeof adapter === "string") return null;
+  let info;
+  try {
+    const snapshot = await adapter.inspect();
+    info = snapshot.modelCatalogInfo;
+  } catch {
+    return null;
+  }
+  if (info === undefined || info.models.length === 0) return null;
+  const model = modelInput.trim();
+  const entry = info.models.find((candidate) => candidate.id === model);
+  if (entry === undefined) {
+    return `unknown model "${model}" is not in the live model catalog`;
+  }
+  const effort =
+    effortInput === undefined
+      ? (fold.sharedModelPolicy?.effort ?? null)
+      : effortInput === null || effortInput.trim().length === 0
+        ? null
+        : effortInput.trim();
+  if (effort !== null && entry.efforts.length > 0 && !entry.efforts.some((candidate) => candidate.value === effort)) {
+    return `effort "${effort}" is not supported by model "${model}" (supported: ${entry.efforts.map((candidate) => candidate.value).join(", ")})`;
+  }
+  return null;
+}
+
 function adapterSecretStatus(
   adapter: Adapter,
   fold: Fold,
@@ -472,6 +506,51 @@ async function handleRequest(
     return;
   }
 
+  if (pathname === "/api/models") {
+    if (method !== "GET") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const fold = tryLoadFold(options.foldRoot);
+    const adapter = createAdapterForFold(fold, options);
+    if (typeof adapter === "string") {
+      sendJson(res, 400, { ok: false, error: adapter });
+      return;
+    }
+    let info: ModelCatalogInfo | undefined;
+    try {
+      const snapshot = await adapter.inspect();
+      info = snapshot.modelCatalogInfo;
+    } catch (error) {
+      const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
+      sendJson(res, 200, {
+        ok: true,
+        adapter: adapter.id,
+        models: [],
+        source: adapter.id,
+        fetchedAt: null,
+        error: message,
+      });
+      return;
+    }
+    if (info === undefined) {
+      sendJson(res, 200, {
+        ok: true,
+        adapter: adapter.id,
+        models: [],
+        source: adapter.id,
+        fetchedAt: null,
+        error:
+          adapter.id === "local"
+            ? null
+            : `no model catalog is available for the ${adapter.id} adapter`,
+      });
+      return;
+    }
+    sendJson(res, 200, { ok: true, adapter: adapter.id, ...info });
+    return;
+  }
+
   if (pathname === "/api/policy") {
     if (method !== "POST") {
       sendJson(res, 405, { ok: false, error: "Method not allowed" });
@@ -496,6 +575,19 @@ async function handleRequest(
     ) {
       sendJson(res, 400, { ok: false, error: "effort must be a string or null" });
       return;
+    }
+    const policyFold = tryLoadFold(options.foldRoot);
+    if (policyFold !== null && policyFold.ok) {
+      const validationError = await validateSharedSelection(
+        options,
+        policyFold,
+        body.model,
+        body.effort as string | null | undefined,
+      );
+      if (validationError !== null) {
+        sendJson(res, 400, { ok: false, error: validationError });
+        return;
+      }
     }
     const result = editSharedModel(options.foldRoot, body.model, {
       stateRoot: options.stateRoot,

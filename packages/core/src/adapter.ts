@@ -93,10 +93,31 @@ export interface RuntimeBot {
   };
 }
 
+export interface ModelCatalogEffort {
+  value: string;
+  label?: string;
+}
+
+export interface ModelCatalogEntry {
+  id: string;
+  label?: string;
+  efforts: ModelCatalogEffort[];
+  defaultEffort: string | null;
+  isDefault?: boolean;
+}
+
+export interface ModelCatalogInfo {
+  models: ModelCatalogEntry[];
+  source: string;
+  fetchedAt: string | null;
+  error: string | null;
+}
+
 export interface RuntimeSnapshot {
   adapter: string;
   bots: RuntimeBot[];
   modelCatalog?: string[];
+  modelCatalogInfo?: ModelCatalogInfo;
   sharedModel?: string;
 }
 
@@ -288,6 +309,7 @@ export interface WatchBotSignals {
 export interface WatchSignals {
   adapter: string;
   bots: WatchBotSignals[];
+  modelCatalogInfo?: ModelCatalogInfo;
   errors?: WatchSignalError[];
 }
 
