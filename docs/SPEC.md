@@ -930,7 +930,7 @@ Charterfold brand tokens (paper, ink, moss, rust) and responsive/mobile layouts.
 The server serves the built console from `packages/console/dist` by default.
 
 ```
-GET  /api/health    -> { ok, name, adapter }
+GET  /api/health    -> { ok, name, adapter } (unauthenticated probe)
 GET  /api/fold      -> { ok, bots, findings, summary }   (also /api/validate)
 GET  /api/plan      -> { ok, actions, summary: { changes, noOps } }
 GET  /api/prompts   -> { ok, diffs, summary }
@@ -940,7 +940,7 @@ POST /api/apply     -> requires JSON body {"confirm": true}; explicit apply
 GET  /api/prompt?bot=&target=&job=       -> desired prompt content/sha256
 POST /api/prompt/preview                  -> read-only unified diff for proposed content
 POST /api/prompt/edit                     -> requires {"confirm": true}; saves desired prompt
-POST /api/policy                          -> requires {"confirm": true, "model": "..."}; saves shared model
+POST /api/policy                          -> requires {"confirm": true, "model": "...", "effort"?: "..."|null}; saves shared model/effort
 GET  /api/jobs?bot=                       -> { ok, jobs (redacted), summary }
 GET  /api/job?bot=&job=                   -> { ok, job }
 POST /api/job/preview                     -> read-only job create/update/delete preview
@@ -956,11 +956,14 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
 - The API binds `127.0.0.1` by default. Multi-user accounts/RBAC/OAuth remain
   non-goals for v0, but an **optional bearer token** can protect `/api/*`:
   configure `CHARTERFOLD_API_TOKEN` or `--token-file <path>` (avoid secrets in
-  argv). When set, every `/api/*` route requires `Authorization: Bearer <token>`
-  compared via constant-time SHA-256 digest comparison and returns `401` with
-  `WWW-Authenticate: Bearer` otherwise. Static console assets remain public so
-  the UI can prompt for the token (stored in browser session storage only and
-  attached to API fetches); no token values appear in logs or responses.
+  argv). When set, every `/api/*` route except `GET /api/health` requires
+  `Authorization: Bearer <token>` compared via constant-time SHA-256 digest
+  comparison and returns `401` with `WWW-Authenticate: Bearer` otherwise.
+  `GET /api/health` stays unauthenticated for uptime probes and returns only
+  `{ ok, name, adapter }` (no fold, bot, secret or token data). Static console
+  assets remain public so the UI can prompt for the token (stored in browser
+  session storage only and attached to API fetches); no token values appear in
+  logs or responses.
 - The console lists bots with effective model policy/source, shows plan actions
   with an explicit review → confirm apply step, renders prompt diffs, shows
   watch findings/alerts, displays redacted secret metadata/fingerprints, and

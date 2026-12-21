@@ -478,9 +478,14 @@ test("optional bearer token protects API routes while static console stays publi
   const consoleDir = path.join(root, "dist");
   mkdirSync(consoleDir, { recursive: true });
   writeFileSync(path.join(consoleDir, "index.html"), "<h1>Console</h1>");
+  const foldRoot = path.join(root, "fold");
+  writeFile(foldRoot, "model-policy.yaml", POLICY);
+  writeFile(foldRoot, "bots/examplebot.yaml", SPEC);
+  writeFile(foldRoot, "prompts/SOUL.md", "# Charter\n");
+  writeFile(foldRoot, "prompts/daily-review.md", "# Job\n");
   const token = "test-bearer-token-value";
   const handle = await startServer({
-    foldRoot: path.join(root, "fold"),
+    foldRoot,
     stateRoot: path.join(root, "state"),
     consoleDir,
     token,
@@ -490,20 +495,31 @@ test("optional bearer token protects API routes while static console stays publi
     assert.equal(staticIndex.status, 200);
     assert.equal(await staticIndex.text(), "<h1>Console</h1>");
 
-    const noAuth = await request(handle.base, "/api/health");
+    // Health is unauthenticated even with a token configured and exposes only
+    // ok/name/adapter (no fold, bot, secret or token data).
+    const health = await request(handle.base, "/api/health");
+    assert.equal(health.status, 200);
+    assert.deepEqual(Object.keys(health.body).sort(), ["adapter", "name", "ok"]);
+    assert.equal(health.body.ok, true);
+    assert.equal(health.text.includes(token), false);
+    assert.equal(health.text.includes("examplebot"), false);
+    const healthPost = await request(handle.base, "/api/health", { method: "POST" });
+    assert.equal(healthPost.status, 405);
+
+    const noAuth = await request(handle.base, "/api/fold");
     assert.equal(noAuth.status, 401);
     assert.equal(noAuth.body.error, "Unauthorized");
     assert.equal(noAuth.text.includes(token), false);
-    const noAuthResponse = await fetch(`${handle.base}/api/health`);
+    const noAuthResponse = await fetch(`${handle.base}/api/fold`);
     assert.equal(noAuthResponse.headers.get("www-authenticate"), "Bearer");
 
-    const wrong = await request(handle.base, "/api/health", {
+    const wrong = await request(handle.base, "/api/fold", {
       headers: { authorization: "Bearer wrong-token" },
     });
     assert.equal(wrong.status, 401);
     assert.equal(wrong.text.includes(token), false);
 
-    const valid = await request(handle.base, "/api/health", {
+    const valid = await request(handle.base, "/api/fold", {
       headers: { authorization: `Bearer ${token}` },
     });
     assert.equal(valid.status, 200);

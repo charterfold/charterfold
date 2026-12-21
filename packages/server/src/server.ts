@@ -358,17 +358,23 @@ async function handleRequest(
     return;
   }
 
+  // Health is intentionally unauthenticated so uptime probes keep working when
+  // bearer-token auth is enabled. It leaks only ok/name/adapter.
+  if (pathname === "/api/health") {
+    if (method !== "GET") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    sendJson(res, 200, { ok: true, name: "charterfold", adapter: "local" });
+    return;
+  }
+
   if (
     options.token !== undefined &&
     options.token.length > 0 &&
     !isAuthorized(req, options.token)
   ) {
     sendJson(res, 401, { ok: false, error: "Unauthorized" }, { "www-authenticate": "Bearer" });
-    return;
-  }
-
-  if (pathname === "/api/health" && method === "GET") {
-    sendJson(res, 200, { ok: true, name: "charterfold", adapter: "local" });
     return;
   }
 

@@ -181,7 +181,8 @@ Dockerfile               Node 26 runtime image (non-root node user, /state defau
   `@charterfold/server` binds `127.0.0.1` by default; no
   multi-user RBAC/OAuth in v0 (non-goal). Optional bearer token comes from
   `CHARTERFOLD_API_TOKEN` or `--token-file <path>` (never accept secrets via
-  argv); when set, all `/api/*` routes require `Authorization: Bearer` using
+  argv); when set, all `/api/*` routes except unauthenticated minimal
+  `GET /api/health` require `Authorization: Bearer` using
   constant-time SHA-256 digest comparison, static console assets stay public,
   and the console stores the token only in browser sessionStorage. Never return
   secret/token values, stacks or raw file paths in errors. `POST /api/apply`

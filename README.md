@@ -205,10 +205,11 @@ The self-hosted console (`packages/console`) talks to the JSON API
 by default; multi-user RBAC/OAuth is out of scope for v0. For LAN/tunnel
 exposure, set an optional bearer token with `CHARTERFOLD_API_TOKEN` or
 `--token-file <path>` (prefer these over putting secrets in argv): all `/api/*`
-routes then require `Authorization: Bearer <token>`, while the static console
-stays loadable and prompts for the token (stored only in browser session
-storage). API responses never return secret values; `POST /api/apply` requires
-an explicit `{"confirm": true}` body.
+routes except the minimal unauthenticated `GET /api/health` probe then require
+`Authorization: Bearer <token>`, while the static console stays loadable and
+prompts for the token (stored only in browser session storage). API responses
+never return secret values; `POST /api/apply` requires an explicit
+`{"confirm": true}` body.
 
 ```sh
 npm run build   # builds the site and the console
