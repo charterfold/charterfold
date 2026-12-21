@@ -134,8 +134,9 @@ targets generated runtime directories over SSH. Secret rotation
 undone.
 
 Bots are declared in `bots/<name>.yaml` with Markdown prompts under the fold
-root and a shared `model-policy.yaml` (`modelPolicy: shared`, with optional
-per-bot `{ model }` exceptions); the v0 schema, CLI JSON shapes, watch checks,
+root and a shared `model-policy.yaml` (`modelPolicy: shared` with optional
+`shared.effort`, plus optional per-bot `{ model, effort }` exceptions and job
+overrides); the v0 schema, CLI JSON shapes, watch checks,
 and schema rules are documented in [`docs/SPEC.md`](docs/SPEC.md). For the local
 reference adapter, optional `<state>/watch.json` supplies liveness/model/key/run
 fixtures; the file is sanitized to names/statuses only and never exposes secret

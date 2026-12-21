@@ -36,6 +36,7 @@ export interface JobAutomation {
   effectiveModel: string | null;
   modelSource: string;
   effectiveEffort: string | null;
+  effortSource: string | null;
   promptSha256: string | null;
 }
 
@@ -209,6 +210,15 @@ function jobView(
   const effectiveModel = job.model ?? botPolicy?.model ?? null;
   const modelSource =
     job.model !== undefined ? "job-exception" : (botPolicy?.source ?? "unresolved");
+  const effectiveEffort = job.effort ?? botPolicy?.effort ?? null;
+  const effortSource =
+    job.effort !== undefined
+      ? "job-exception"
+      : botPolicy?.effort != null
+        ? botPolicy.source === "shared"
+          ? "shared"
+          : "bot-exception"
+        : null;
   const precheck = clonePrecheck(job.precheck);
   return {
     bot: botName,
@@ -224,7 +234,8 @@ function jobView(
     enabled: job.enabled ?? true,
     effectiveModel,
     modelSource,
-    effectiveEffort: job.effort ?? null,
+    effectiveEffort,
+    effortSource,
     promptSha256: promptSha,
   };
 }

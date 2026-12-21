@@ -887,28 +887,7 @@ export class OrcaAdapter implements Adapter {
 
   plan(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[] {
     const liveBots = new Map(snapshot.bots.map((bot) => [bot.name, bot]));
-    const policies = new Map(resolveModelPolicies(desired).map((policy) => [policy.bot, policy]));
-    const planSnapshot: RuntimeSnapshot = {
-      adapter: snapshot.adapter,
-      bots: snapshot.bots.map((bot) => ({ ...bot, prompts: { ...bot.prompts, jobs: [...bot.prompts.jobs] } })),
-    };
-    for (const bot of planSnapshot.bots) {
-      const desiredBot = desired.bots.find((entry) => entry.name === bot.name);
-      if (desiredBot === undefined) continue;
-      const effectiveModel = policies.get(bot.name)?.model ?? null;
-      bot.prompts.jobs = bot.prompts.jobs.map((liveJob) => {
-        const desiredJob = desiredBot.spec.prompts.jobs.find((entry) => entry.name === liveJob.name);
-        if (
-          desiredJob !== undefined &&
-          desiredJob.model === undefined &&
-          (liveJob.model === effectiveModel || liveJob.model === undefined)
-        ) {
-          return { ...liveJob, model: undefined };
-        }
-        return liveJob;
-      });
-    }
-    const base = planFold(desired, planSnapshot, {}).filter(
+    const base = planFold(desired, snapshot, {}).filter(
       (action) => action.kind !== "write-secret" && action.kind !== "remove-secret",
     );
     const desiredBots = new Map(
@@ -1206,6 +1185,8 @@ export class OrcaAdapter implements Adapter {
       );
       const effectiveJobModel = (jobName: string): string =>
         jobPolicies.get(jobName)?.model ?? policies.get(botName)?.model ?? "";
+      const effectiveJobEffort = (jobName: string): string | null =>
+        jobPolicies.get(jobName)?.effort ?? null;
       const runCli = async (
         args: string[],
         description: string,
@@ -1261,8 +1242,9 @@ export class OrcaAdapter implements Adapter {
         }
         if (changed.has("model") || changed.has("effort")) {
           if (changed.has("model")) args.push("--model", effectiveJobModel(job.name));
-          if (changed.has("effort") && job.effort !== undefined) {
-            args.push("--effort", job.effort);
+          if (changed.has("effort")) {
+            const effort = effectiveJobEffort(job.name);
+            if (effort !== null) args.push("--effort", effort);
           }
         }
         if (changed.has("enabled")) args.push(job.enabled === false ? "--disabled" : "--enabled");
@@ -1286,7 +1268,8 @@ export class OrcaAdapter implements Adapter {
         if (job.timezone !== undefined) args.push("--timezone", job.timezone);
         if (job.agent !== undefined) args.push("--agent", job.agent);
         args.push("--model", effectiveJobModel(job.name));
-        if (job.effort !== undefined) args.push("--effort", job.effort);
+        const effort = effectiveJobEffort(job.name);
+        if (effort !== null) args.push("--effort", effort);
         args.push("--runs-in", runsInFlag(job.runsIn ?? "new"));
         args.push(...precheckArgs(job));
         args.push(job.enabled === false ? "--disabled" : "--enabled");

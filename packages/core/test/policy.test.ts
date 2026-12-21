@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { loadFold, resolveModelPolicies } from "../src/index.ts";
+import { loadFold, resolveJobModelPolicies, resolveModelPolicies } from "../src/index.ts";
 
 const SHARED_POLICY = `apiVersion: policy/v1alpha1
 kind: ModelPolicy
@@ -57,12 +57,14 @@ test("resolves shared and per-bot exception policies with source", () => {
         {
           bot: "exceptionbot",
           model: "provider/exception-model",
+          effort: null,
           source: "bot-exception",
           declared: { model: "provider/exception-model" },
         },
         {
           bot: "sharedbot",
           model: "provider/example-model",
+          effort: null,
           source: "shared",
           declared: "shared",
         },
@@ -85,7 +87,7 @@ test("reports a missing shared policy when a bot uses shared", () => {
         true,
       );
       assert.deepEqual(resolveModelPolicies(fold), [
-        { bot: "examplebot", model: null, source: "unresolved", declared: "shared" },
+        { bot: "examplebot", model: null, effort: null, source: "unresolved", declared: "shared" },
       ]);
     },
   );
@@ -105,6 +107,83 @@ test("allows explicit exception policy without a shared policy file", () => {
       assert.equal(fold.ok, true);
       assert.equal(fold.sharedModelPolicy, undefined);
       assert.equal(resolveModelPolicies(fold)[0].source, "bot-exception");
+    },
+  );
+});
+
+test("parses shared effort and resolves job effort precedence", () => {
+  withFold(
+    {
+      "model-policy.yaml": `${SHARED_POLICY}  effort: high\n`,
+      "prompts/SOUL.md": "# Charter\n",
+      "bots/sharedbot.yaml": `apiVersion: bots/v1alpha1
+kind: Bot
+metadata:
+  name: sharedbot
+runtime:
+  adapter: local
+modelPolicy: shared
+prompts:
+  charter: prompts/SOUL.md
+  jobs:
+    - name: inherited
+      schedule: "0 10 * * *"
+      prompt: prompts/SOUL.md
+    - name: override
+      schedule: "0 11 * * *"
+      prompt: prompts/SOUL.md
+      effort: low
+`,
+      "bots/exceptionbot.yaml": `apiVersion: bots/v1alpha1
+kind: Bot
+metadata:
+  name: exceptionbot
+runtime:
+  adapter: local
+modelPolicy:
+  model: provider/exception-model
+  effort: medium
+prompts:
+  charter: prompts/SOUL.md
+  jobs:
+    - name: exception-job
+      schedule: "0 12 * * *"
+      prompt: prompts/SOUL.md
+`,
+    },
+    (root) => {
+      const fold = loadFold(root);
+      assert.equal(fold.ok, true);
+      assert.deepEqual(fold.sharedModelPolicy, { model: "provider/example-model", effort: "high" });
+      const policies = resolveModelPolicies(fold);
+      assert.equal(policies.find((policy) => policy.bot === "sharedbot")?.effort, "high");
+      assert.equal(policies.find((policy) => policy.bot === "exceptionbot")?.effort, "medium");
+      const jobs = resolveJobModelPolicies(fold);
+      const inherited = jobs.find((job) => job.job === "inherited");
+      assert.equal(inherited?.effort, "high");
+      assert.equal(inherited?.effortSource, "shared");
+      const override = jobs.find((job) => job.job === "override");
+      assert.equal(override?.effort, "low");
+      assert.equal(override?.effortSource, "job-exception");
+      const exceptionJob = jobs.find((job) => job.bot === "exceptionbot");
+      assert.equal(exceptionJob?.effort, "medium");
+      assert.equal(exceptionJob?.effortSource, "bot-exception");
+    },
+  );
+
+  withFold(
+    {
+      "model-policy.yaml": `${SHARED_POLICY}  effort: Bad Effort\n`,
+      "prompts/SOUL.md": "# Charter\n",
+      "bots/examplebot.yaml": botSpec("examplebot", "modelPolicy: shared\n"),
+    },
+    (root) => {
+      const fold = loadFold(root);
+      assert.equal(fold.ok, false);
+      assert.equal(
+        fold.findings.some((finding) => finding.code === "policy.shared.effort"),
+        true,
+      );
     },
   );
 });

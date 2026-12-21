@@ -747,6 +747,107 @@ shared:
   }
 });
 
+test("shared effort changes plan job updates and surface as drift", async () => {
+  const fixture = setup();
+  try {
+    const runner = new FakeOrcaRunner(fixture.base);
+    runner.automations = [
+      automation("auto-1", "daily-review", "# Daily review\n", {
+        bot: {
+          botId: "bot-uuid-1",
+          runsIn: "new",
+          agentSetup: {
+            agent: "opencode",
+            launch: { model: "provider/example-model", options: { effort: "high" } },
+          },
+          resultsTo: "chat",
+        },
+      }),
+      automation("auto-2", "nightly-audit", "# Nightly audit\n", {
+        rrule: "0 3 * * *",
+        enabled: false,
+        precheck: { command: "/usr/local/bin/precheck", timeoutSeconds: 60 },
+        bot: {
+          botId: "bot-uuid-1",
+          runsIn: "new",
+          agentSetup: {
+            agent: "opencode",
+            launch: { model: "provider/job-model", options: { effort: "low" } },
+          },
+          resultsTo: "chat",
+        },
+      }),
+    ];
+    fixture.write(
+      "model-policy.yaml",
+      `apiVersion: policy/v1alpha1
+kind: ModelPolicy
+shared:
+  model: provider/example-model
+  effort: high
+`,
+    );
+    // Jobs inherit shared effort, so the matching live automations are a no-op.
+    fixture.write(
+      "bots/examplebot.yaml",
+      foldSpec().replace("      effort: high\n", ""),
+    );
+    const adapter = new OrcaAdapter({
+      root: fixture.stateRoot,
+      runner,
+      actor: "tester",
+      clock: () => new Date("2026-12-21T12:00:00Z"),
+    });
+    const fold = loadFold(fixture.foldRoot);
+    assert.equal(fold.ok, true);
+    const noopPlan = adapter.plan(fold, await adapter.inspect());
+    assert.equal(
+      noopPlan.some((action) => action.kind === "update-job"),
+      false,
+      JSON.stringify(noopPlan),
+    );
+    await adapter.apply(fold, noopPlan);
+
+    fixture.write(
+      "model-policy.yaml",
+      `apiVersion: policy/v1alpha1
+kind: ModelPolicy
+shared:
+  model: provider/example-model
+  effort: medium
+`,
+    );
+    const changedFold = loadFold(fixture.foldRoot);
+    assert.equal(changedFold.ok, true);
+    const changedPlan = adapter.plan(changedFold, await adapter.inspect());
+    const jobUpdates = changedPlan.filter((action) => action.kind === "update-job");
+    assert.equal(jobUpdates.length, 1);
+    if (jobUpdates[0].kind === "update-job") {
+      assert.equal(jobUpdates[0].job, "daily-review");
+      assert.deepEqual(jobUpdates[0].changes, ["effort"]);
+    }
+    const drift = await adapter.verify(changedFold);
+    assert.equal(
+      drift.some((finding) => finding.code === "drift.job-settings" && /effort/.test(finding.message)),
+      true,
+    );
+    await adapter.apply(changedFold, changedPlan);
+    assert.equal(
+      runner.automations.find((entry) => entry.name === "daily-review")?.bot.agentSetup.launch.options
+        .effort,
+      "medium",
+    );
+    assert.equal(
+      runner.automations.find((entry) => entry.name === "nightly-audit")?.bot.agentSetup.launch.options
+        .effort,
+      "low",
+    );
+    assert.deepEqual(await adapter.verify(changedFold), []);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test("refuses owner-only, churn, catalog, override and unsupported precheck cases", async () => {
   const fixture = setup();
   try {

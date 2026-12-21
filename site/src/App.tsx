@@ -175,9 +175,10 @@ export default function App() {
             <h2>Small vocabulary, clear boundaries.</h2>
             <p className="prose">
               Charterfold keeps desired state in{" "}
-              <code>bots/&lt;name&gt;.yaml</code>, a shared <code>model-policy.yaml</code>,
-              optional <code>secrets.yaml</code> / <code>mcp.yaml</code>, and plain Markdown
-              prompts, then reconciles it against live runtimes through a small adapter interface.
+              <code>bots/&lt;name&gt;.yaml</code>, a shared <code>model-policy.yaml</code>{" "}
+              (<code>shared.model</code> and optional <code>shared.effort</code>, with per-bot and
+              job overrides), optional <code>secrets.yaml</code> / <code>mcp.yaml</code>, and plain
+              Markdown prompts, then reconciles it against live runtimes through a small adapter interface.
               The console and CLI speak the same API, so an agent can drive it too.
             </p>
           </div>

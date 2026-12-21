@@ -10,10 +10,11 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { createPatch } from "diff";
+import { parse as parseYaml } from "yaml";
 import type { HistoryEntry } from "./adapter.ts";
 import { loadFold } from "./fold.ts";
 import { hashPrompt, PlanError } from "./plan.ts";
-import { MODEL_POLICY_FILENAME } from "./policy.ts";
+import { EFFORT_RE, MODEL_POLICY_FILENAME } from "./policy.ts";
 import type { Fold } from "./types.ts";
 import { compareText, isOutside } from "./util.ts";
 
@@ -23,6 +24,8 @@ export interface EditOptions {
   stateRoot: string;
   actor?: string;
   now?: Date;
+  /** Shared effort; undefined preserves the existing value, null/empty clears it. */
+  effort?: string | null;
 }
 
 export interface PromptSelector {
@@ -58,9 +61,24 @@ export interface PromptEditResult extends PromptPreviewResult {
 
 export interface SharedModelEditResult {
   model: string;
+  effort?: string;
   changed: boolean;
   backup?: string;
   timestamp: string;
+}
+
+function existingSharedEffort(content: string | null): string | undefined {
+  if (content === null) return undefined;
+  try {
+    const parsed = parseYaml(content) as unknown;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+    const shared = (parsed as Record<string, unknown>).shared;
+    if (typeof shared !== "object" || shared === null || Array.isArray(shared)) return undefined;
+    const effort = (shared as Record<string, unknown>).effort;
+    return typeof effort === "string" && effort.trim().length > 0 ? effort.trim() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function backupStamp(when: Date): string {
@@ -164,10 +182,25 @@ export function editSharedModel(
   const when = options.now ?? new Date();
   const actor = options.actor ?? process.env.USER ?? "unknown";
   const target = path.join(foldRoot, MODEL_POLICY_FILENAME);
-  const content = `apiVersion: policy/v1alpha1\nkind: ModelPolicy\nshared:\n  model: ${model}\n`;
   const oldContent = existsSync(target) ? readFileSync(target, "utf8") : null;
+  let effort: string | undefined;
+  if (options.effort === undefined) {
+    effort = existingSharedEffort(oldContent);
+  } else if (options.effort !== null && options.effort.trim().length > 0) {
+    const trimmed = options.effort.trim();
+    if (!EFFORT_RE.test(trimmed)) {
+      throw new PlanError("effort must be a lowercase identifier");
+    }
+    effort = trimmed;
+  }
+  const content = `apiVersion: policy/v1alpha1\nkind: ModelPolicy\nshared:\n  model: ${model}\n${effort !== undefined ? `  effort: ${effort}\n` : ""}`;
   if (oldContent === content) {
-    return { model, changed: false, timestamp: when.toISOString() };
+    return {
+      model,
+      ...(effort !== undefined ? { effort } : {}),
+      changed: false,
+      timestamp: when.toISOString(),
+    };
   }
   const backup =
     oldContent !== null
@@ -192,8 +225,14 @@ export function editSharedModel(
     actions: [],
     backups: backup !== undefined ? [backup] : [],
     model,
+    ...(effort !== undefined ? { effort } : {}),
   });
-  const result: SharedModelEditResult = { model, changed: true, timestamp: when.toISOString() };
+  const result: SharedModelEditResult = {
+    model,
+    ...(effort !== undefined ? { effort } : {}),
+    changed: true,
+    timestamp: when.toISOString(),
+  };
   if (backup !== undefined) result.backup = backup;
   return result;
 }

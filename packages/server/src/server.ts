@@ -139,6 +139,7 @@ function foldPayload(fold: Fold) {
       placement: bot.spec.runtime.placement ?? null,
       declared: bot.spec.modelPolicy,
       effectiveModel: policy?.model ?? null,
+      effectiveEffort: policy?.effort ?? null,
       policySource: policy?.source ?? "unresolved",
       jobs: bot.spec.prompts.jobs.map((job) => {
         const jobPolicy = jobPolicies.get(`${bot.name}\0${job.name}`);
@@ -156,6 +157,7 @@ function foldPayload(fold: Fold) {
           effectiveModel: jobPolicy?.model ?? null,
           modelSource: jobPolicy?.source ?? "unresolved",
           effectiveEffort: jobPolicy?.effort ?? null,
+          effectiveEffortSource: jobPolicy?.effortSource ?? null,
         };
       }),
       secrets: bot.spec.runtime.secrets ?? [],
@@ -176,6 +178,7 @@ function foldPayload(fold: Fold) {
   return {
     ok: fold.ok,
     sharedModel: fold.sharedModelPolicy?.model ?? null,
+    sharedEffort: fold.sharedModelPolicy?.effort ?? null,
     bots,
     findings: fold.findings,
     summary: { bots: bots.length, errors, warnings },
@@ -396,8 +399,17 @@ async function handleRequest(
       sendJson(res, 400, { ok: false, error: "model is required" });
       return;
     }
+    if (
+      body.effort !== undefined &&
+      body.effort !== null &&
+      typeof body.effort !== "string"
+    ) {
+      sendJson(res, 400, { ok: false, error: "effort must be a string or null" });
+      return;
+    }
     const result = editSharedModel(options.foldRoot, body.model, {
       stateRoot: options.stateRoot,
+      ...(body.effort !== undefined ? { effort: body.effort as string | null } : {}),
     });
     sendJson(res, 200, { ok: true, ...result });
     return;

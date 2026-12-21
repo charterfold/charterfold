@@ -102,6 +102,7 @@ test("parses full scheduled job automation fields and resolves effective job pol
           model: "provider/example-model",
           source: "shared",
           effort: null,
+          effortSource: null,
         },
         {
           bot: "examplebot",
@@ -109,6 +110,7 @@ test("parses full scheduled job automation fields and resolves effective job pol
           model: "provider/job-model",
           source: "job-exception",
           effort: "high",
+          effortSource: "job-exception",
         },
       ]);
     },

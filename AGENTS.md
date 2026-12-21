@@ -29,9 +29,10 @@ message here.
 - **Desired state stays plain.** `bots/<name>.yaml`, optional `model-policy.yaml`
   plus Markdown prompts; no generated state or hidden databases in the source of
   truth. Any bot using `modelPolicy: shared` requires `model-policy.yaml`
-  (`apiVersion: policy/v1alpha1`, `kind: ModelPolicy`, `shared.model`); explicit
-  `{ model }` exceptions win with source `bot-exception`. Keep `model-policy.yaml`
-  in test fixtures that use shared policies.
+  (`apiVersion: policy/v1alpha1`, `kind: ModelPolicy`, `shared.model` plus
+  optional `shared.effort`); explicit `{ model, effort? }` exceptions win with
+  source `bot-exception`; job `effort` overrides inherited effort. Keep
+  `model-policy.yaml` in test fixtures that use shared policies.
 - **Secrets are per-bot by default; shared use is explicit.** Bot specs list
   secret names only. `secrets.yaml` (`secrets/v1alpha1` / `SecretsPolicy` /
   `shared: [{ name, allowBots }]`) opts shared names in for an explicit bot

@@ -637,6 +637,7 @@ servers:
         placement: "host:worker-1",
         declared: "shared",
         effectiveModel: "provider/example-model",
+        effectiveEffort: null,
         policySource: "shared",
         jobs: [
           {
@@ -653,6 +654,7 @@ servers:
             effectiveModel: "provider/example-model",
             modelSource: "shared",
             effectiveEffort: null,
+            effectiveEffortSource: null,
           },
         ],
         mcp: {
@@ -709,7 +711,7 @@ servers:
     assert.match(
       human.stdout,
       new RegExp(
-        `BOT examplebot adapter=local placement=host:worker-1 declared=shared effective=provider/example-model source=shared mcp=filesystem disabled=- agentConfig=opencode:${resolvedAgentConfig.sha256.slice(0, 12)} image=example-runtime`,
+        `BOT examplebot adapter=local placement=host:worker-1 declared=shared effective=provider/example-model source=shared effort=- mcp=filesystem disabled=- agentConfig=opencode:${resolvedAgentConfig.sha256.slice(0, 12)} image=example-runtime`,
       ),
     );
     assert.match(human.stdout, /POLICY: 1 resolved, 0 unresolved/);

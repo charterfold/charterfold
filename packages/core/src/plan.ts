@@ -7,6 +7,8 @@ import {
   resolveMcpConfig,
   toMcpRuntimeConfig,
 } from "./mcp.ts";
+import { resolveJobModelPolicies } from "./policy.ts";
+import type { EffectiveJobModelPolicy } from "./policy.ts";
 import type { BotJobSpec, Fold, JobPrecheckSpec, ModelPolicy } from "./types.ts";
 import { compareText } from "./util.ts";
 
@@ -90,10 +92,28 @@ function normalizedJobConfig(
   };
 }
 
-function jobConfigChanges(desired: BotJobSpec, live: RuntimeJob): string[] {
+function jobConfigChanges(
+  desired: BotJobSpec,
+  live: RuntimeJob,
+  policy?: EffectiveJobModelPolicy,
+): string[] {
   const changes: string[] = [];
-  const desiredConfig = normalizedJobConfig(desired);
-  const liveConfig = normalizedJobConfig(live);
+  const desiredEffective: BotJobSpec = { ...desired };
+  if (desiredEffective.model === undefined && policy?.model != null) {
+    desiredEffective.model = policy.model;
+  }
+  if (desiredEffective.effort === undefined && policy?.effort != null) {
+    desiredEffective.effort = policy.effort;
+  }
+  const liveEffective: RuntimeJob = { ...live };
+  if (desired.model === undefined && liveEffective.model === undefined && policy?.model != null) {
+    liveEffective.model = policy.model;
+  }
+  if (desired.effort === undefined && liveEffective.effort === undefined && policy?.effort != null) {
+    liveEffective.effort = policy.effort;
+  }
+  const desiredConfig = normalizedJobConfig(desiredEffective);
+  const liveConfig = normalizedJobConfig(liveEffective);
   for (const field of JOB_CHANGE_FIELDS) {
     if (JSON.stringify(desiredConfig[field]) !== JSON.stringify(liveConfig[field])) {
       changes.push(field);
@@ -133,6 +153,9 @@ export function planFold(
   const desiredBots = desired.bots
     .filter((bot) => bot.spec.runtime.adapter === snapshot.adapter)
     .sort((a, b) => compareText(a.name, b.name));
+  const jobPolicies = new Map(
+    resolveJobModelPolicies(desired).map((policy) => [`${policy.bot}\0${policy.job}`, policy]),
+  );
   const liveBots = new Map(snapshot.bots.map((bot) => [bot.name, bot]));
   const desiredNames = new Set(desiredBots.map((bot) => bot.name));
   const desiredMcpConfigs = resolveMcpConfig(desired);
@@ -268,7 +291,11 @@ export function planFold(
             sha256: promptHash,
           });
         }
-        const changes = jobConfigChanges(job.specJob, liveJob);
+        const changes = jobConfigChanges(
+          job.specJob,
+          liveJob,
+          jobPolicies.get(`${bot.name}\0${job.name}`),
+        );
         if (liveJob.schedule !== job.schedule) changes.push("schedule");
         if (changes.length > 0) {
           actions.push({

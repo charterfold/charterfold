@@ -185,6 +185,7 @@ export interface HistoryEntry {
   bot?: string;
   backup?: string;
   model?: string;
+  effort?: string;
   target?: "charter" | "job";
   job?: string;
   declared?: string;

@@ -123,6 +123,7 @@ test("serves fold, plan, prompt diff, watch, and explicit apply without leaking 
         effectiveModel: "provider/example-model",
         modelSource: "shared",
         effectiveEffort: null,
+        effectiveEffortSource: null,
       },
     ]);
     assert.deepEqual(bots[0].secretBindings, [
@@ -372,19 +373,32 @@ test("policy and prompt edits require confirmation, create backups/history, and 
       body: JSON.stringify({ model: "provider/new-model" }),
     });
     assert.equal(policyNoConfirm.status, 400);
+    const badEffort = await request(handle.base, "/api/policy", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: true, model: "provider/new-model", effort: "Bad Effort" }),
+    });
+    assert.equal(badEffort.status, 400);
     const policyEdited = await request(handle.base, "/api/policy", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ confirm: true, model: "provider/new-model" }),
+      body: JSON.stringify({ confirm: true, model: "provider/new-model", effort: "high" }),
     });
     assert.equal(policyEdited.status, 200);
     assert.equal(policyEdited.body.model, "provider/new-model");
+    assert.equal(policyEdited.body.effort, "high");
     assert.equal(policyEdited.text.includes(SECRET_VALUE), false);
     const updatedFold = await request(handle.base, "/api/fold");
     assert.equal((updatedFold.body as { sharedModel: string }).sharedModel, "provider/new-model");
+    assert.equal((updatedFold.body as { sharedEffort: string }).sharedEffort, "high");
     assert.equal(
-      (updatedFold.body.bots as Array<{ effectiveModel: string }>)[0].effectiveModel,
+      (updatedFold.body.bots as Array<{ effectiveModel: string; effectiveEffort: string }>)[0]
+        .effectiveModel,
       "provider/new-model",
+    );
+    assert.equal(
+      (updatedFold.body.bots as Array<{ effectiveEffort: string }>)[0].effectiveEffort,
+      "high",
     );
     const entryNames = readFileSync(path.join(stateRoot, "history.jsonl"), "utf8")
       .trim()

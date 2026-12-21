@@ -2,6 +2,7 @@ import type { Finding, Fold, ModelPolicy, SharedModelPolicy } from "./types.ts";
 import { compareText } from "./util.ts";
 
 export const MODEL_POLICY_FILENAME = "model-policy.yaml";
+export const EFFORT_RE = /^[a-z0-9][a-z0-9._-]*$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -33,16 +34,29 @@ export function parseModelPolicy(raw: unknown): ParsedModelPolicy {
     error("policy.kind", "kind", 'kind must be "ModelPolicy"');
   }
   let model: string | undefined;
+  let effort: string | undefined;
   if (!isRecord(raw.shared) || !nonEmptyString(raw.shared.model)) {
     error("policy.shared.model", "shared.model", "shared.model must be a non-empty string");
   } else {
     model = raw.shared.model.trim();
   }
+  if (isRecord(raw.shared) && raw.shared.effort !== undefined) {
+    if (typeof raw.shared.effort !== "string" || !EFFORT_RE.test(raw.shared.effort.trim())) {
+      error(
+        "policy.shared.effort",
+        "shared.effort",
+        "shared.effort must be a lowercase identifier",
+      );
+    } else {
+      effort = raw.shared.effort.trim();
+    }
+  }
 
   if (findings.length > 0 || model === undefined) {
     return { policy: null, findings };
   }
-  return { policy: { model }, findings };
+  const policy: SharedModelPolicy = effort !== undefined ? { model, effort } : { model };
+  return { policy, findings };
 }
 
 export type ModelPolicySource = "shared" | "bot-exception" | "unresolved";
@@ -50,6 +64,7 @@ export type ModelPolicySource = "shared" | "bot-exception" | "unresolved";
 export interface EffectiveModelPolicy {
   bot: string;
   model: string | null;
+  effort: string | null;
   source: ModelPolicySource;
   declared: ModelPolicy;
 }
@@ -62,6 +77,7 @@ export interface EffectiveJobModelPolicy {
   model: string | null;
   source: JobModelPolicySource;
   effort: string | null;
+  effortSource: "job-exception" | "bot-exception" | "shared" | null;
 }
 
 export function resolveJobModelPolicies(fold: Fold): EffectiveJobModelPolicy[] {
@@ -71,13 +87,23 @@ export function resolveJobModelPolicies(fold: Fold): EffectiveJobModelPolicy[] {
     const botPolicy = botPolicies.get(bot.name);
     if (botPolicy === undefined) continue;
     for (const job of [...bot.spec.prompts.jobs].sort((a, b) => compareText(a.name, b.name))) {
+      const effort = job.effort ?? botPolicy.effort ?? null;
+      const effortSource =
+        job.effort !== undefined
+          ? ("job-exception" as const)
+          : botPolicy.effort !== null
+            ? botPolicy.source === "shared"
+              ? ("shared" as const)
+              : ("bot-exception" as const)
+            : null;
       if (job.model !== undefined) {
         result.push({
           bot: bot.name,
           job: job.name,
           model: job.model,
           source: "job-exception",
-          effort: job.effort ?? null,
+          effort,
+          effortSource,
         });
       } else {
         result.push({
@@ -85,7 +111,8 @@ export function resolveJobModelPolicies(fold: Fold): EffectiveJobModelPolicy[] {
           job: job.name,
           model: botPolicy.model,
           source: botPolicy.source,
-          effort: job.effort ?? null,
+          effort,
+          effortSource,
         });
       }
     }
@@ -102,6 +129,7 @@ export function resolveModelPolicies(fold: Fold): EffectiveModelPolicy[] {
           return {
             bot: bot.name,
             model: fold.sharedModelPolicy.model,
+            effort: fold.sharedModelPolicy.effort ?? null,
             source: "shared" as const,
             declared: "shared" as const,
           };
@@ -109,6 +137,7 @@ export function resolveModelPolicies(fold: Fold): EffectiveModelPolicy[] {
         return {
           bot: bot.name,
           model: null,
+          effort: null,
           source: "unresolved" as const,
           declared: "shared" as const,
         };
@@ -116,6 +145,7 @@ export function resolveModelPolicies(fold: Fold): EffectiveModelPolicy[] {
       return {
         bot: bot.name,
         model: bot.spec.modelPolicy.model,
+        effort: bot.spec.modelPolicy.effort ?? null,
         source: "bot-exception" as const,
         declared: { ...bot.spec.modelPolicy },
       };

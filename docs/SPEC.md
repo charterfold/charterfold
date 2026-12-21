@@ -61,7 +61,8 @@ monitoring:
   fold. Adapters read values from their configured secret source and write
   them as `0600` files inside `0700` directories.
 - `modelPolicy` is `shared` or an explicit mapping with a non-empty `model`
-  (provider/model string) for a deliberate exception.
+  (provider/model string) and optional lowercase `effort` for a deliberate
+  exception.
 - `prompts.charter` is required. `prompts.jobs` is optional; each job needs a
   unique lowercase DNS-style `name`, a 5-field numeric cron `schedule`, and a
   `prompt` path. Cron supports `*`, lists, ranges and `/step`; fields are
@@ -77,8 +78,11 @@ monitoring:
   shell-free `precheck` (`command`, optional `args` list, optional
   `timeoutSeconds` 1–86400), and `enabled` (boolean, default `true`). Job model
   precedence: job `model` → `job-exception`; otherwise inherit the bot's
-  effective model policy. Plan tracks changes to all job fields and never
-  executes precheck commands. Invalid fields produce stable `job.*` findings
+  effective model policy. Job effort precedence: job `effort` →
+  `job-exception`; otherwise inherit the bot's effective effort policy (bot
+  exception `effort` or `shared.effort`). `charterfold list` and
+  `charterfold jobs list` expose `effectiveEffort` and `effortSource`. Plan
+  tracks changes to all job fields and never executes precheck commands. Invalid fields produce stable `job.*` findings
   (`job.timezone`, `job.agent`, `job.model`, `job.effort`, `job.runs-in`,
   `job.precheck.*`, `job.enabled`).
 - Prompt paths are relative to the fold root and confined to it: absolute paths,
@@ -96,16 +100,22 @@ apiVersion: policy/v1alpha1
 kind: ModelPolicy
 shared:
   model: provider/example-model
+  effort: high
 ```
 
 - `apiVersion` must be `policy/v1alpha1`; `kind` must be `ModelPolicy`;
-  `shared.model` is a required non-empty string.
+  `shared.model` is a required non-empty string; `shared.effort` is an optional
+  lowercase identifier (`policy.shared.effort` if invalid).
 - When any bot uses `modelPolicy: shared`, the file is required
   (`fold.shared-model-missing` if absent). Bots with an explicit `modelPolicy`
   exception do not require it.
-- Effective policy per bot: explicit `{ model }` wins with source
+- Effective policy per bot: explicit `{ model, effort? }` wins with source
   `bot-exception`; `shared` resolves from `model-policy.yaml` with source
-  `shared`; without a shared policy it reports `unresolved`.
+  `shared`; without a shared policy it reports `unresolved`. For each job,
+  `effectiveEffort` is the job `effort` if set, otherwise the bot policy effort;
+  `effortSource` is `job-exception`, `bot-exception`, `shared` or null.
+- `POST /api/policy` accepts `{ "confirm": true, "model": "…", "effort": "…" | null }`;
+  omitting `effort` preserves the existing `shared.effort`.
 
 ### Secrets scoping
 

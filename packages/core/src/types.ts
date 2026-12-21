@@ -27,7 +27,7 @@ export interface BotJobSpec {
   enabled?: boolean;
 }
 
-export type ModelPolicy = "shared" | { model: string };
+export type ModelPolicy = "shared" | { model: string; effort?: string };
 
 export interface McpEnvEntry {
   key: string;
@@ -187,6 +187,7 @@ export interface LoadedBot {
 
 export interface SharedModelPolicy {
   model: string;
+  effort?: string;
 }
 
 export interface SharedSecret {

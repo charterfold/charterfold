@@ -302,6 +302,7 @@ function printList(fold: Fold, json: boolean, modelPolicies: ReturnType<typeof r
       placement: bot?.spec.runtime.placement ?? null,
       declared: policy.declared,
       effectiveModel: policy.model,
+      effectiveEffort: policy.effort,
       policySource: policy.source,
       jobs: (bot?.spec.prompts.jobs ?? []).map((job) => {
         const jobPolicy = jobPolicies.get(`${policy.bot}\0${job.name}`);
@@ -319,6 +320,7 @@ function printList(fold: Fold, json: boolean, modelPolicies: ReturnType<typeof r
           effectiveModel: jobPolicy?.model ?? null,
           modelSource: jobPolicy?.source ?? "unresolved",
           effectiveEffort: jobPolicy?.effort ?? null,
+          effectiveEffortSource: jobPolicy?.effortSource ?? null,
         };
       }),
       mcp,
@@ -340,6 +342,8 @@ function printList(fold: Fold, json: boolean, modelPolicies: ReturnType<typeof r
         {
           ok: true,
           fold: fold.root,
+          sharedModel: fold.sharedModelPolicy?.model ?? null,
+          sharedEffort: fold.sharedModelPolicy?.effort ?? null,
           bots: rows,
           summary: { bots: rows.length, unresolved },
         },
@@ -358,7 +362,7 @@ function printList(fold: Fold, json: boolean, modelPolicies: ReturnType<typeof r
         ? `${row.agentConfig.profile}:${row.agentConfig.sha256.slice(0, 12)}`
         : `${row.agentConfig.profile}:unresolved`;
       lines.push(
-        `BOT ${row.name} adapter=${row.adapter} placement=${placement} declared=${describePolicy(row.declared)} effective=${effective} source=${row.policySource} mcp=${row.mcp.servers.map((server) => server.name).join(",") || "-"} disabled=${row.mcp.disabled.join(",") || "-"} agentConfig=${agentConfig} image=${row.runtime.image?.recipe ?? "-"}`,
+        `BOT ${row.name} adapter=${row.adapter} placement=${placement} declared=${describePolicy(row.declared)} effective=${effective} source=${row.policySource} effort=${row.effectiveEffort ?? "-"} mcp=${row.mcp.servers.map((server) => server.name).join(",") || "-"} disabled=${row.mcp.disabled.join(",") || "-"} agentConfig=${agentConfig} image=${row.runtime.image?.recipe ?? "-"}`,
       );
     }
     lines.push(
@@ -522,7 +526,7 @@ function printJobsList(fold: Fold, jobs: JobAutomation[], json: boolean): void {
   const lines = [`Fold: ${fold.root}`];
   for (const job of jobs) {
     lines.push(
-      `JOB ${job.bot}/${job.job} schedule=${JSON.stringify(job.schedule)} prompt=${job.prompt} enabled=${job.enabled} runsIn=${job.runsIn} effectiveModel=${job.effectiveModel ?? "UNRESOLVED"} source=${job.modelSource}`,
+      `JOB ${job.bot}/${job.job} schedule=${JSON.stringify(job.schedule)} prompt=${job.prompt} enabled=${job.enabled} runsIn=${job.runsIn} effectiveModel=${job.effectiveModel ?? "UNRESOLVED"} source=${job.modelSource} effectiveEffort=${job.effectiveEffort ?? "-"} effortSource=${job.effortSource ?? "-"}`,
     );
   }
   if (jobs.length === 0) lines.push("No jobs declared.");
@@ -895,7 +899,7 @@ function printHistory(entries: HistoryEntry[], json: boolean): void {
     if (entry.action === "restore") {
       what = `restore bot=${entry.bot ?? "-"} backup=${entry.backup ?? "-"}`;
     } else if (entry.action === "edit-model") {
-      what = `edit-model model=${entry.model ?? "-"} backups=${entry.backups.length}`;
+      what = `edit-model model=${entry.model ?? "-"} effort=${entry.effort ?? "-"} backups=${entry.backups.length}`;
     } else if (entry.action === "edit-prompt") {
       what = `edit-prompt bot=${entry.bot ?? "-"} target=${entry.target ?? "-"}${entry.job ? `/${entry.job}` : ""} file=${entry.declared ?? "-"}`;
     } else if (entry.action === "edit-job") {

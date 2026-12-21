@@ -85,6 +85,41 @@ test("edits shared model policy atomically with backups and history", () => {
       () => editSharedModel(foldRoot, "bad model", { stateRoot }),
       PlanError,
     );
+
+    const withEffort = editSharedModel(foldRoot, "provider/new-model", {
+      stateRoot,
+      actor: "tester",
+      effort: "high",
+      now: new Date("2026-12-18T18:10:00Z"),
+    });
+    assert.equal(withEffort.changed, true);
+    assert.equal(withEffort.effort, "high");
+    assert.deepEqual(loadFold(foldRoot).sharedModelPolicy, {
+      model: "provider/new-model",
+      effort: "high",
+    });
+    const modelOnly = editSharedModel(foldRoot, "provider/other-model", {
+      stateRoot,
+      actor: "tester",
+      now: new Date("2026-12-18T18:15:00Z"),
+    });
+    assert.equal(modelOnly.effort, "high");
+    assert.deepEqual(loadFold(foldRoot).sharedModelPolicy, {
+      model: "provider/other-model",
+      effort: "high",
+    });
+    const cleared = editSharedModel(foldRoot, "provider/other-model", {
+      stateRoot,
+      actor: "tester",
+      effort: null,
+      now: new Date("2026-12-18T18:20:00Z"),
+    });
+    assert.equal(cleared.effort, undefined);
+    assert.deepEqual(loadFold(foldRoot).sharedModelPolicy, { model: "provider/other-model" });
+    assert.throws(
+      () => editSharedModel(foldRoot, "provider/other-model", { stateRoot, effort: "Bad Effort" }),
+      PlanError,
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

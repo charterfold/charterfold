@@ -186,7 +186,19 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
   if (raw.modelPolicy === "shared") {
     modelPolicy = "shared";
   } else if (isRecord(raw.modelPolicy) && nonEmptyString(raw.modelPolicy.model)) {
-    modelPolicy = { model: raw.modelPolicy.model.trim() };
+    const policy: { model: string; effort?: string } = { model: raw.modelPolicy.model.trim() };
+    if (raw.modelPolicy.effort !== undefined) {
+      if (typeof raw.modelPolicy.effort !== "string" || !JOB_EFFORT_RE.test(raw.modelPolicy.effort.trim())) {
+        error(
+          "spec.model-policy",
+          "modelPolicy.effort",
+          "modelPolicy.effort must be a lowercase identifier",
+        );
+      } else {
+        policy.effort = raw.modelPolicy.effort.trim();
+      }
+    }
+    modelPolicy = policy;
   } else {
     error(
       "spec.model-policy",
