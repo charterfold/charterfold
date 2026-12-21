@@ -46,6 +46,12 @@ export interface RuntimeSecret {
   sha256: string | null;
 }
 
+export interface RuntimeMountInfo {
+  source: string;
+  target: string;
+  readOnly: boolean;
+}
+
 export interface RuntimeContainerInfo {
   name: string;
   running: boolean;
@@ -55,6 +61,12 @@ export interface RuntimeContainerInfo {
   isolation: "ok" | "multi-bot";
   agentConfigPath?: string;
   promptRoot?: string;
+  mounts?: RuntimeMountInfo[];
+}
+
+export interface PromptLookup {
+  target: "charter" | "job";
+  job?: string;
 }
 
 export interface RuntimeBotOwner {
@@ -112,6 +124,7 @@ export type PlanAction =
       job: string;
       mode: "create" | "update";
       sha256: string;
+      automationId?: string;
     }
   | { kind: "create-job"; bot: string; job: string; schedule: string; automationId?: string }
   | {
@@ -283,6 +296,6 @@ export interface Adapter {
   plan(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[];
   apply(desired: Fold, actions: PlanAction[]): Promise<ApplyResult>;
   verify(desired: Fold): Promise<DriftFinding[]>;
-  readPrompt(bot: string, declared: string): Promise<string | null>;
+  readPrompt(bot: string, declared: string, lookup?: PromptLookup): Promise<string | null>;
   signals(): Promise<WatchSignals>;
 }

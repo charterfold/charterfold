@@ -124,10 +124,14 @@ and `plan` renders changes as `update-mcp` actions.
 and `2` on usage or unreadable-input errors. `plan` is read-only; `apply` backs
 up state/prompt files before writing and copies declared secret files as `0600`
 inside `0700` directories from `--secrets-dir`, never printing secret values.
-The local adapter is the reference adapter for v0 — live Orca transport
-([#8](https://github.com/charterfold/charterfold/issues/8)), Docker/SSH
-([#9](https://github.com/charterfold/charterfold/issues/9)), and secret rotation
-([#10](https://github.com/charterfold/charterfold/issues/10)) are left undone.
+The local adapter is the reference adapter for v0. The Orca adapter talks to
+the live `orca-ide` container CLI (observed shape at Orca `1.4.293`: `bot list`,
+`automations list/show/edit/create/remove`, `agent models`, host-bind-mounted
+`opencode.json`/`SOUL.md`, and inline automation prompts); see
+[`docs/SPEC.md`](docs/SPEC.md#orca-runtime-adapter). The Docker/SSH adapter
+targets generated runtime directories over SSH. Secret rotation
+([#10](https://github.com/charterfold/charterfold/issues/10)) remains left
+undone.
 
 Bots are declared in `bots/<name>.yaml` with Markdown prompts under the fold
 root and a shared `model-policy.yaml` (`modelPolicy: shared`, with optional

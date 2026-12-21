@@ -3,8 +3,10 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -15,19 +17,32 @@ import type {
   HistoryEntry,
   OwnerAction,
   PlanAction,
+  PromptLookup,
   RuntimeBot,
+  RuntimeContainerInfo,
   RuntimeJob,
-  RuntimeProvisioningSnapshot,
+  RuntimeMountInfo,
   RuntimeSnapshot,
   WatchSignals,
 } from "./adapter.ts";
 import { resolveAgentConfigForBot } from "./agent-config.ts";
+import { isValidCron } from "./cron.ts";
 import { sanitizeSignalsFile } from "./docker.ts";
 import type { CommandRunner } from "./docker.ts";
-import { mcpRuntimeConfigForBot } from "./mcp.ts";
+import { writeFileInPlace } from "./inplace.ts";
+import { mcpConfigsEqual, mcpRuntimeConfigForBot, normalizeMcpRuntimeConfig } from "./mcp.ts";
 import { driftFindings, hashPrompt, PlanError, planFold } from "./plan.ts";
 import { resolveJobModelPolicies, resolveModelPolicies } from "./policy.ts";
-import type { BotJobSpec, Fold, McpRuntimeConfig, ModelPolicy } from "./types.ts";
+import type {
+  BotJobSpec,
+  Fold,
+  JobPrecheckSpec,
+  McpEnvEntry,
+  McpRuntimeConfig,
+  McpRuntimeServer,
+  ModelPolicy,
+  RuntimeAgentConfig,
+} from "./types.ts";
 import { compareText } from "./util.ts";
 
 export interface OrcaAdapterOptions {
@@ -36,6 +51,14 @@ export interface OrcaAdapterOptions {
   runner?: CommandRunner;
   clock?: () => Date;
   actor?: string;
+  /** Explicit container names; when omitted containers are discovered by labels. */
+  containers?: string[];
+  /** Runtime CLI binary name inside the container (default: orca-ide). */
+  orcaBin?: string;
+  /** User used for in-container commands when Config.User is empty (default: node). */
+  runtimeUser?: string;
+  /** Agent id used to query the model catalog when bot entries omit one. */
+  agent?: string;
 }
 
 interface OrcaLocalState {
@@ -51,21 +74,23 @@ interface OrcaLocalState {
 interface ContainerEntry {
   name: string;
   bots: string[];
+  labels: Record<string, string>;
 }
 
-interface RuntimeInspectData {
-  botName?: string;
-  homeChat: boolean;
-  avatar: boolean;
-  modelCatalog?: string[];
-  runs?: unknown[];
-  automations: Record<string, unknown>[];
-  agentConfigPath: string;
-  promptRoot: string;
-  charterPrompt: string;
-  promptFiles: string[];
-  sharedModel?: string;
-  provisioning?: RuntimeProvisioningSnapshot;
+interface ContainerInspect {
+  name: string;
+  running: boolean;
+  hostname?: string;
+  user: string;
+  labels: Record<string, string>;
+  mounts: RuntimeMountInfo[];
+}
+
+interface BotListEntry {
+  id?: string;
+  name: string;
+  agent?: string;
+  chatsHome: boolean;
 }
 
 interface AutomationRecord {
@@ -74,6 +99,16 @@ interface AutomationRecord {
   ownerOverride: boolean;
   raw: Record<string, unknown>;
 }
+
+interface ParsedOpencodeConfig {
+  model: string | null;
+  mcp: McpRuntimeConfig;
+}
+
+const DEFAULT_AGENT_CONFIG_PATH = "/home/node/.config/opencode/opencode.json";
+const DEFAULT_ORCA_HOME = "/home/node/.orca";
+const DEFAULT_RUNTIME_USER = "node";
+const DEFAULT_ORCA_BIN = "orca-ide";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -125,10 +160,240 @@ function atomicWrite(file: string, data: string, mode: number): void {
   renameSync(temp, target);
 }
 
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (error) {
+    throw new PlanError(`Invalid JSON from Orca runtime: ${errorMessage(error)}`);
+  }
+}
+
+function firstLine(text: string): string {
+  return (text.trim().split("\n")[0] ?? "").slice(0, 200);
+}
+
+function normalizeOrcaSchedule(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const raw = value.trim();
+  if (raw.length === 0) return "";
+  if (isValidCron(raw)) return raw;
+  const text = raw.replace(/^RRULE:/i, "");
+  const parts = new Map<string, string>();
+  for (const piece of text.split(";")) {
+    const index = piece.indexOf("=");
+    if (index <= 0) continue;
+    parts.set(piece.slice(0, index).trim().toUpperCase(), piece.slice(index + 1).trim().toUpperCase());
+  }
+  const freq = parts.get("FREQ");
+  const minute = parts.get("BYMINUTE") ?? "0";
+  const hour = parts.get("BYHOUR") ?? "0";
+  const dayMap: Record<string, string> = {
+    SU: "0",
+    MO: "1",
+    TU: "2",
+    WE: "3",
+    TH: "4",
+    FR: "5",
+    SA: "6",
+  };
+  if (freq === "HOURLY" && !parts.has("BYHOUR")) return `${minute} * * * *`;
+  if (freq === "DAILY") return `${minute} ${hour} * * *`;
+  if (freq === "WEEKLY" && parts.has("BYDAY")) {
+    const days = (parts.get("BYDAY") as string)
+      .split(",")
+      .map((code) => dayMap[code.trim()] ?? "")
+      .filter((entry) => entry.length > 0)
+      .join(",");
+    if (days.length > 0) return `${minute} ${hour} * * ${days}`;
+  }
+  return raw;
+}
+
+function parseRunsIn(value: unknown): "new" | "existing" | undefined {
+  if (value === "new") return "new";
+  if (value === "existing") return "existing";
+  if (typeof value === "string" && value.startsWith("chat")) return "existing";
+  return undefined;
+}
+
+function runsInFlag(value: "new" | "existing" | undefined): string {
+  return value === "existing" ? "chat" : "new";
+}
+
+function parsePrecheck(raw: unknown): JobPrecheckSpec | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  if (typeof raw === "string") {
+    const command = raw.trim();
+    return command.length > 0 ? { command } : undefined;
+  }
+  if (!isRecord(raw) || typeof raw.command !== "string" || raw.command.trim().length === 0) {
+    return undefined;
+  }
+  const precheck: JobPrecheckSpec = { command: raw.command.trim() };
+  if (Array.isArray(raw.args) && raw.args.every((arg) => typeof arg === "string")) {
+    precheck.args = [...(raw.args as string[])];
+  }
+  if (typeof raw.timeoutSeconds === "number") {
+    precheck.timeoutSeconds = raw.timeoutSeconds;
+  } else if (typeof raw.timeout === "number") {
+    precheck.timeoutSeconds = raw.timeout;
+  }
+  return precheck;
+}
+
+function parseMcpValue(raw: string): { secret?: string; value?: string } {
+  const match = /^\{secret:([a-zA-Z0-9._-]+)\}$/.exec(raw);
+  if (match !== null) return { secret: match[1] };
+  return { value: raw };
+}
+
+function parseMcpFromOpencode(doc: Record<string, unknown>): McpRuntimeConfig {
+  const root = isRecord(doc.mcp) ? doc.mcp : undefined;
+  const map = root !== undefined && isRecord(root.servers) ? root.servers : root;
+  const servers: McpRuntimeServer[] = [];
+  const disabled: string[] = [];
+  if (map === undefined) return { servers, disabled };
+  for (const name of Object.keys(map).sort(compareText)) {
+    const entry = map[name];
+    if (!isRecord(entry)) continue;
+    if (entry.enabled === false) {
+      disabled.push(name);
+      continue;
+    }
+    if (typeof entry.type === "string" && entry.type !== "local") continue;
+    let command = "";
+    let args: string[] = [];
+    if (
+      Array.isArray(entry.command) &&
+      entry.command.length > 0 &&
+      entry.command.every((part) => typeof part === "string")
+    ) {
+      const parts = entry.command as string[];
+      command = parts[0];
+      args = parts.slice(1);
+    } else if (typeof entry.command === "string") {
+      command = entry.command;
+      if (
+        Array.isArray(entry.args) &&
+        entry.args.every((part) => typeof part === "string")
+      ) {
+        args = [...(entry.args as string[])];
+      }
+    }
+    if (command.length === 0) continue;
+    const env: McpEnvEntry[] = [];
+    if (isRecord(entry.environment)) {
+      for (const key of Object.keys(entry.environment).sort(compareText)) {
+        const value = entry.environment[key];
+        if (typeof value !== "string") continue;
+        const parsed = parseMcpValue(value);
+        if (parsed.secret !== undefined) env.push({ key, secret: parsed.secret });
+        else env.push({ key, value: parsed.value ?? "" });
+      }
+    }
+    servers.push({ name, command, args, env });
+  }
+  return normalizeMcpRuntimeConfig({ servers, disabled });
+}
+
+function parseOpencodeConfig(content: string): ParsedOpencodeConfig {
+  const raw = parseJson(content);
+  if (!isRecord(raw)) {
+    throw new PlanError("OpenCode agent config is not a JSON object");
+  }
+  return {
+    model: typeof raw.model === "string" ? raw.model : null,
+    mcp: parseMcpFromOpencode(raw),
+  };
+}
+
+function mergeOpencodeConfig(existingText: string, desired: ParsedOpencodeConfig): string {
+  const raw = parseJson(existingText);
+  if (!isRecord(raw)) {
+    throw new PlanError("Existing OpenCode agent config is not a JSON object");
+  }
+  raw.model = desired.model;
+  const desiredConfig = normalizeMcpRuntimeConfig(desired.mcp);
+  const existingConfig = parseMcpFromOpencode(raw);
+  if (!mcpConfigsEqual(existingConfig, desiredConfig)) {
+    const root = isRecord(raw.mcp) ? raw.mcp : undefined;
+    let target: Record<string, unknown>;
+    let nested = false;
+    if (root !== undefined && isRecord(root.servers)) {
+      target = root.servers;
+      nested = true;
+    } else if (root !== undefined) {
+      target = root;
+    } else {
+      target = {};
+      raw.mcp = target;
+    }
+    const desiredNames = new Set(desiredConfig.servers.map((server) => server.name));
+    for (const name of Object.keys(target)) {
+      if (desiredNames.has(name)) continue;
+      const existingEntry = target[name];
+      const entryType = isRecord(existingEntry) && typeof existingEntry.type === "string"
+        ? existingEntry.type
+        : "local";
+      // Preserve non-local (remote/url) entries the adapter does not manage.
+      if (entryType === "local") delete target[name];
+    }
+    for (const server of desiredConfig.servers) {
+      const existing = target[server.name];
+      const current: Record<string, unknown> = isRecord(existing) ? existing : {};
+      const next: Record<string, unknown> = {
+        ...current,
+        type: "local",
+        command: [server.command, ...server.args],
+      };
+      if (server.env.length > 0) {
+        const environment: Record<string, string> = {};
+        for (const entry of [...server.env].sort((a, b) => compareText(a.key, b.key))) {
+          environment[entry.key] =
+            entry.secret !== undefined ? `{secret:${entry.secret}}` : (entry.value ?? "");
+        }
+        next.environment = environment;
+      } else {
+        delete next.environment;
+      }
+      if (current.enabled === false) next.enabled = true;
+      if (JSON.stringify(current) !== JSON.stringify(next)) target[server.name] = next;
+    }
+    if (nested && root !== undefined) root.servers = target;
+  }
+  return `${JSON.stringify(raw, null, 2)}\n`;
+}
+
+function safeSlug(value: string): string {
+  const slug = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug.length > 0 ? slug : "job";
+}
+
+function jobPromptDeclared(
+  botName: string,
+  jobName: string,
+  used: Set<string>,
+): string {
+  const base = `prompts/${botName}/${safeSlug(jobName)}.md`;
+  let candidate = base;
+  let suffix = 2;
+  while (used.has(candidate)) {
+    candidate = base.replace(/\.md$/, `-${suffix}.md`);
+    suffix++;
+  }
+  used.add(candidate);
+  return candidate;
+}
+
 /**
- * Orca runtime adapter. Read-only inspection and in-container runtime CLI
- * operations go through the injected command runner (`docker …` commands on
- * the control host). Tests use a fake runner; no live host is touched.
+ * Orca runtime adapter. Live inspection uses the real container CLI:
+ * `docker ps`/`docker inspect` for container identity and mounts, and
+ * `docker exec -u <runtime-user> <container> orca-ide …` for bots, automations,
+ * model catalog and prompt/config files. Tests use an injected fake runner and
+ * never touch a live host.
  */
 export class OrcaAdapter implements Adapter {
   readonly id = "orca";
@@ -136,6 +401,10 @@ export class OrcaAdapter implements Adapter {
   private readonly runner: CommandRunner;
   private readonly clock: () => Date;
   private readonly actor: string;
+  private readonly explicitContainers?: string[];
+  private readonly orcaBin: string;
+  private readonly runtimeUser: string;
+  private readonly defaultAgent: string;
 
   constructor(options: OrcaAdapterOptions) {
     this.root = path.resolve(options.root);
@@ -145,6 +414,425 @@ export class OrcaAdapter implements Adapter {
     this.runner = options.runner;
     this.clock = options.clock ?? (() => new Date());
     this.actor = options.actor ?? process.env.USER ?? "unknown";
+    if (options.containers !== undefined) this.explicitContainers = [...options.containers];
+    this.orcaBin = options.orcaBin ?? DEFAULT_ORCA_BIN;
+    this.runtimeUser = options.runtimeUser ?? DEFAULT_RUNTIME_USER;
+    this.defaultAgent = options.agent ?? "opencode";
+  }
+
+  private execArgs(
+    container: string,
+    user: string,
+    args: string[],
+  ): string[] {
+    return ["exec", "-u", user, container, this.orcaBin, ...args];
+  }
+
+  private async execOrcaJson(
+    container: string,
+    user: string,
+    args: string[],
+    description: string,
+  ): Promise<Record<string, unknown>> {
+    const result = await this.runner.run("docker", this.execArgs(container, user, args));
+    if (result.exitCode !== 0) {
+      throw new PlanError(
+        `Cannot ${description} in container "${container}": ${firstLine(result.stderr || result.stdout)}`,
+      );
+    }
+    const raw = parseJson(result.stdout);
+    if (!isRecord(raw)) {
+      throw new PlanError(`Invalid Orca ${description} output for "${container}"`);
+    }
+    if (raw.ok === false) {
+      throw new PlanError(
+        `Cannot ${description} in container "${container}": ${firstLine(result.stdout)}`,
+      );
+    }
+    return raw;
+  }
+
+  private async readContainerFile(
+    container: string,
+    user: string,
+    filePath: string,
+  ): Promise<string | null> {
+    const result = await this.runner.run("docker", [
+      "exec",
+      "-u",
+      user,
+      container,
+      "cat",
+      filePath,
+    ]);
+    if (result.exitCode !== 0) return null;
+    return result.stdout;
+  }
+
+  private parseContainerInspect(raw: unknown, fallbackName: string): ContainerInspect {
+    const entry = Array.isArray(raw) ? raw[0] : raw;
+    const obj = isRecord(entry) ? entry : {};
+    const config = isRecord(obj.Config) ? obj.Config : {};
+    const state = isRecord(obj.State) ? obj.State : {};
+    const labels = {
+      ...parseLabels(obj.Labels),
+      ...parseLabels(config.Labels),
+    };
+    const mounts: RuntimeMountInfo[] = [];
+    if (Array.isArray(obj.Mounts)) {
+      for (const mount of obj.Mounts) {
+        if (!isRecord(mount)) continue;
+        if (typeof mount.Source !== "string" || typeof mount.Destination !== "string") continue;
+        mounts.push({
+          source: mount.Source,
+          target: mount.Destination,
+          readOnly: mount.RW === false,
+        });
+      }
+    }
+    const name =
+      typeof obj.Name === "string" && obj.Name.length > 0
+        ? obj.Name.replace(/^\//, "")
+        : fallbackName;
+    const info: ContainerInspect = {
+      name,
+      running: state.Running !== false,
+      user:
+        typeof config.User === "string" && config.User.length > 0
+          ? config.User
+          : typeof obj.User === "string" && obj.User.length > 0
+            ? obj.User
+            : this.runtimeUser,
+      labels,
+      mounts,
+    };
+    if (typeof config.Hostname === "string") info.hostname = config.Hostname;
+    return info;
+  }
+
+  private mountFor(mounts: RuntimeMountInfo[], target: string): RuntimeMountInfo | undefined {
+    return mounts.find((mount) => mount.target === target);
+  }
+
+  private async readAgentConfigText(
+    container: string,
+    user: string,
+    agentConfigPath: string,
+    mounts: RuntimeMountInfo[],
+  ): Promise<string | null> {
+    const mount = this.mountFor(mounts, agentConfigPath);
+    if (mount !== undefined && existsSync(mount.source)) {
+      try {
+        if (statSync(mount.source).isFile()) return readFileSync(mount.source, "utf8");
+      } catch {
+        // Fall through to reading inside the container.
+      }
+    }
+    return this.readContainerFile(container, user, agentConfigPath);
+  }
+
+  private async inspectContainer(
+    entry: ContainerEntry,
+    modelCatalog: Set<string>,
+  ): Promise<RuntimeBot[]> {
+    const inspectResult = await this.runner.run("docker", ["inspect", entry.name]);
+    if (inspectResult.exitCode !== 0) return [];
+    const inspect = this.parseContainerInspect(parseJson(inspectResult.stdout), entry.name);
+    const labels = { ...entry.labels, ...inspect.labels };
+    const containerName = inspect.name;
+    if (!inspect.running) {
+      const labelBots = botsFromLabels(labels);
+      let fallback = labelBots.length > 0 ? labelBots : entry.bots;
+      if (fallback.length === 0) {
+        const homeMount = inspect.mounts.find(
+          (mount) => mount.target === DEFAULT_ORCA_HOME || mount.target.endsWith("/.orca"),
+        );
+        if (homeMount !== undefined) {
+          try {
+            fallback = readdirSync(path.join(homeMount.source, "bots"), { withFileTypes: true })
+              .filter((entryDir) => entryDir.isDirectory())
+              .map((entryDir) => entryDir.name)
+              .sort(compareText);
+          } catch {
+            fallback = [];
+          }
+        }
+      }
+      return fallback.map((botName) => {
+        const bot: RuntimeBot = {
+          name: botName,
+          adapter: this.id,
+          modelPolicy: this.readLocalState(botName)?.modelPolicy ?? "shared",
+          secrets: [],
+          container: {
+            name: containerName,
+            running: false,
+            hostname: inspect.hostname,
+            user: inspect.user,
+            bots: fallback,
+            isolation: fallback.length > 1 ? "multi-bot" : "ok",
+            mounts: inspect.mounts,
+          },
+          prompts: {
+            charter: { declared: `prompts/${botName}/SOUL.md`, sha256: null },
+            jobs: [],
+          },
+        };
+        return bot;
+      });
+    }
+
+    const botListRaw = await this.execOrcaJson(
+      containerName,
+      inspect.user,
+      ["bot", "list", "--json"],
+      "list Orca bots",
+    );
+    const resultObj = isRecord(botListRaw.result) ? botListRaw.result : {};
+    const rawBots = Array.isArray(resultObj.bots) ? resultObj.bots.filter(isRecord) : [];
+    const botEntries: BotListEntry[] = [];
+    for (const raw of rawBots) {
+      if (typeof raw.name !== "string" || raw.name.length === 0) continue;
+      const chats = isRecord(raw.chats) ? raw.chats : {};
+      const entryBot: BotListEntry = {
+        name: raw.name,
+        chatsHome: chats.home === true,
+      };
+      if (typeof raw.id === "string") entryBot.id = raw.id;
+      if (typeof raw.agent === "string") entryBot.agent = raw.agent;
+      botEntries.push(entryBot);
+    }
+    if (botEntries.length === 0) return [];
+
+    const automationsRaw = await this.execOrcaJson(
+      containerName,
+      inspect.user,
+      ["automations", "list", "--json"],
+      "list Orca automations",
+    );
+    const automationsResult = isRecord(automationsRaw.result) ? automationsRaw.result : {};
+    const allAutomations = Array.isArray(automationsResult.automations)
+      ? automationsResult.automations.filter(isRecord)
+      : [];
+
+    const catalogAgent = botEntries[0].agent ?? this.defaultAgent;
+    try {
+      const catalogRaw = await this.execOrcaJson(
+        containerName,
+        inspect.user,
+        ["agent", "models", "--agent", catalogAgent, "--json"],
+        "read Orca model catalog",
+      );
+      const catalogResult = isRecord(catalogRaw.result) ? catalogRaw.result : {};
+      if (Array.isArray(catalogResult.models)) {
+        for (const model of catalogResult.models) {
+          if (isRecord(model) && typeof model.id === "string") modelCatalog.add(model.id);
+        }
+      }
+    } catch {
+      // A missing catalog degrades inspection; model validation is skipped.
+    }
+
+    const agentConfigMount = inspect.mounts.find(
+      (mount) => mount.target === DEFAULT_AGENT_CONFIG_PATH || mount.target.endsWith("/opencode.json"),
+    );
+    const agentConfigPath = agentConfigMount?.target ?? DEFAULT_AGENT_CONFIG_PATH;
+    const configText = await this.readAgentConfigText(
+      containerName,
+      inspect.user,
+      agentConfigPath,
+      inspect.mounts,
+    );
+    let agentConfigSha: string | null = null;
+    let parsedConfig: ParsedOpencodeConfig | undefined;
+    if (configText !== null) {
+      agentConfigSha = hashPrompt(configText);
+      try {
+        parsedConfig = parseOpencodeConfig(configText);
+      } catch {
+        parsedConfig = undefined;
+      }
+    }
+
+    const orcaHomeMount =
+      inspect.mounts.find((mount) => mount.target === DEFAULT_ORCA_HOME) ??
+      inspect.mounts.find((mount) => mount.target.endsWith("/.orca"));
+    const orcaHome = orcaHomeMount?.target ?? DEFAULT_ORCA_HOME;
+    const botFolderByName = new Map<string, string>();
+    if (orcaHomeMount !== undefined) {
+      try {
+        const hostBotsDir = path.join(orcaHomeMount.source, "bots");
+        for (const dirEntry of readdirSync(hostBotsDir, { withFileTypes: true })) {
+          if (!dirEntry.isDirectory()) continue;
+          let folderName = dirEntry.name;
+          try {
+            const botJsonPath = path.join(hostBotsDir, dirEntry.name, "bot.json");
+            if (existsSync(botJsonPath)) {
+              const parsed = JSON.parse(readFileSync(botJsonPath, "utf8")) as unknown;
+              if (isRecord(parsed) && typeof parsed.name === "string" && parsed.name.length > 0) {
+                folderName = parsed.name;
+                botFolderByName.set(folderName, dirEntry.name);
+              }
+            }
+          } catch {
+            // Fall back to the directory name.
+          }
+          if (!botFolderByName.has(dirEntry.name)) {
+            botFolderByName.set(dirEntry.name, dirEntry.name);
+          }
+          if (!botFolderByName.has(folderName)) {
+            botFolderByName.set(folderName, dirEntry.name);
+          }
+        }
+      } catch {
+        // Host-side directory listing is optional; fall back to ls in the container.
+      }
+    }
+    if (botEntries.some((bot) => !botFolderByName.has(bot.name))) {
+      const ls = await this.runner.run("docker", [
+        "exec",
+        "-u",
+        inspect.user,
+        containerName,
+        "ls",
+        "-1",
+        path.posix.join(orcaHome, "bots"),
+      ]);
+      if (ls.exitCode === 0) {
+        for (const line of ls.stdout.split("\n")) {
+          const folderName = line.trim();
+          if (folderName.length === 0 || botFolderByName.has(folderName)) continue;
+          let mappedName = folderName;
+          const botJsonText = await this.readContainerFile(
+            containerName,
+            inspect.user,
+            path.posix.join(orcaHome, "bots", folderName, "bot.json"),
+          );
+          if (botJsonText !== null) {
+            try {
+              const parsed = parseJson(botJsonText);
+              if (isRecord(parsed) && typeof parsed.name === "string" && parsed.name.length > 0) {
+                mappedName = parsed.name;
+              }
+            } catch {
+              mappedName = folderName;
+            }
+          }
+          botFolderByName.set(folderName, folderName);
+          botFolderByName.set(mappedName, folderName);
+        }
+      }
+    }
+    const botNames = botEntries.map((bot) => bot.name).sort(compareText);
+    const bots: RuntimeBot[] = [];
+
+    for (const botInfo of botEntries) {
+      const folderName = botFolderByName.get(botInfo.name) ?? botInfo.name;
+      const botDir = path.posix.join(orcaHome, "bots", folderName);
+      const charterPath = path.posix.join(botDir, "SOUL.md");
+      const charterText = await this.readContainerFile(containerName, inspect.user, charterPath);
+      let avatar = false;
+      const botJsonText = await this.readContainerFile(
+        containerName,
+        inspect.user,
+        path.posix.join(botDir, "bot.json"),
+      );
+      if (botJsonText !== null) {
+        try {
+          const botJson = parseJson(botJsonText);
+          if (isRecord(botJson)) {
+            const avatarValue = botJson.avatar;
+            avatar =
+              avatarValue === true ||
+              (typeof avatarValue === "string" && avatarValue.trim().length > 0) ||
+              (isRecord(avatarValue) && Object.keys(avatarValue).length > 0);
+          }
+        } catch {
+          avatar = false;
+        }
+      }
+
+      const botAutomations = allAutomations.filter((automation) => {
+        const bot = isRecord(automation.bot) ? automation.bot : {};
+        if (botInfo.id === undefined || typeof bot.botId !== "string") return true;
+        return bot.botId === botInfo.id;
+      });
+      const usedPromptDeclared = new Set<string>();
+      const jobs: RuntimeJob[] = botAutomations.map((automation) => {
+        const bot = isRecord(automation.bot) ? automation.bot : {};
+        const agentSetup = isRecord(bot.agentSetup) ? bot.agentSetup : {};
+        const launch = isRecord(agentSetup.launch) ? agentSetup.launch : {};
+        const options = isRecord(launch.options) ? launch.options : {};
+        const name = typeof automation.name === "string" ? automation.name : "";
+        const promptText = typeof automation.prompt === "string" ? automation.prompt : "";
+        const job: RuntimeJob = {
+          name,
+          schedule: normalizeOrcaSchedule(automation.rrule),
+          prompt: {
+            declared: jobPromptDeclared(botInfo.name, name, usedPromptDeclared),
+            sha256: hashPrompt(promptText),
+          },
+        };
+        if (typeof automation.timezone === "string") job.timezone = automation.timezone;
+        const agent = typeof automation.agentId === "string" ? automation.agentId : agentSetup.agent;
+        if (typeof agent === "string") job.agent = agent;
+        if (typeof launch.model === "string") job.model = launch.model;
+        if (typeof options.effort === "string") job.effort = options.effort;
+        const runsIn = parseRunsIn(bot.runsIn);
+        if (runsIn !== undefined) job.runsIn = runsIn;
+        const precheck = parsePrecheck(automation.precheck);
+        if (precheck !== undefined) job.precheck = precheck;
+        if (typeof automation.enabled === "boolean") job.enabled = automation.enabled;
+        if (typeof automation.id === "string") job.automationId = automation.id;
+        if (automation.ownerOverride === true) job.ownerOverride = true;
+        return job;
+      });
+      jobs.sort((a, b) => compareText(a.name, b.name));
+
+      const local = this.readLocalState(botInfo.name);
+      const container: RuntimeContainerInfo = {
+        name: containerName,
+        running: inspect.running,
+        hostname: inspect.hostname,
+        user: inspect.user,
+        bots: botNames,
+        isolation: botNames.length > 1 ? "multi-bot" : "ok",
+        agentConfigPath,
+        promptRoot: botDir,
+        mounts: inspect.mounts,
+      };
+      const bot: RuntimeBot = {
+        name: botInfo.name,
+        adapter: this.id,
+        alias: botInfo.name,
+        modelPolicy: local?.modelPolicy ?? "shared",
+        secrets: [],
+        prompts: {
+          charter: {
+            declared: `prompts/${botInfo.name}/SOUL.md`,
+            sha256: charterText === null ? null : hashPrompt(charterText),
+          },
+          jobs,
+        },
+        container,
+        owner: {
+          avatar,
+          homeChat: botInfo.chatsHome,
+        },
+      };
+      if (parsedConfig !== undefined) bot.mcp = parsedConfig.mcp;
+      if (agentConfigSha !== null) {
+        const agentConfig: RuntimeAgentConfig = {
+          profile: "opencode",
+          sha256: agentConfigSha,
+        };
+        if (parsedConfig !== undefined) agentConfig.model = parsedConfig.model;
+        bot.agentConfig = agentConfig;
+      }
+      if (local?.placement !== undefined) bot.placement = local.placement;
+      bots.push(bot);
+    }
+    return bots;
   }
 
   async inspect(): Promise<RuntimeSnapshot> {
@@ -155,128 +843,46 @@ export class OrcaAdapter implements Adapter {
     if (ps.exitCode !== 0) {
       throw new PlanError(`Cannot list Orca containers: ${firstLine(ps.stderr || ps.stdout)}`);
     }
-    const containers = this.parseContainers(ps.stdout);
+    const entries = this.parseContainers(ps.stdout);
+    const explicit =
+      this.explicitContainers !== undefined ? new Set(this.explicitContainers) : undefined;
+    const candidates = entries.filter((entry) => {
+      if (explicit !== undefined) return explicit.has(entry.name);
+      if (entry.bots.length > 0) return true;
+      return entry.labels["com.docker.compose.service"] === "orca";
+    });
     const bots: RuntimeBot[] = [];
-    let modelCatalog: string[] | undefined;
+    const modelCatalog = new Set<string>();
     let sharedModel: string | undefined;
-    for (const container of containers) {
-      if (container.bots.length === 0) continue;
-      const inspectResult = await this.runner.run("docker", ["inspect", container.name]);
-      if (inspectResult.exitCode !== 0) continue;
-      const inspectRaw = parseJson(inspectResult.stdout);
-      const inspectData = Array.isArray(inspectRaw) ? inspectRaw[0] : inspectRaw;
-      const inspectObj = isRecord(inspectData) ? inspectData : {};
-      const config = isRecord(inspectObj.Config) ? inspectObj.Config : {};
-      const state = isRecord(inspectObj.State) ? inspectObj.State : {};
-      const labels = {
-        ...parseLabels(inspectObj.Labels),
-        ...parseLabels(config.Labels),
-      };
-      const labelBots = botsFromLabels(labels);
-      const containerBots = labelBots.length > 0 ? labelBots : container.bots;
-      const isolation = containerBots.length > 1 ? "multi-bot" : "ok";
-      const runtime = await this.runRuntimeInspect(container.name);
-      if (runtime.modelCatalog !== undefined) {
-        const merged = new Set([...(modelCatalog ?? []), ...runtime.modelCatalog]);
-        modelCatalog = [...merged].sort(compareText);
-      }
-      const promptHashes = new Map<string, string | null>();
-      for (const file of runtime.promptFiles) {
-        const cat = await this.runner.run("docker", [
-          "exec",
-          container.name,
-          "cat",
-          path.posix.join(runtime.promptRoot, file),
-        ]);
-        promptHashes.set(file, cat.exitCode === 0 ? hashPrompt(cat.stdout) : null);
-      }
-      const configCat = await this.runner.run("docker", [
-        "exec",
-        container.name,
-        "cat",
-        runtime.agentConfigPath,
-      ]);
-      const agentConfigSha = configCat.exitCode === 0 ? hashPrompt(configCat.stdout) : null;
-      const jobs: RuntimeJob[] = runtime.automations.map((automation) => {
-        const name = typeof automation.name === "string" ? automation.name : "";
-        const promptPath = typeof automation.prompt === "string" ? automation.prompt : "";
-        const job: RuntimeJob = {
-          name,
-          schedule: typeof automation.schedule === "string" ? automation.schedule : "",
-          prompt: { declared: promptPath, sha256: promptHashes.get(promptPath) ?? null },
-        };
-        if (typeof automation.timezone === "string") job.timezone = automation.timezone;
-        if (typeof automation.agent === "string") job.agent = automation.agent;
-        if (typeof automation.model === "string") job.model = automation.model;
-        if (typeof automation.effort === "string") job.effort = automation.effort;
-        if (automation.runsIn === "new" || automation.runsIn === "existing") {
-          job.runsIn = automation.runsIn;
-        }
-        if (isRecord(automation.precheck) && typeof automation.precheck.command === "string") {
-          const precheck: NonNullable<RuntimeJob["precheck"]> = {
-            command: automation.precheck.command,
-          };
-          if (
-            Array.isArray(automation.precheck.args) &&
-            automation.precheck.args.every((arg) => typeof arg === "string")
-          ) {
-            precheck.args = [...(automation.precheck.args as string[])];
-          }
-          if (typeof automation.precheck.timeoutSeconds === "number") {
-            precheck.timeoutSeconds = automation.precheck.timeoutSeconds;
-          }
-          job.precheck = precheck;
-        }
-        if (typeof automation.enabled === "boolean") job.enabled = automation.enabled;
-        if (typeof automation.id === "string") job.automationId = automation.id;
-        if (automation.ownerOverride === true) job.ownerOverride = true;
-        return job;
-      });
-      const charterSha = promptHashes.get(runtime.charterPrompt) ?? null;
-      for (const botName of containerBots) {
-        const local = this.readLocalState(botName);
-        if (sharedModel === undefined) {
-          sharedModel = runtime.sharedModel ?? local?.sharedModel;
-        }
-        const bot: RuntimeBot = {
-          name: botName,
-          adapter: this.id,
-          modelPolicy: local?.modelPolicy ?? "shared",
-          secrets: [],
-          prompts: {
-            charter: { declared: runtime.charterPrompt, sha256: charterSha },
-            jobs,
-          },
-          container: {
-            name: container.name,
-            running: state.Running !== false,
-            hostname: typeof config.Hostname === "string" ? config.Hostname : undefined,
-            user: typeof config.User === "string" ? config.User : undefined,
-            bots: containerBots,
-            isolation,
-            agentConfigPath: runtime.agentConfigPath,
-            promptRoot: runtime.promptRoot,
-          },
-          owner: {
-            avatar: runtime.avatar,
-            homeChat: runtime.homeChat,
-          },
-        };
-        if (local?.placement !== undefined) bot.placement = local.placement;
-        if (local?.mcp !== undefined) bot.mcp = local.mcp;
-        if (runtime.provisioning !== undefined) bot.provisioning = runtime.provisioning;
-        if (runtime.botName !== undefined) bot.alias = runtime.botName;
-        if (agentConfigSha !== null) {
-          bot.agentConfig = { profile: "opencode", sha256: agentConfigSha };
+    for (const entry of candidates) {
+      const containerBots = await this.inspectContainer(entry, modelCatalog);
+      for (const bot of containerBots) {
+        if (sharedModel === undefined && bot.agentConfig?.model !== undefined && bot.agentConfig.model !== null) {
+          sharedModel = bot.agentConfig.model;
         }
         bots.push(bot);
       }
     }
     bots.sort((a, b) => compareText(a.name, b.name));
     const snapshot: RuntimeSnapshot = { adapter: this.id, bots };
-    if (modelCatalog !== undefined) snapshot.modelCatalog = modelCatalog;
+    if (modelCatalog.size > 0) snapshot.modelCatalog = [...modelCatalog].sort(compareText);
     if (sharedModel !== undefined) snapshot.sharedModel = sharedModel;
     return snapshot;
+  }
+
+  private agentConfigNeedsUpdate(
+    desired: Fold,
+    botName: string,
+    liveBot: RuntimeBot,
+  ): boolean {
+    const desiredAgent = resolveAgentConfigForBot(desired, botName);
+    const desiredMcp = mcpRuntimeConfigForBot(desired, botName);
+    const liveAgent = liveBot.agentConfig;
+    if (liveAgent === undefined) return true;
+    if (liveAgent.profile !== desiredAgent.profile) return true;
+    if (liveAgent.model !== desiredAgent.model) return true;
+    if (!mcpConfigsEqual(liveBot.mcp, desiredMcp)) return true;
+    return false;
   }
 
   plan(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[] {
@@ -349,14 +955,44 @@ export class OrcaAdapter implements Adapter {
               return { ...action, automationId: liveJob.automationId };
             }
           }
+          if (action.kind === "write-job-prompt") {
+            const liveJob = liveBot.prompts.jobs.find((job) => job.name === action.job);
+            if (liveJob?.automationId !== undefined) {
+              return { ...action, automationId: liveJob.automationId };
+            }
+          }
           return action;
         });
+      const desiredAgent = resolveAgentConfigForBot(desired, botName);
+      const needsAgentConfig = this.agentConfigNeedsUpdate(desired, botName, liveBot);
+      const filtered: PlanAction[] = [];
+      let insertedAgentConfig = false;
+      for (const action of actions) {
+        if (action.kind === "update-agent-config") {
+          if (needsAgentConfig) filtered.push(action);
+          insertedAgentConfig = true;
+          continue;
+        }
+        filtered.push(action);
+      }
+      if (needsAgentConfig && !insertedAgentConfig) {
+        filtered.push({
+          kind: "update-agent-config",
+          bot: botName,
+          profile: desiredAgent.profile,
+          mode: liveBot.agentConfig === undefined ? "create" : "update",
+          sha256: desiredAgent.sha256,
+          model: desiredAgent.model,
+          servers: desiredAgent.servers,
+          disabled: desiredAgent.disabled,
+        });
+      }
       if (liveBot.container?.isolation === "multi-bot") {
         // Reported by verify; never silently split a shared container.
       }
       if (liveBot.owner !== undefined) {
         if (!liveBot.owner.avatar) {
-          actions.push({
+          filtered.push({
             kind: "owner-action",
             bot: botName,
             action: "set-avatar",
@@ -365,7 +1001,7 @@ export class OrcaAdapter implements Adapter {
           });
         }
         if (!liveBot.owner.homeChat) {
-          actions.push({
+          filtered.push({
             kind: "owner-action",
             bot: botName,
             action: "init-home-chat",
@@ -374,8 +1010,8 @@ export class OrcaAdapter implements Adapter {
           });
         }
       }
-      if (actions.length === 0) result.push({ kind: "no-op", bot: botName });
-      else result.push(...actions);
+      if (filtered.length === 0) result.push({ kind: "no-op", bot: botName });
+      else result.push(...filtered);
     }
     return result;
   }
@@ -448,10 +1084,15 @@ export class OrcaAdapter implements Adapter {
         continue;
       }
       const containerName = liveBot.container.name;
-      const agentConfigPath =
-        liveBot.container.agentConfigPath ?? "/home/node/.config/opencode/opencode.json";
-      const promptRoot =
-        liveBot.container.promptRoot ?? "/home/node/.charterfold/files";
+      const user = liveBot.container.user ?? this.runtimeUser;
+      const agentConfigPath = liveBot.container.agentConfigPath ?? DEFAULT_AGENT_CONFIG_PATH;
+      const botHome = liveBot.container.promptRoot ?? path.posix.join(
+        (liveBot.container.mounts ?? []).find(
+          (mount) => mount.target === DEFAULT_ORCA_HOME || mount.target.endsWith("/.orca"),
+        )?.target ?? DEFAULT_ORCA_HOME,
+        "bots",
+        liveBot.alias ?? botName,
+      );
       let state = this.readLocalState(botName);
       let stateChanged = false;
       let backupDirAbs: string | undefined;
@@ -472,15 +1113,25 @@ export class OrcaAdapter implements Adapter {
         }
         return backupDirAbs;
       };
-      const backupRelative = async (remotePath: string, relative: string): Promise<string | null> => {
-        const cat = await this.runner.run("docker", ["exec", containerName, "cat", remotePath]);
-        if (cat.exitCode !== 0) return null;
+      const backupText = (relative: string, text: string): void => {
         const dir = ensureBackupDir();
         const target = path.join(dir, relative);
         mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
         chmodSync(path.dirname(target), 0o700);
-        writeFileSync(target, cat.stdout, { mode: 0o600 });
+        writeFileSync(target, text, { mode: 0o600 });
         chmodSync(target, 0o600);
+      };
+      const backupRelative = async (remotePath: string, relative: string): Promise<string | null> => {
+        const cat = await this.runner.run("docker", [
+          "exec",
+          "-u",
+          user,
+          containerName,
+          "cat",
+          remotePath,
+        ]);
+        if (cat.exitCode !== 0) return null;
+        backupText(relative, cat.stdout);
         return cat.stdout;
       };
       const writeContainerFile = async (
@@ -494,7 +1145,7 @@ export class OrcaAdapter implements Adapter {
         await backupRelative(remotePath, relative);
         const result = await this.runner.run(
           "docker",
-          ["exec", "-i", containerName, "tee", remotePath],
+          ["exec", "-i", "-u", user, containerName, "tee", remotePath],
           { stdin: content },
         );
         if (result.exitCode !== 0) {
@@ -504,28 +1155,24 @@ export class OrcaAdapter implements Adapter {
         }
       };
       const readAutomations = async (): Promise<AutomationRecord[]> => {
-        const result = await this.runner.run("docker", [
-          "exec",
+        const raw = await this.execOrcaJson(
           containerName,
-          "orca",
-          "automation",
-          "list",
-          "--json",
-        ]);
-        if (result.exitCode !== 0) {
-          throw new PlanError(`Cannot list automations in "${containerName}": ${firstLine(result.stderr || result.stdout)}`);
-        }
-        const raw = parseJson(result.stdout);
-        const list = Array.isArray(raw)
-          ? raw
-          : isRecord(raw) && Array.isArray(raw.automations)
-            ? raw.automations
-            : [];
+          user,
+          ["automations", "list", "--json"],
+          "list Orca automations",
+        );
+        const result = isRecord(raw.result) ? raw.result : {};
+        const list = Array.isArray(result.automations) ? result.automations : [];
         return list.map((entry, index) => {
           if (!isRecord(entry) || typeof entry.id !== "string" || typeof entry.name !== "string") {
             throw new PlanError(`Invalid automation entry at index ${index}`);
           }
-          return { id: entry.id, name: entry.name, ownerOverride: entry.ownerOverride === true, raw: entry };
+          return {
+            id: entry.id,
+            name: entry.name,
+            ownerOverride: entry.ownerOverride === true,
+            raw: entry,
+          };
         });
       };
       const findAutomation = async (
@@ -557,6 +1204,95 @@ export class OrcaAdapter implements Adapter {
           .filter((policy) => policy.bot === botName)
           .map((policy) => [policy.job, policy]),
       );
+      const effectiveJobModel = (jobName: string): string =>
+        jobPolicies.get(jobName)?.model ?? policies.get(botName)?.model ?? "";
+      const runCli = async (
+        args: string[],
+        description: string,
+      ): Promise<Record<string, unknown> | null> => {
+        const result = await this.runner.run(
+          "docker",
+          ["exec", "-u", user, containerName, this.orcaBin, ...args],
+        );
+        if (result.exitCode !== 0) {
+          throw new PlanError(
+            `Cannot ${description} in container "${containerName}": ${firstLine(result.stderr || result.stdout)}`,
+          );
+        }
+        const trimmed = result.stdout.trim();
+        if (trimmed.length === 0) return null;
+        const parsed = parseJson(result.stdout);
+        if (isRecord(parsed) && parsed.ok === false) {
+          throw new PlanError(
+            `Cannot ${description} in container "${containerName}": ${firstLine(result.stdout)}`,
+          );
+        }
+        return isRecord(parsed) ? parsed : null;
+      };
+      const precheckArgs = (job: BotJobSpec): string[] => {
+        if (job.precheck === undefined) return ["--precheck", ""];
+        if ((job.precheck.args ?? []).length > 0) {
+          throw new PlanError(
+            `Orca CLI --precheck accepts a single command string; precheck args for job "${job.name}" are unsupported`,
+          );
+        }
+        const args = ["--precheck", job.precheck.command];
+        if (job.precheck.timeoutSeconds !== undefined) {
+          args.push("--precheck-timeout", String(job.precheck.timeoutSeconds));
+        }
+        return args;
+      };
+      const updateAutomationArgs = (
+        automationId: string,
+        job: BotJobSpec,
+        changes: string[],
+      ): string[] => {
+        const args = ["automations", "edit", automationId];
+        const changed = new Set(changes);
+        if (changed.has("schedule")) args.push("--trigger", job.schedule);
+        if (changed.has("timezone") && job.timezone !== undefined) {
+          args.push("--timezone", job.timezone);
+        }
+        if (changed.has("runsIn")) {
+          args.push("--runs-in", runsInFlag(job.runsIn ?? "new"));
+        }
+        if (changed.has("agent") && job.agent !== undefined) {
+          args.push("--agent", job.agent);
+        }
+        if (changed.has("model") || changed.has("effort")) {
+          if (changed.has("model")) args.push("--model", effectiveJobModel(job.name));
+          if (changed.has("effort") && job.effort !== undefined) {
+            args.push("--effort", job.effort);
+          }
+        }
+        if (changed.has("enabled")) args.push(job.enabled === false ? "--disabled" : "--enabled");
+        if (changed.has("precheck")) args.push(...precheckArgs(job));
+        args.push("--json");
+        return args;
+      };
+      const createAutomationArgs = (job: BotJobSpec, promptContent: string): string[] => {
+        const args = [
+          "automations",
+          "create",
+          "--bot",
+          alias,
+          "--name",
+          job.name,
+          "--trigger",
+          job.schedule,
+          "--prompt",
+          promptContent,
+        ];
+        if (job.timezone !== undefined) args.push("--timezone", job.timezone);
+        if (job.agent !== undefined) args.push("--agent", job.agent);
+        args.push("--model", effectiveJobModel(job.name));
+        if (job.effort !== undefined) args.push("--effort", job.effort);
+        args.push("--runs-in", runsInFlag(job.runsIn ?? "new"));
+        args.push(...precheckArgs(job));
+        args.push(job.enabled === false ? "--disabled" : "--enabled");
+        args.push("--json");
+        return args;
+      };
 
       for (const action of botActions) {
         if (action.kind !== "owner-action" && action.kind !== "create-bot") mutationSeen = true;
@@ -610,11 +1346,9 @@ export class OrcaAdapter implements Adapter {
             if (hashPrompt(content) !== action.sha256) {
               throw new PlanError(`Stale plan for bot "${botName}" charter prompt; re-run plan`);
             }
-            const remotePath = path.posix.join(
-              promptRoot,
-              desiredBot.prompts.charter.declared,
-            );
-            await writeContainerFile(remotePath, content, `files/${desiredBot.prompts.charter.declared}`);
+            const remotePath = path.posix.join(botHome, "SOUL.md");
+            const relative = path.posix.join("files", desiredBot.prompts.charter.declared);
+            await writeContainerFile(remotePath, content, relative);
             applied++;
             break;
           }
@@ -629,8 +1363,25 @@ export class OrcaAdapter implements Adapter {
                 `Stale plan for bot "${botName}" job "${action.job}" prompt; re-run plan`,
               );
             }
-            const remotePath = path.posix.join(promptRoot, job.prompt.declared);
-            await writeContainerFile(remotePath, content, `files/${job.prompt.declared}`);
+            const live = await findAutomation(action.job, action.automationId);
+            if (live === null) {
+              if (action.mode === "create") {
+                // create-job sends the inline prompt in the create invocation.
+                break;
+              }
+              throw new PlanError(
+                `Automation "${action.job}" is missing on bot "${botName}"; re-run plan`,
+              );
+            }
+            const oldPrompt = typeof live.raw.prompt === "string" ? live.raw.prompt : "";
+            backupText(
+              path.posix.join("automations", `${safeSlug(action.job)}.md`),
+              oldPrompt,
+            );
+            await runCli(
+              ["automations", "edit", live.id, "--prompt", content, "--json"],
+              `update automation "${action.job}" prompt`,
+            );
             applied++;
             break;
           }
@@ -639,14 +1390,36 @@ export class OrcaAdapter implements Adapter {
             if (resolved.sha256 !== action.sha256 || resolved.profile !== action.profile) {
               throw new PlanError(`Stale plan for bot "${botName}" agent config; re-run plan`);
             }
-            await writeContainerFile(agentConfigPath, resolved.content, "agent-config.json");
+            const mount = this.mountFor(liveBot.container.mounts ?? [], agentConfigPath);
+            if (mount === undefined || mount.source.length === 0) {
+              throw new PlanError(
+                `Agent config "${agentConfigPath}" on "${containerName}" is not backed by a host bind mount; refusing to overwrite`,
+              );
+            }
+            let existingText: string;
+            try {
+              existingText = readFileSync(mount.source, "utf8");
+            } catch (error) {
+              throw new PlanError(
+                `Cannot read host agent config for "${botName}": ${firstLine(errorMessage(error))}`,
+              );
+            }
+            const desiredMcp = mcpRuntimeConfigForBot(desired, botName);
+            const nextText = mergeOpencodeConfig(existingText, {
+              model: resolved.model,
+              mcp: desiredMcp,
+            });
+            const dir = ensureBackupDir();
+            writeFileInPlace(mount.source, nextText, {
+              backupPath: path.join(dir, "agent-config.json"),
+            });
             applied++;
             break;
           }
           case "create-job": {
             const job = desiredBot.spec.prompts.jobs.find((entry) => entry.name === action.job);
             const prompt = desiredBot.prompts.jobs.find((entry) => entry.name === action.job);
-            if (job === undefined) {
+            if (job === undefined || prompt === undefined || prompt.prompt.path === null) {
               throw new PlanError(`Job "${action.job}" is not declared on bot "${botName}"`);
             }
             const existing = await findAutomation(action.job);
@@ -655,25 +1428,16 @@ export class OrcaAdapter implements Adapter {
                 `Automation "${action.job}" already exists on bot "${botName}"; re-run plan`,
               );
             }
-            const effectiveModel =
-              jobPolicies.get(action.job)?.model ??
-              policies.get(botName)?.model ??
-              "";
-            const args = this.automationArgs(
-              containerName,
-              "create",
-              alias,
-              job,
-              effectiveModel,
-              prompt !== undefined ? path.posix.join(promptRoot, prompt.prompt.declared) : undefined,
+            const content = readFileSync(prompt.prompt.path, "utf8");
+            await runCli(
+              createAutomationArgs(job, content),
+              `create automation "${action.job}"`,
             );
-            await this.runOrca(containerName, args, `create automation "${action.job}"`);
             applied++;
             break;
           }
           case "update-job": {
             const job = desiredBot.spec.prompts.jobs.find((entry) => entry.name === action.job);
-            const prompt = desiredBot.prompts.jobs.find((entry) => entry.name === action.job);
             if (job === undefined) {
               throw new PlanError(`Job "${action.job}" is not declared on bot "${botName}"`);
             }
@@ -683,28 +1447,19 @@ export class OrcaAdapter implements Adapter {
                 `Automation "${action.job}" is missing on bot "${botName}"; re-run plan`,
               );
             }
-            const effectiveModel =
-              jobPolicies.get(action.job)?.model ?? policies.get(botName)?.model ?? "";
-            const args = this.automationArgs(
-              containerName,
-              "update",
-              alias,
-              { ...job, name: job.name },
-              effectiveModel,
-              prompt !== undefined ? path.posix.join(promptRoot, prompt.prompt.declared) : undefined,
-              live.id,
+            await runCli(
+              updateAutomationArgs(live.id, job, action.changes),
+              `update automation "${action.job}"`,
             );
-            await this.runOrca(containerName, args, `update automation "${action.job}"`);
             applied++;
             break;
           }
           case "remove-job": {
             const live = await findAutomation(action.job, action.automationId);
             if (live === null) break;
-            await this.runOrca(
-              containerName,
-              ["exec", containerName, "orca", "automation", "delete", "--json", "--id", live.id],
-              `delete automation "${action.job}"`,
+            await runCli(
+              ["automations", "remove", live.id, "--json"],
+              `remove automation "${action.job}"`,
             );
             applied++;
             break;
@@ -829,18 +1584,37 @@ export class OrcaAdapter implements Adapter {
     return findings;
   }
 
-  async readPrompt(bot: string, declared: string): Promise<string | null> {
-    const container = await this.findContainerForBot(bot);
-    if (container === null) return null;
-    const runtime = await this.runRuntimeInspect(container);
-    const result = await this.runner.run("docker", [
-      "exec",
-      container,
-      "cat",
-      path.posix.join(runtime.promptRoot, declared),
-    ]);
-    if (result.exitCode !== 0) return null;
-    return result.stdout;
+  async readPrompt(bot: string, declared: string, lookup?: PromptLookup): Promise<string | null> {
+    const snapshot = await this.inspect();
+    const liveBot = snapshot.bots.find((entry) => entry.name === bot);
+    if (liveBot === undefined || liveBot.container === undefined) return null;
+    const container = liveBot.container;
+    const user = container.user ?? this.runtimeUser;
+    if (lookup?.target === "charter") {
+      const pathAt = path.posix.join(
+        container.promptRoot ?? path.posix.join(DEFAULT_ORCA_HOME, "bots", liveBot.alias ?? bot),
+        "SOUL.md",
+      );
+      return this.readContainerFile(container.name, user, pathAt);
+    }
+    if (lookup?.target === "job" && lookup.job !== undefined) {
+      const raw = await this.execOrcaJson(
+        container.name,
+        user,
+        ["automations", "list", "--json"],
+        "list Orca automations",
+      );
+      const result = isRecord(raw.result) ? raw.result : {};
+      const list = Array.isArray(result.automations) ? result.automations.filter(isRecord) : [];
+      const automation = list.find((entry) => entry.name === lookup.job);
+      if (automation === undefined) return null;
+      return typeof automation.prompt === "string" ? automation.prompt : null;
+    }
+    const pathAt = path.posix.join(
+      container.promptRoot ?? path.posix.join(DEFAULT_ORCA_HOME, "bots", liveBot.alias ?? bot),
+      declared,
+    );
+    return this.readContainerFile(container.name, user, pathAt);
   }
 
   async signals(): Promise<WatchSignals> {
@@ -860,62 +1634,6 @@ export class OrcaAdapter implements Adapter {
           throw new Error(`Invalid history entry at line ${index + 1}`);
         }
       });
-  }
-
-  private automationArgs(
-    container: string,
-    op: "create" | "update",
-    alias: string,
-    job: BotJobSpec,
-    effectiveModel: string,
-    promptFile: string | undefined,
-    automationId?: string,
-  ): string[] {
-    const args = [
-      "exec",
-      container,
-      "orca",
-      "automation",
-      op,
-      "--json",
-      ...(automationId !== undefined ? ["--id", automationId] : []),
-      "--bot",
-      alias,
-      "--name",
-      job.name,
-      "--schedule",
-      job.schedule,
-      "--runs-in",
-      job.runsIn ?? "new",
-      "--model",
-      effectiveModel,
-    ];
-    if (job.timezone !== undefined) args.push("--timezone", job.timezone);
-    if (job.agent !== undefined) args.push("--agent", job.agent);
-    if (job.effort !== undefined) args.push("--effort", job.effort);
-    if (job.precheck !== undefined) {
-      args.push("--precheck-command", job.precheck.command);
-      for (const arg of job.precheck.args ?? []) args.push("--precheck-arg", arg);
-      if (job.precheck.timeoutSeconds !== undefined) {
-        args.push("--precheck-timeout", String(job.precheck.timeoutSeconds));
-      }
-    }
-    args.push(job.enabled === false ? "--disabled" : "--enabled");
-    if (promptFile !== undefined) args.push("--prompt-file", promptFile);
-    return args;
-  }
-
-  private async runOrca(
-    container: string,
-    args: string[],
-    description: string,
-  ): Promise<void> {
-    const result = await this.runner.run("docker", args);
-    if (result.exitCode !== 0) {
-      throw new PlanError(
-        `Cannot ${description} in container "${container}": ${firstLine(result.stderr || result.stdout)}`,
-      );
-    }
   }
 
   private validateModelCatalog(desired: Fold, snapshot: RuntimeSnapshot): void {
@@ -953,74 +1671,9 @@ export class OrcaAdapter implements Adapter {
       if (name.length === 0) continue;
       const labels = parseLabels(parsed.Labels);
       const bots = botsFromLabels(labels);
-      entries.push({ name, bots });
+      entries.push({ name, bots, labels });
     }
     return entries.sort((a, b) => compareText(a.name, b.name));
-  }
-
-  private async findContainerForBot(bot: string): Promise<string | null> {
-    const ps = await this.runner.run("docker", ["ps", "--format", "{{json .}}"]);
-    if (ps.exitCode !== 0) return null;
-    for (const entry of this.parseContainers(ps.stdout)) {
-      if (entry.bots.includes(bot)) return entry.name;
-    }
-    return null;
-  }
-
-  private async runRuntimeInspect(container: string): Promise<RuntimeInspectData> {
-    const result = await this.runner.run("docker", [
-      "exec",
-      container,
-      "orca",
-      "runtime",
-      "inspect",
-      "--json",
-    ]);
-    if (result.exitCode !== 0) {
-      throw new PlanError(
-        `Cannot inspect Orca runtime in "${container}": ${firstLine(result.stderr || result.stdout)}`,
-      );
-    }
-    const raw = parseJson(result.stdout);
-    if (!isRecord(raw)) throw new PlanError(`Invalid Orca runtime inspect output for "${container}"`);
-    const bot = isRecord(raw.bot) ? raw.bot : {};
-    const automations = Array.isArray(raw.automations)
-      ? raw.automations.filter(isRecord)
-      : [];
-    const promptFiles = new Set<string>();
-    if (typeof raw.charterPrompt === "string") promptFiles.add(raw.charterPrompt);
-    if (Array.isArray(raw.promptFiles)) {
-      for (const file of raw.promptFiles) {
-        if (typeof file === "string") promptFiles.add(file);
-      }
-    }
-    for (const automation of automations) {
-      if (typeof automation.prompt === "string") promptFiles.add(automation.prompt);
-    }
-    const modelCatalog = Array.isArray(raw.modelCatalog)
-      ? raw.modelCatalog.filter((entry): entry is string => typeof entry === "string")
-      : undefined;
-    const data: RuntimeInspectData = {
-      homeChat: bot.homeChat === true,
-      avatar: bot.avatar === true,
-      automations,
-      agentConfigPath:
-        typeof raw.agentConfigPath === "string"
-          ? raw.agentConfigPath
-          : "/home/node/.config/opencode/opencode.json",
-      promptRoot:
-        typeof raw.promptRoot === "string" ? raw.promptRoot : "/home/node/.charterfold/files",
-      charterPrompt: typeof raw.charterPrompt === "string" ? raw.charterPrompt : "prompts/SOUL.md",
-      promptFiles: [...promptFiles].sort(compareText),
-    };
-    if (typeof bot.name === "string") data.botName = bot.name;
-    if (modelCatalog !== undefined) data.modelCatalog = modelCatalog;
-    if (Array.isArray(raw.runs)) data.runs = raw.runs;
-    if (typeof raw.sharedModel === "string") data.sharedModel = raw.sharedModel;
-    if (isRecord(raw.provisioning)) {
-      data.provisioning = raw.provisioning as unknown as RuntimeProvisioningSnapshot;
-    }
-    return data;
   }
 
   private readLocalState(botName: string): OrcaLocalState | undefined {
@@ -1041,16 +1694,4 @@ export class OrcaAdapter implements Adapter {
     appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
     chmodSync(file, 0o600);
   }
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text) as unknown;
-  } catch (error) {
-    throw new PlanError(`Invalid JSON from Orca runtime: ${errorMessage(error)}`);
-  }
-}
-
-function firstLine(text: string): string {
-  return (text.trim().split("\n")[0] ?? "").slice(0, 200);
 }

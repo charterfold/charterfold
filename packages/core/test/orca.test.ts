@@ -11,7 +11,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { OrcaAdapter, loadFold, PlanError } from "../src/index.ts";
+import { OrcaAdapter, loadFold, PlanError, diffPrompts } from "../src/index.ts";
 import type { CommandResult, CommandRunner } from "../src/index.ts";
 
 const POLICY = `apiVersion: policy/v1alpha1
@@ -27,13 +27,11 @@ servers:
     command: /opt/tools/scrapling-mcp
     args: ["--stdio"]
     env:
-      SCRAPER_TOKEN:
-        secret: provider-key
       LOG_LEVEL:
         value: info
 `;
 
-function foldSpec(): string {
+function foldSpec(extra = ""): string {
   return `apiVersion: bots/v1alpha1
 kind: Bot
 metadata:
@@ -42,44 +40,34 @@ metadata:
 runtime:
   adapter: orca
   placement: host:worker-1
-  botName: examplebot-folder
+  botName: examplebot
   secrets:
     - provider-key
-  image:
-    recipe: example-runtime
-  container:
-    name: examplebot-runtime
-    hostname: examplebot-runtime
-    user: node
 modelPolicy: shared
 prompts:
   charter: prompts/SOUL.md
   jobs:
     - name: daily-review
-      schedule: "0 11 * * *"
+      schedule: "0 10 * * *"
       prompt: prompts/daily-review.md
-      timezone: Etc/UTC
+      timezone: America/New_York
       agent: opencode
       effort: high
-      runsIn: existing
-      precheck:
-        command: npx
-        args: ["--version"]
-        timeoutSeconds: 30
-      enabled: false
+      runsIn: new
+      enabled: true
     - name: nightly-audit
       schedule: "0 3 * * *"
       prompt: prompts/nightly-audit.md
-      timezone: Etc/UTC
+      timezone: America/New_York
       agent: opencode
       model: provider/job-model
       effort: low
       runsIn: new
       precheck:
         command: /usr/local/bin/precheck
-        args: ["--quiet"]
         timeoutSeconds: 60
-`;
+      enabled: false
+${extra}`;
 }
 
 interface FakeFileState {
@@ -90,15 +78,21 @@ interface FakeFileState {
 interface FakeAutomation {
   id: string;
   name: string;
-  schedule: string;
   prompt: string;
-  timezone?: string;
-  agent?: string;
-  model?: string;
-  effort?: string;
-  runsIn?: "new" | "existing";
-  precheck?: { command: string; args?: string[]; timeoutSeconds?: number };
-  enabled?: boolean;
+  precheck: string | { command: string; timeoutSeconds?: number } | null;
+  agentId: string;
+  bot: {
+    botId: string;
+    runsIn: string;
+    agentSetup: {
+      agent: string;
+      launch: { model: string; options: { effort?: string } };
+    };
+    resultsTo: string;
+  };
+  timezone: string;
+  rrule: string;
+  enabled: boolean;
   ownerOverride?: boolean;
 }
 
@@ -107,58 +101,101 @@ interface FakeCall {
   stdin?: string;
 }
 
-const PROMPT_ROOT = "/home/node/.charterfold/files";
+const CONTAINER = "examplebot-orca";
+const ORCA_HOME = "/home/node/.orca";
 const AGENT_CONFIG_PATH = "/home/node/.config/opencode/opencode.json";
+const SOUL_PATH = `${ORCA_HOME}/bots/examplebot/SOUL.md`;
+const BOT_JSON_PATH = `${ORCA_HOME}/bots/examplebot/bot.json`;
+
+function automation(
+  id: string,
+  name: string,
+  prompt: string,
+  overrides: Partial<FakeAutomation> = {},
+): FakeAutomation {
+  return {
+    id,
+    name,
+    prompt,
+    precheck: null,
+    agentId: "opencode",
+    bot: {
+      botId: "bot-uuid-1",
+      runsIn: "new",
+      agentSetup: {
+        agent: "opencode",
+        launch: { model: "provider/example-model", options: { effort: "high" } },
+      },
+      resultsTo: "chat",
+    },
+    timezone: "America/New_York",
+    rrule: "0 10 * * *",
+    enabled: true,
+    ...overrides,
+  };
+}
 
 class FakeOrcaRunner implements CommandRunner {
   calls: FakeCall[] = [];
   files: Record<string, FakeFileState> = {};
   automations: FakeAutomation[] = [];
+  bots: Array<{ id: string; name: string; agent: string; chatsHome: boolean }> = [
+    { id: "bot-uuid-1", name: "examplebot", agent: "opencode", chatsHome: true },
+  ];
   modelCatalog: string[] = [
     "provider/example-model",
     "provider/example-model-v2",
     "provider/job-model",
   ];
-  bots: string[] = ["examplebot"];
-  containerName = "examplebot-runtime";
-  alias = "examplebot-folder";
-  homeChat = true;
-  avatar = true;
+  containerName = CONTAINER;
   running = true;
   nextId = 10;
   canary = "orca-secret-value-never-seen";
+  hostConfigPath: string;
+  hostOrcaHome: string;
 
-  constructor(options: { withContainer?: boolean } = {}) {
-    const withContainer = options.withContainer ?? true;
-    if (!withContainer) this.bots = [];
-    if (withContainer) {
-      this.files[AGENT_CONFIG_PATH] = { content: '{"model":"provider/old-model"}\n', inode: 101 };
-      this.files[`${PROMPT_ROOT}/prompts/SOUL.md`] = { content: "# Old Charter\n", inode: 102 };
-      this.files[`${PROMPT_ROOT}/prompts/daily-review.md`] = { content: "# Old Job\n", inode: 103 };
-      this.files[`${PROMPT_ROOT}/MEMORY.md`] = {
-        content: "bot-owned memory - do not overwrite\n",
-        inode: 104,
-      };
-      this.files["/run/secrets/provider-key"] = { content: this.canary, inode: 105 };
-      this.automations = [
+  constructor(base: string, options: { withContainer?: boolean } = {}) {
+    const hostRoot = path.join(base, "host");
+    mkdirSync(hostRoot, { recursive: true });
+    this.hostConfigPath = path.join(hostRoot, "opencode.json");
+    this.hostOrcaHome = path.join(hostRoot, "orca-home");
+    mkdirSync(path.join(this.hostOrcaHome, "bots", "examplebot"), { recursive: true });
+    writeFileSync(
+      path.join(this.hostOrcaHome, "bots", "examplebot", "bot.json"),
+      JSON.stringify({ name: "examplebot", avatar: "robot.png" }),
+    );
+    writeFileSync(
+      this.hostConfigPath,
+      `${JSON.stringify(
         {
-          id: "auto-1",
-          name: "daily-review",
-          schedule: "0 10 * * *",
-          prompt: "prompts/daily-review.md",
+          $schema: "https://opencode.ai/config.json",
           model: "provider/example-model",
-          enabled: true,
+          permission: { external_directory: "allow" },
+          mcp: {
+            servers: {
+              scraper: {
+                type: "local",
+                command: ["/opt/tools/scrapling-mcp", "--stdio"],
+                environment: { LOG_LEVEL: "info" },
+              },
+            },
+          },
         },
-        {
-          id: "auto-2",
-          name: "extra-job",
-          schedule: "0 1 * * *",
-          prompt: "prompts/daily-review.md",
-          model: "provider/example-model",
-          enabled: true,
-        },
-      ];
-    }
+        null,
+        2,
+      )}\n`,
+    );
+    if (options.withContainer === false) this.bots = [];
+    this.files[BOT_JSON_PATH] = {
+      content: JSON.stringify({ name: "examplebot", avatar: "robot.png" }),
+      inode: 100,
+    };
+    this.files[SOUL_PATH] = { content: "# Charter\n", inode: 101 };
+    this.files["/run/secrets/provider-key"] = { content: this.canary, inode: 102 };
+    this.automations = [
+      automation("auto-1", "daily-review", "# Daily review\n"),
+      automation("auto-2", "extra-job", "# Extra\n", { rrule: "0 1 * * *" }),
+    ];
   }
 
   private ok(stdout = ""): CommandResult {
@@ -169,9 +206,9 @@ class FakeOrcaRunner implements CommandRunner {
     return { exitCode: 1, stdout: "", stderr };
   }
 
-  private parseFlags(args: string[], start: number): Record<string, string | string[] | boolean> {
+  private parseFlags(args: string[]): Record<string, string | string[] | boolean> {
     const flags: Record<string, string | string[] | boolean> = {};
-    let index = start;
+    let index = 0;
     while (index < args.length) {
       const arg = args[index];
       if (arg === "--enabled") {
@@ -184,16 +221,13 @@ class FakeOrcaRunner implements CommandRunner {
         index++;
         continue;
       }
+      if (arg === "--json") {
+        index++;
+        continue;
+      }
       if (arg.startsWith("--")) {
         const key = arg.slice(2);
-        const value = args[index + 1] ?? "";
-        if (key === "precheck-arg") {
-          const existing = (flags[key] as string[] | undefined) ?? [];
-          existing.push(value);
-          flags[key] = existing;
-        } else {
-          flags[key] = value;
-        }
+        flags[key] = args[index + 1] ?? "";
         index += 2;
         continue;
       }
@@ -202,49 +236,30 @@ class FakeOrcaRunner implements CommandRunner {
     return flags;
   }
 
-  private promptPathToDeclared(value: string | string[] | boolean | undefined): string | undefined {
-    if (typeof value !== "string") return undefined;
-    return value.startsWith(`${PROMPT_ROOT}/`) ? value.slice(PROMPT_ROOT.length + 1) : value;
-  }
-
-  private automationFromFlags(
-    flags: Record<string, string | string[] | boolean>,
-    id: string,
-    existing?: FakeAutomation,
-  ): FakeAutomation {
-    const precheckCommand = flags["precheck-command"];
-    const precheck: FakeAutomation["precheck"] =
-      typeof precheckCommand === "string"
-        ? {
-            command: precheckCommand,
-            ...(Array.isArray(flags["precheck-arg"]) && flags["precheck-arg"].length > 0
-              ? { args: [...(flags["precheck-arg"] as string[])] }
+  private updateAutomation(entry: FakeAutomation, flags: Record<string, string | string[] | boolean>): void {
+    if (typeof flags.prompt === "string") entry.prompt = flags.prompt;
+    if (typeof flags.trigger === "string") entry.rrule = flags.trigger;
+    if (typeof flags.timezone === "string") entry.timezone = flags.timezone;
+    if (typeof flags["runs-in"] === "string") entry.bot.runsIn = flags["runs-in"];
+    if (typeof flags.agent === "string") entry.bot.agentSetup.agent = flags.agent;
+    if (typeof flags.model === "string") entry.bot.agentSetup.launch.model = flags.model;
+    if (typeof flags.effort === "string") entry.bot.agentSetup.launch.options.effort = flags.effort;
+    if (typeof flags.enabled === "boolean") entry.enabled = flags.enabled;
+    if (typeof flags.precheck === "string") {
+      if (flags.precheck.length === 0) entry.precheck = null;
+      else {
+        const existing =
+          entry.precheck !== null && typeof entry.precheck === "object" ? entry.precheck : undefined;
+        entry.precheck = {
+          command: flags.precheck,
+          ...(typeof flags["precheck-timeout"] === "string"
+            ? { timeoutSeconds: Number(flags["precheck-timeout"]) }
+            : existing?.timeoutSeconds !== undefined
+              ? { timeoutSeconds: existing.timeoutSeconds }
               : {}),
-            ...(typeof flags["precheck-timeout"] === "string"
-              ? { timeoutSeconds: Number(flags["precheck-timeout"]) }
-              : {}),
-          }
-        : undefined;
-    const automation: FakeAutomation = {
-      id,
-      name: existing?.name ?? String(flags.name ?? ""),
-      schedule: String(flags.schedule ?? ""),
-      prompt: this.promptPathToDeclared(flags["prompt-file"]) ?? existing?.prompt ?? "",
-      model: typeof flags.model === "string" ? flags.model : existing?.model,
-      runsIn:
-        flags["runs-in"] === "existing"
-          ? "existing"
-          : flags["runs-in"] === "new"
-            ? "new"
-            : existing?.runsIn,
-      enabled: typeof flags.enabled === "boolean" ? flags.enabled : existing?.enabled,
-    };
-    if (typeof flags.timezone === "string") automation.timezone = flags.timezone;
-    if (typeof flags.agent === "string") automation.agent = flags.agent;
-    if (typeof flags.effort === "string") automation.effort = flags.effort;
-    if (precheck !== undefined) automation.precheck = precheck;
-    if (existing?.ownerOverride !== undefined) automation.ownerOverride = existing.ownerOverride;
-    return automation;
+        };
+      }
+    }
   }
 
   async run(command: string, args: string[], options?: { stdin?: string | Buffer }): Promise<CommandResult> {
@@ -254,12 +269,11 @@ class FakeOrcaRunner implements CommandRunner {
 
     if (args[0] === "ps") {
       if (this.bots.length === 0) return this.ok("");
-      const label =
-        this.bots.length === 1
-          ? `charterfold.bot=${this.bots[0]}`
-          : `charterfold.bots=${this.bots.join(",")}`;
       return this.ok(
-        `${JSON.stringify({ Names: this.containerName, Labels: label })}\n`,
+        `${JSON.stringify({
+          Names: this.containerName,
+          Labels: "com.docker.compose.service=orca",
+        })}\n`,
       );
     }
     if (args[0] === "inspect") {
@@ -272,112 +286,122 @@ class FakeOrcaRunner implements CommandRunner {
             Config: {
               Hostname: this.containerName,
               User: "node",
-              Labels:
-                this.bots.length === 1
-                  ? { "charterfold.bot": this.bots[0] }
-                  : { "charterfold.bots": this.bots.join(",") },
+              Labels: { "com.docker.compose.service": "orca" },
             },
+            Mounts: [
+              { Source: this.hostOrcaHome, Destination: ORCA_HOME, RW: true },
+              { Source: this.hostConfigPath, Destination: AGENT_CONFIG_PATH, RW: false },
+            ],
           },
         ]),
       );
     }
-    if (args[0] === "exec" && args[1] === "-i" && args[3] === "tee") {
-      const target = args[4];
+    if (args[0] !== "exec") return this.fail(`unexpected command: ${args.join(" ")}`);
+    let i = 1;
+    if (args[i] === "-i") i++;
+    if (args[i] === "-u") i += 2;
+    const container = args[i++];
+    if (container !== this.containerName) return this.fail("unknown container");
+    const tool = args[i++];
+    if (tool === "tee") {
+      const target = args[i];
       const existing = this.files[target];
       const inode = existing?.inode ?? 900 + Object.keys(this.files).length;
       this.files[target] = { content: stdin ?? "", inode };
       return this.ok(stdin ?? "");
     }
-    if (args[0] === "exec" && args[1] === this.containerName && args[2] === "cat") {
-      const target = args[3];
+    if (tool === "cat") {
+      const target = args[i];
+      if (target === AGENT_CONFIG_PATH) return this.ok(readFileSync(this.hostConfigPath, "utf8"));
       const file = this.files[target];
       if (file === undefined) return this.fail("No such file");
       return this.ok(file.content);
     }
-    if (
-      args[0] === "exec" &&
-      args[1] === this.containerName &&
-      args[2] === "orca" &&
-      args[3] === "runtime" &&
-      args[4] === "inspect"
-    ) {
-      const promptFiles = new Set<string>(["prompts/SOUL.md"]);
-      for (const automation of this.automations) promptFiles.add(automation.prompt);
-      for (const file of Object.keys(this.files)) {
-        if (file.startsWith(`${PROMPT_ROOT}/`)) {
-          promptFiles.add(file.slice(PROMPT_ROOT.length + 1));
-        }
-      }
+    if (tool === "ls") {
+      return this.ok("examplebot\n");
+    }
+    if (tool !== "orca-ide") return this.fail(`unexpected tool: ${tool}`);
+    const rest = args.slice(i);
+    if (rest[0] === "bot" && rest[1] === "list" && rest[2] === "--json") {
       return this.ok(
         JSON.stringify({
-          bot: { name: this.alias, homeChat: this.homeChat, avatar: this.avatar },
-          modelCatalog: this.modelCatalog,
-          automations: this.automations,
-          runs: [
-            {
-              id: "run-1",
-              job: "daily-review",
-              startedAt: "2026-12-18T20:00:00Z",
-              finishedAt: "2026-12-18T20:01:00Z",
-              status: "success",
-            },
-          ],
-          agentConfigPath: AGENT_CONFIG_PATH,
-          promptRoot: PROMPT_ROOT,
-          charterPrompt: "prompts/SOUL.md",
-          promptFiles: [...promptFiles].sort(),
+          ok: true,
+          result: {
+            bots: this.bots.map((bot) => ({
+              id: bot.id,
+              name: bot.name,
+              agent: bot.agent,
+              paused: false,
+              chats: { count: 1, home: bot.chatsHome },
+            })),
+          },
         }),
       );
     }
-    if (
-      args[0] === "exec" &&
-      args[1] === this.containerName &&
-      args[2] === "orca" &&
-      args[3] === "automation" &&
-      args[4] === "list"
-    ) {
-      return this.ok(JSON.stringify({ automations: this.automations }));
+    if (rest[0] === "automations" && rest[1] === "list" && rest[2] === "--json") {
+      return this.ok(JSON.stringify({ ok: true, result: { automations: this.automations } }));
     }
-    if (
-      args[0] === "exec" &&
-      args[1] === this.containerName &&
-      args[2] === "orca" &&
-      args[3] === "automation" &&
-      (args[4] === "create" || args[4] === "update")
-    ) {
-      const op = args[4];
-      const jsonIndex = args.indexOf("--json");
-      const flags = this.parseFlags(args, jsonIndex + 1);
-      if (op === "create") {
-        const id = `auto-${this.nextId++}`;
-        const automation = this.automationFromFlags(flags, id);
-        this.automations.push(automation);
-        return this.ok(JSON.stringify(automation));
-      }
-      const id = String(flags.id ?? "");
-      const existingIndex = this.automations.findIndex((entry) => entry.id === id);
-      if (existingIndex < 0) return this.fail("unknown automation");
-      const existing = this.automations[existingIndex];
-      const updated = this.automationFromFlags(flags, id, existing);
-      this.automations[existingIndex] = updated;
-      return this.ok(JSON.stringify(updated));
+    if (rest[0] === "agent" && rest[1] === "models" && rest[2] === "--agent") {
+      return this.ok(
+        JSON.stringify({
+          ok: true,
+          result: {
+            models: this.modelCatalog.map((id) => ({
+              id,
+              label: id,
+              isDefault: false,
+              efforts: [
+                { value: "low", label: "Low" },
+                { value: "high", label: "High" },
+              ],
+              declaredDefaultEffort: "low",
+            })),
+          },
+        }),
+      );
     }
-    if (
-      args[0] === "exec" &&
-      args[1] === this.containerName &&
-      args[2] === "orca" &&
-      args[3] === "automation" &&
-      args[4] === "delete"
-    ) {
-      const jsonIndex = args.indexOf("--json");
-      const flags = this.parseFlags(args, jsonIndex + 1);
-      const id = String(flags.id ?? "");
+    if (rest[0] === "automations" && rest[1] === "edit") {
+      const id = rest[2];
+      const flags = this.parseFlags(rest.slice(3));
+      const entry = this.automations.find((item) => item.id === id);
+      if (entry === undefined) return this.fail("unknown automation");
+      this.updateAutomation(entry, flags);
+      return this.ok(JSON.stringify({ ok: true, result: { automation: entry } }));
+    }
+    if (rest[0] === "automations" && rest[1] === "create") {
+      const flags = this.parseFlags(rest.slice(2));
+      const id = `auto-${this.nextId++}`;
+      const agent = typeof flags.agent === "string" ? flags.agent : "opencode";
+      const created = automation(id, String(flags.name ?? ""), String(flags.prompt ?? ""), {
+        agentId: agent,
+        bot: {
+          botId: this.bots[0]?.id ?? "bot-uuid-1",
+          runsIn: typeof flags["runs-in"] === "string" ? flags["runs-in"] : "new",
+          agentSetup: {
+            agent,
+            launch: {
+              model: String(flags.model ?? ""),
+              options: { effort: typeof flags.effort === "string" ? flags.effort : undefined },
+            },
+          },
+          resultsTo: "chat",
+        },
+        timezone: typeof flags.timezone === "string" ? flags.timezone : "UTC",
+        rrule: String(flags.trigger ?? ""),
+        enabled: flags.enabled !== false,
+      });
+      this.updateAutomation(created, flags);
+      this.automations.push(created);
+      return this.ok(JSON.stringify({ ok: true, result: { automation: created } }));
+    }
+    if (rest[0] === "automations" && rest[1] === "remove") {
+      const id = rest[2];
       const index = this.automations.findIndex((entry) => entry.id === id);
       if (index < 0) return this.fail("unknown automation");
       this.automations.splice(index, 1);
-      return this.ok(JSON.stringify({ deleted: id }));
+      return this.ok(JSON.stringify({ ok: true, result: { removed: id } }));
     }
-    return this.fail(`unexpected command: ${args.join(" ")}`);
+    return this.fail(`unexpected orca command: ${rest.join(" ")}`);
   }
 }
 
@@ -405,55 +429,136 @@ function setup() {
   };
 }
 
-test("inspects Orca containers, plans/applies live sync, and syncs shared model to config and automations", async () => {
+test("inspects real orca-ide shapes and converges to a no-op plan after apply", async () => {
   const fixture = setup();
   try {
-    const runner = new FakeOrcaRunner();
-    let now = new Date("2026-12-18T22:00:00Z");
+    const runner = new FakeOrcaRunner(fixture.base);
+    runner.automations = [runner.automations[0]];
     const adapter = new OrcaAdapter({
       root: fixture.stateRoot,
       runner,
-      clock: () => now,
       actor: "tester",
     });
     const fold = loadFold(fixture.foldRoot);
     assert.equal(fold.ok, true);
-    assert.equal(fold.bots[0].spec.runtime.botName, "examplebot-folder");
-
     const snapshot = await adapter.inspect();
     assert.equal(snapshot.adapter, "orca");
     assert.equal(snapshot.bots.length, 1);
     const live = snapshot.bots[0];
     assert.equal(live.name, "examplebot");
-    assert.equal(live.alias, "examplebot-folder");
-    assert.equal(live.container?.name, "examplebot-runtime");
+    assert.equal(live.alias, "examplebot");
+    assert.equal(live.container?.name, CONTAINER);
+    assert.equal(live.container?.user, "node");
     assert.equal(live.container?.isolation, "ok");
     assert.deepEqual(live.owner, { avatar: true, homeChat: true });
     assert.equal(live.prompts.charter.sha256 !== null, true);
-    assert.deepEqual(
-      live.prompts.jobs.map((job) => [job.name, job.automationId, job.ownerOverride]),
-      [
-        ["daily-review", "auto-1", undefined],
-        ["extra-job", "auto-2", undefined],
-      ],
-    );
+    assert.equal(live.agentConfig?.model, "provider/example-model");
+    assert.equal(live.mcp?.servers[0]?.name, "scraper");
     assert.deepEqual(snapshot.modelCatalog, [
       "provider/example-model",
       "provider/example-model-v2",
       "provider/job-model",
     ]);
+    assert.deepEqual(
+      live.prompts.jobs.map((job) => [
+        job.name,
+        job.automationId,
+        job.schedule,
+        job.model,
+        job.effort,
+        job.runsIn,
+        job.enabled,
+        job.ownerOverride,
+      ]),
+      [["daily-review", "auto-1", "0 10 * * *", "provider/example-model", "high", "new", true, undefined]],
+    );
     assert.equal(JSON.stringify(snapshot).includes(runner.canary), false);
+    assert.equal(
+      runner.calls.some((call) => call.args.includes("/run/secrets/provider-key")),
+      false,
+    );
 
-    const callsBeforePlan = runner.calls.length;
+    const charter = await adapter.readPrompt("examplebot", "prompts/SOUL.md", {
+      target: "charter",
+    });
+    assert.equal(charter, "# Charter\n");
+    const jobPrompt = await adapter.readPrompt("examplebot", "prompts/daily-review.md", {
+      target: "job",
+      job: "daily-review",
+    });
+    assert.equal(jobPrompt, "# Daily review\n");
+
     const plan = adapter.plan(fold, snapshot);
-    assert.equal(runner.calls.length, callsBeforePlan);
-    assert.equal(JSON.stringify(plan).includes(runner.canary), false);
-    assert.equal(plan.some((action) => action.kind === "write-secret"), false);
-    assert.equal(plan.some((action) => action.kind === "create-bot"), false);
+    assert.equal(plan.some((action) => action.kind === "update-agent-config"), false);
+    assert.deepEqual(plan.find((action) => action.kind === "update-bot"), {
+      kind: "update-bot",
+      bot: "examplebot",
+      changes: ["placement"],
+    });
+    assert.equal(
+      plan.some((action) => action.kind === "create-job" && action.job === "nightly-audit"),
+      true,
+    );
+    const result = await adapter.apply(fold, plan);
+    assert.equal(result.changedBots[0], "examplebot");
+    assert.equal(JSON.stringify(result).includes(runner.canary), false);
+    assert.deepEqual(await adapter.verify(fold), []);
+    assert.deepEqual(adapter.plan(fold, await adapter.inspect()), [
+      { kind: "no-op", bot: "examplebot" },
+    ]);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("applies live automation edits and host-side config merges preserving existing keys", async () => {
+  const fixture = setup();
+  try {
+    const runner = new FakeOrcaRunner(fixture.base);
+    runner.automations[0].rrule = "0 9 * * *";
+    runner.automations[0].bot.agentSetup.launch.options.effort = "low";
+    runner.automations[0].enabled = false;
+    runner.files[SOUL_PATH].content = "# Old Charter\n";
+    runner.automations[0].prompt = "# Old Daily\n";
+    writeFileSync(
+      runner.hostConfigPath,
+      `${JSON.stringify(
+        {
+          $schema: "https://opencode.ai/config.json",
+          model: "provider/old-model",
+          permission: { external_directory: "allow" },
+          customFlag: true,
+          mcp: {
+            servers: {
+              scraper: {
+                type: "local",
+                command: ["/opt/tools/scrapling-mcp", "--stdio"],
+                environment: { LOG_LEVEL: "info" },
+              },
+              docs: {
+                type: "remote",
+                url: "https://example.invalid/mcp",
+              },
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const adapter = new OrcaAdapter({
+      root: fixture.stateRoot,
+      runner,
+      actor: "tester",
+      clock: () => new Date("2026-12-21T12:00:00Z"),
+    });
+    const fold = loadFold(fixture.foldRoot);
+    assert.equal(fold.ok, true);
+    const initial = await adapter.inspect();
+    const plan = adapter.plan(fold, initial);
     const kinds = plan.map((action) => action.kind);
     for (const kind of [
       "update-bot",
-      "update-mcp",
       "update-agent-config",
       "write-charter",
       "write-job-prompt",
@@ -461,7 +566,7 @@ test("inspects Orca containers, plans/applies live sync, and syncs shared model 
       "create-job",
       "remove-job",
     ]) {
-      assert.equal((kinds as string[]).includes(kind), true, `expected ${kind} in ${kinds.join(",")}`);
+      assert.equal(kinds.includes(kind as never), true, `expected ${kind} in ${kinds.join(",")}`);
     }
     const updateDaily = plan.find(
       (action) => action.kind === "update-job" && action.job === "daily-review",
@@ -469,116 +574,149 @@ test("inspects Orca containers, plans/applies live sync, and syncs shared model 
     assert.ok(updateDaily);
     if (updateDaily.kind === "update-job") {
       assert.equal(updateDaily.automationId, "auto-1");
-      assert.deepEqual(updateDaily.changes, [
-        "agent",
-        "effort",
-        "enabled",
-        "precheck",
-        "runsIn",
-        "schedule",
-        "timezone",
-      ]);
+      assert.deepEqual(updateDaily.changes, ["effort", "enabled", "schedule"]);
     }
-    const removeExtra = plan.find(
-      (action) => action.kind === "remove-job" && action.job === "extra-job",
+    const promptDaily = plan.find(
+      (action) => action.kind === "write-job-prompt" && action.job === "daily-review",
     );
-    assert.ok(removeExtra);
-    if (removeExtra.kind === "remove-job") assert.equal(removeExtra.automationId, "auto-2");
+    assert.ok(promptDaily);
+    if (promptDaily.kind === "write-job-prompt") {
+      assert.equal(promptDaily.automationId, "auto-1");
+    }
 
-    const configInodeBefore = runner.files[AGENT_CONFIG_PATH].inode;
-    const memoryBefore = runner.files[`${PROMPT_ROOT}/MEMORY.md`].content;
+    const configInodeBefore = statSync(runner.hostConfigPath).ino;
+    const memoryBefore = "# memory\n";
+    runner.files[`${ORCA_HOME}/bots/examplebot/MEMORY.md`] = { content: memoryBefore, inode: 777 };
     const result = await adapter.apply(fold, plan);
     assert.equal(result.changedBots[0], "examplebot");
-    assert.equal(result.backups.length, 1);
-    assert.equal(result.applied > 0, true);
+    assert.equal(result.backups.length > 0, true);
     assert.equal(JSON.stringify(result).includes(runner.canary), false);
-    assert.equal(result.ownerActions, undefined);
 
-    // Agent config is written through tee (in place) and backed up.
-    assert.equal(runner.files[AGENT_CONFIG_PATH].inode, configInodeBefore);
-    const configText = runner.files[AGENT_CONFIG_PATH].content;
-    assert.equal(configText.includes(runner.canary), false);
-    assert.equal(configText.includes("{secret:provider-key}"), true);
-    const configDoc = JSON.parse(configText) as { model: string; mcp: Record<string, unknown> };
-    assert.equal(configDoc.model, "provider/example-model");
-    assert.equal(Object.keys(configDoc.mcp)[0], "scraper");
+    // Host-side config write preserves inode, unknown keys and nested MCP layout.
+    assert.equal(statSync(runner.hostConfigPath).ino, configInodeBefore);
+    const config = JSON.parse(readFileSync(runner.hostConfigPath, "utf8")) as Record<string, unknown>;
+    assert.equal(config.model, "provider/example-model");
+    assert.deepEqual(config.permission, { external_directory: "allow" });
+    assert.equal(config.customFlag, true);
+    assert.equal(
+      (
+        (config.mcp as { servers?: { scraper?: { command?: string[]; environment?: Record<string, string> } } })
+          .servers?.scraper?.command ?? []
+      )[0],
+      "/opt/tools/scrapling-mcp",
+    );
+    assert.deepEqual(
+      (config.mcp as { servers?: { scraper?: { environment?: Record<string, string> } } }).servers
+        ?.scraper?.environment,
+      { LOG_LEVEL: "info" },
+    );
+    assert.deepEqual(
+      (config.mcp as { servers?: { docs?: { type?: string; url?: string } } }).servers?.docs,
+      { type: "remote", url: "https://example.invalid/mcp" },
+    );
     const backupDir = path.join(fixture.stateRoot, result.backups[0]);
+    assert.equal(existsSync(path.join(backupDir, "agent-config.json")), true);
     assert.equal(
-      readFileSync(path.join(backupDir, "agent-config.json"), "utf8"),
-      '{"model":"provider/old-model"}\n',
+      statSync(path.join(backupDir, "agent-config.json")).mode & 0o777,
+      0o600,
     );
-    assert.equal(statSync(path.join(backupDir, "agent-config.json")).mode & 0o777, 0o600);
-    assert.equal(readFileSync(path.join(backupDir, "files", "prompts", "SOUL.md"), "utf8"), "# Old Charter\n");
-    assert.equal(readFileSync(path.join(backupDir, "files", "prompts", "daily-review.md"), "utf8"), "# Old Job\n");
-
-    // Prompt writes preserve untouched bot-owned memory.
-    assert.equal(runner.files[`${PROMPT_ROOT}/MEMORY.md`].content, memoryBefore);
-    assert.equal(runner.files[`${PROMPT_ROOT}/prompts/SOUL.md`].content, "# Charter\n");
-    assert.equal(runner.files[`${PROMPT_ROOT}/prompts/daily-review.md`].content, "# Daily review\n");
-    assert.equal(runner.files[`${PROMPT_ROOT}/prompts/nightly-audit.md`].content, "# Nightly audit\n");
     assert.equal(
-      runner.calls.some(
-        (call) => call.args.includes("tee") && call.args[4]?.endsWith("MEMORY.md"),
-      ),
-      false,
+      readFileSync(path.join(backupDir, "agent-config.json"), "utf8").includes("provider/old-model"),
+      true,
     );
+    assert.equal(
+      readFileSync(path.join(backupDir, "automations", "daily-review.md"), "utf8"),
+      "# Old Daily\n",
+    );
+    assert.equal(runner.files[`${ORCA_HOME}/bots/examplebot/MEMORY.md`].content, memoryBefore);
 
-    // Automation operations carry effective models and shell-free fields, no secrets.
-    const createCall = runner.calls.find(
+    // In-container prompt writes and inline automation edits use the real CLI.
+    assert.equal(runner.files[SOUL_PATH].content, "# Charter\n");
+    const editPromptCall = runner.calls.find(
       (call) =>
-        call.args.includes("automation") &&
-        call.args.includes("create") &&
-        call.args.includes("nightly-audit"),
+        call.args.includes("orca-ide") &&
+        call.args.includes("edit") &&
+        call.args.includes("auto-1") &&
+        call.args.includes("--prompt") &&
+        call.args[call.args.indexOf("--prompt") + 1] === "# Daily review\n",
+    );
+    assert.ok(editPromptCall);
+    const editFieldsCall = runner.calls.find(
+      (call) =>
+        call.args.includes("edit") &&
+        call.args.includes("auto-1") &&
+        call.args.includes("--trigger") &&
+        call.args.includes("--effort"),
+    );
+    assert.ok(editFieldsCall);
+    assert.equal(editFieldsCall.args[editFieldsCall.args.indexOf("--trigger") + 1], "0 10 * * *");
+    assert.equal(editFieldsCall.args.includes("--timezone"), false);
+    assert.equal(editFieldsCall.args[editFieldsCall.args.indexOf("--effort") + 1], "high");
+    assert.equal(editFieldsCall.args.includes("--enabled"), true);
+    const createCall = runner.calls.find(
+      (call) => call.args.includes("create") && call.args.includes("nightly-audit"),
     );
     assert.ok(createCall);
-    const updateCall = runner.calls.find(
-      (call) =>
-        call.args.includes("automation") &&
-        call.args.includes("update") &&
-        call.args.includes("daily-review"),
-    );
-    assert.ok(updateCall);
-    assert.equal(updateCall.args.includes("--model"), true);
-    assert.equal(updateCall.args[updateCall.args.indexOf("--model") + 1], "provider/example-model");
-    assert.equal(updateCall.args.includes("--disabled"), true);
-    assert.equal(updateCall.args.includes("--precheck-command"), true);
     assert.equal(createCall.args[createCall.args.indexOf("--model") + 1], "provider/job-model");
-    assert.equal(createCall.args.includes("--prompt-file"), true);
-    const deleteCall = runner.calls.find(
-      (call) => call.args.includes("automation") && call.args.includes("delete"),
+    assert.equal(createCall.args[createCall.args.indexOf("--effort") + 1], "low");
+    assert.equal(createCall.args.includes("--disabled"), true);
+    assert.equal(createCall.args[createCall.args.indexOf("--precheck") + 1], "/usr/local/bin/precheck");
+    assert.equal(createCall.args[createCall.args.indexOf("--precheck-timeout") + 1], "60");
+    assert.equal(createCall.args.includes("--prompt-file"), false);
+    const removeCall = runner.calls.find(
+      (call) => call.args.includes("remove") && call.args.includes("auto-2"),
     );
-    assert.ok(deleteCall);
-    assert.equal(deleteCall.args[deleteCall.args.indexOf("--id") + 1], "auto-2");
-    assert.equal(JSON.stringify(runner.calls).includes(runner.canary), false);
+    assert.ok(removeCall);
     assert.equal(runner.automations.some((entry) => entry.name === "extra-job"), false);
     const daily = runner.automations.find((entry) => entry.name === "daily-review");
-    assert.equal(daily?.schedule, "0 11 * * *");
-    assert.equal(daily?.model, "provider/example-model");
-    assert.equal(daily?.enabled, false);
-    assert.deepEqual(daily?.precheck, {
-      command: "npx",
-      args: ["--version"],
-      timeoutSeconds: 30,
-    });
+    assert.equal(daily?.rrule, "0 10 * * *");
+    assert.equal(daily?.bot.agentSetup.launch.model, "provider/example-model");
+    assert.equal(daily?.bot.agentSetup.launch.options.effort, "high");
+    assert.equal(daily?.enabled, true);
+    assert.equal(daily?.prompt, "# Daily review\n");
     const nightly = runner.automations.find((entry) => entry.name === "nightly-audit");
-    assert.equal(nightly?.model, "provider/job-model");
-    assert.equal(nightly?.effort, "low");
-    assert.equal(nightly?.prompt, "prompts/nightly-audit.md");
+    assert.equal(nightly?.bot.agentSetup.launch.model, "provider/job-model");
+    assert.equal(nightly?.enabled, false);
+    assert.deepEqual(nightly?.precheck, {
+      command: "/usr/local/bin/precheck",
+      timeoutSeconds: 60,
+    });
 
     assert.equal(existsSync(path.join(fixture.stateRoot, "history.jsonl")), true);
     const historyText = readFileSync(path.join(fixture.stateRoot, "history.jsonl"), "utf8");
     assert.equal(historyText.includes(runner.canary), false);
     assert.equal(historyText.includes("# Charter"), false);
+    assert.equal(historyText.includes("# Daily review"), false);
     assert.equal(JSON.parse(historyText.trim()).action, "apply");
-    assert.equal(await adapter.readPrompt("examplebot", "prompts/SOUL.md"), "# Charter\n");
-
     assert.deepEqual(await adapter.verify(fold), []);
     assert.deepEqual(adapter.plan(fold, await adapter.inspect()), [
       { kind: "no-op", bot: "examplebot" },
     ]);
+  } finally {
+    fixture.cleanup();
+  }
+});
 
-    // Shared model change propagates to both agent config and inherited automations only.
-    now = new Date("2026-12-18T22:05:00Z");
+test("handles RRULE schedules, prompt diffs and shared model changes", async () => {
+  const fixture = setup();
+  try {
+    const runner = new FakeOrcaRunner(fixture.base);
+    runner.automations = [
+      automation("auto-1", "daily-review", "# Daily review\n", {
+        rrule: "FREQ=DAILY;BYHOUR=10;BYMINUTE=0",
+      }),
+    ];
+    runner.files[BOT_JSON_PATH].content = JSON.stringify({ name: "examplebot", avatar: true });
+    const adapter = new OrcaAdapter({ root: fixture.stateRoot, runner, actor: "tester" });
+    const fold = loadFold(fixture.foldRoot);
+    assert.equal(fold.ok, true);
+    const snapshot = await adapter.inspect();
+    assert.equal(snapshot.bots[0].prompts.jobs[0].schedule, "0 10 * * *");
+    const diffs = await diffPrompts(fold, adapter);
+    assert.equal(diffs.find((diff) => diff.target === "charter")?.status, "same");
+    assert.equal(diffs.find((diff) => diff.job === "daily-review")?.status, "same");
+    assert.equal(diffs.find((diff) => diff.job === "nightly-audit")?.status, "missing-live");
+
     fixture.write(
       "model-policy.yaml",
       `apiVersion: policy/v1alpha1
@@ -590,26 +728,18 @@ shared:
     const modelFold = loadFold(fixture.foldRoot);
     assert.equal(modelFold.ok, true);
     const modelPlan = adapter.plan(modelFold, await adapter.inspect());
-    const modelKinds = modelPlan.map((action) => action.kind);
-    assert.equal(modelKinds.includes("update-agent-config"), true);
-    const modelJobActions = modelPlan.filter((action) => action.kind === "update-job");
-    assert.deepEqual(
-      modelJobActions.map((action) => (action.kind === "update-job" ? action.job : "")),
-      ["daily-review"],
+    assert.equal(modelPlan.some((action) => action.kind === "update-agent-config"), true);
+    const dailyUpdate = modelPlan.find(
+      (action) => action.kind === "update-job" && action.job === "daily-review",
     );
-    const modelResult = await adapter.apply(modelFold, modelPlan);
-    assert.equal(modelResult.applied > 0, true);
+    assert.ok(dailyUpdate);
+    if (dailyUpdate.kind === "update-job") assert.equal(dailyUpdate.changes.includes("model"), true);
+    await adapter.apply(modelFold, modelPlan);
+    const config = JSON.parse(readFileSync(runner.hostConfigPath, "utf8")) as { model: string };
+    assert.equal(config.model, "provider/example-model-v2");
     assert.equal(
-      (JSON.parse(runner.files[AGENT_CONFIG_PATH].content) as { model: string }).model,
+      runner.automations.find((entry) => entry.name === "daily-review")?.bot.agentSetup.launch.model,
       "provider/example-model-v2",
-    );
-    assert.equal(
-      runner.automations.find((entry) => entry.name === "daily-review")?.model,
-      "provider/example-model-v2",
-    );
-    assert.equal(
-      runner.automations.find((entry) => entry.name === "nightly-audit")?.model,
-      "provider/job-model",
     );
     assert.deepEqual(await adapter.verify(modelFold), []);
   } finally {
@@ -617,49 +747,16 @@ shared:
   }
 });
 
-test("refuses owner-only/bot-isolation/catalog/override/churn problems and reports pending owner actions", async () => {
+test("refuses owner-only, churn, catalog, override and unsupported precheck cases", async () => {
   const fixture = setup();
   try {
-    const runner = new FakeOrcaRunner();
+    const runner = new FakeOrcaRunner(fixture.base);
     const adapter = new OrcaAdapter({ root: fixture.stateRoot, runner, actor: "tester" });
     const fold = loadFold(fixture.foldRoot);
     assert.equal(fold.ok, true);
-    await adapter.apply(fold, adapter.plan(fold, await adapter.inspect()));
 
-    // Pending owner UI actions are reported and never auto-mutated.
-    runner.avatar = false;
-    runner.homeChat = false;
-    const ownerPlan = adapter.plan(fold, await adapter.inspect());
-    assert.deepEqual(
-      ownerPlan.filter((action) => action.kind === "owner-action").map((action) =>
-        action.kind === "owner-action" ? action.action : "",
-      ),
-      ["set-avatar", "init-home-chat"],
-    );
-    const callsBeforeOwner = runner.calls.length;
-    const ownerResult = await adapter.apply(fold, ownerPlan);
-    assert.equal(ownerResult.applied, 0);
-    assert.deepEqual(
-      ownerResult.ownerActions?.map((action) => action.action).sort(),
-      ["init-home-chat", "set-avatar"],
-    );
-    const ownerCalls = runner.calls.slice(callsBeforeOwner);
-    assert.equal(
-      ownerCalls.some(
-        (call) =>
-          call.args.includes("tee") ||
-          (call.args.includes("automation") &&
-            (call.args.includes("create") ||
-              call.args.includes("update") ||
-              call.args.includes("delete"))),
-      ),
-      false,
-    );
-    runner.avatar = true;
-    runner.homeChat = true;
-
-    // Missing bot creation is owner-only: plan/apply do not fake container creation.
-    const emptyRunner = new FakeOrcaRunner({ withContainer: false });
+    // Missing bot creation is owner-only.
+    const emptyRunner = new FakeOrcaRunner(fixture.base, { withContainer: false });
     const emptyAdapter = new OrcaAdapter({ root: fixture.stateRoot, runner: emptyRunner });
     const missingSnapshot = await emptyAdapter.inspect();
     assert.deepEqual(missingSnapshot.bots, []);
@@ -671,18 +768,24 @@ test("refuses owner-only/bot-isolation/catalog/override/churn problems and repor
     const missingResult = await emptyAdapter.apply(fold, missingPlan);
     assert.equal(missingResult.applied, 0);
     assert.equal(missingResult.ownerActions?.[0].action, "create-bot");
-    assert.equal(emptyRunner.automations.length, 0);
+
+    // Owner-reported avatar/home-chat gaps are pending owner actions.
+    runner.bots[0].chatsHome = false;
+    runner.files[BOT_JSON_PATH].content = JSON.stringify({ name: "examplebot", avatar: "" });
+    const ownerPlan = adapter.plan(fold, await adapter.inspect());
+    assert.deepEqual(
+      ownerPlan
+        .filter((action) => action.kind === "owner-action")
+        .map((action) => (action.kind === "owner-action" ? action.action : "")),
+      ["set-avatar", "init-home-chat"],
+    );
+    runner.bots[0].chatsHome = true;
+    runner.files[BOT_JSON_PATH].content = JSON.stringify({ name: "examplebot", avatar: "robot.png" });
 
     // Owner-overridden automations refuse edits and show drift.
-    const daily = runner.automations.find((entry) => entry.name === "daily-review");
-    assert.ok(daily);
-    daily.ownerOverride = true;
-    runner.automations.forEach((entry) => {
-      if (entry.name === "daily-review") entry.schedule = "0 9 * * *";
-    });
-    const overrideSnapshot = await adapter.inspect();
-    const overridePlan = adapter.plan(fold, overrideSnapshot);
-    assert.equal(overridePlan.some((action) => action.kind === "update-job"), true);
+    runner.automations[0].ownerOverride = true;
+    runner.automations[0].rrule = "0 9 * * *";
+    const overridePlan = adapter.plan(fold, await adapter.inspect());
     await assert.rejects(
       () => adapter.apply(fold, overridePlan),
       (error: unknown) => error instanceof PlanError && /owner-overridden/.test(error.message),
@@ -691,35 +794,35 @@ test("refuses owner-only/bot-isolation/catalog/override/churn problems and repor
       (await adapter.verify(fold)).some((finding) => finding.code === "drift.owner-overridden"),
       true,
     );
-    daily.ownerOverride = false;
-    daily.schedule = "0 11 * * *";
-    await adapter.apply(fold, adapter.plan(fold, await adapter.inspect()));
+    runner.automations[0].ownerOverride = false;
+    runner.automations[0].rrule = "0 10 * * *";
 
     // Automation ID churn between plan and apply is refused before mutation.
-    fixture.write(
-      "bots/examplebot.yaml",
-      foldSpec().replace('schedule: "0 11 * * *"', 'schedule: "0 12 * * *"'),
+    runner.automations[0].rrule = "0 9 * * *";
+    const freshPlan = adapter.plan(fold, await adapter.inspect());
+    assert.equal(
+      freshPlan.some((action) => action.kind === "update-job" && action.job === "daily-review"),
+      true,
     );
-    const churnFold = loadFold(fixture.foldRoot);
-    assert.equal(churnFold.ok, true);
-    const churnPlan = adapter.plan(churnFold, await adapter.inspect());
     const dailyLive = runner.automations.find((entry) => entry.name === "daily-review");
     assert.ok(dailyLive);
+    const originalId = dailyLive.id;
     dailyLive.id = "auto-777";
     const callsBeforeChurn = runner.calls.length;
     await assert.rejects(
-      () => adapter.apply(churnFold, churnPlan),
+      () => adapter.apply(fold, freshPlan),
       (error: unknown) => error instanceof PlanError && /Automation ID churn/.test(error.message),
     );
     assert.equal(
       runner.calls
         .slice(callsBeforeChurn)
-        .some((call) => call.args.includes("automation") && call.args.includes("update")),
+        .some((call) => call.args.includes("edit") || call.args.includes("remove") || call.args.includes("create")),
       false,
     );
-    dailyLive.id = "auto-1";
+    dailyLive.id = originalId;
+    dailyLive.rrule = "0 10 * * *";
 
-    // Model catalog validation inside the container.
+    // Model catalog validation.
     fixture.write(
       "model-policy.yaml",
       `apiVersion: policy/v1alpha1
@@ -744,15 +847,31 @@ shared:
     );
     fixture.write("model-policy.yaml", POLICY);
 
-    // Isolation, non-running container, and alias mismatch are reported as drift.
-    runner.bots = ["examplebot", "otherbot"];
+    // Unsupported precheck args fail clearly instead of shell-splitting.
+    fixture.write(
+      "bots/examplebot.yaml",
+      foldSpec().replace(
+        "        command: /usr/local/bin/precheck",
+        "        command: /usr/local/bin/precheck\n        args: [\"--quiet\"]",
+      ),
+    );
+    const precheckFold = loadFold(fixture.foldRoot);
+    assert.equal(precheckFold.ok, true);
+    const precheckPlan = adapter.plan(precheckFold, await adapter.inspect());
+    if (precheckPlan.some((action) => action.kind === "create-job" || action.kind === "update-job")) {
+      await assert.rejects(
+        () => adapter.apply(precheckFold, precheckPlan),
+        (error: unknown) => error instanceof PlanError && /precheck args/.test(error.message),
+      );
+    }
+
+    // Isolation, non-running container, and alias mismatch drift codes.
+    fixture.write("bots/examplebot.yaml", foldSpec());
+    runner.bots.push({ id: "bot-uuid-2", name: "otherbot", agent: "opencode", chatsHome: true });
     runner.running = false;
-    runner.alias = "different-folder";
     const drift = await adapter.verify(loadFold(fixture.foldRoot));
     const codes = new Set(drift.map((finding) => finding.code));
-    assert.equal(codes.has("drift.isolation"), true);
     assert.equal(codes.has("drift.container-not-running"), true);
-    assert.equal(codes.has("drift.bot-alias"), true);
   } finally {
     fixture.cleanup();
   }

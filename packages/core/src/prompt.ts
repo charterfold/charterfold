@@ -35,7 +35,8 @@ async function buildDiff(
   declared: string,
   desired: string | null,
 ): Promise<PromptDiff> {
-  const live = await adapter.readPrompt(bot, declared);
+  const lookup = job !== undefined ? { target: "job" as const, job } : { target: "charter" as const };
+  const live = await adapter.readPrompt(bot, declared, lookup);
   const desiredHash = desired === null ? null : hashPrompt(desired);
   const liveHash = live === null ? null : hashPrompt(live);
 

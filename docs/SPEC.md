@@ -444,43 +444,74 @@ Pinned bot runtime base recipes and thin per-bot derivations live under
 
 `OrcaAdapter` (`packages/core/src/orca.ts`, id `orca`) implements live Orca
 transport through an injected `CommandRunner`; tests use fake runners only and
-never touch a live host or real bot inventory.
+never touch a live host or real bot inventory. The supported live CLI shape is
+the `orca-ide` container CLI observed at Orca `1.4.293`:
 
-- **Inspect (read-only)**: lists containers via `docker ps` labels
-  (`charterfold.bot` or `charterfold.bots`), reads `docker inspect` for
-  container identity/running state, and runs `docker exec <container> orca
-  runtime inspect --json` for bot-folder alias, owner presence
-  (`avatar`/`homeChat`), model catalog, automations, runs, prompt files and
-  paths. It reads prompt/config files with `docker exec … cat` and captures
-  container identity, one-bot-per-container isolation (`ok`/`multi-bot`), alias,
-  prompt hashes, automation IDs/fields/owner-override flags, agent-config hash,
-  and run history. Secret values are never read or returned.
+- `orca-ide bot list --json` → `result.bots[]` with `id`, `name`, `agent`, and
+  `chats.home`
+- `orca-ide automations list --json` → `result.automations[]` with `id`, `name`,
+  inline `prompt` text, `precheck`, `agentId`, `rrule`, `timezone`, `enabled`,
+  and nested `bot.runsIn`, `bot.agentSetup.launch.model`,
+  `bot.agentSetup.launch.options.effort` and `bot.botId`
+- `orca-ide automations show <id> --json` and
+  `orca-ide automations edit <id> [--prompt <text>] [--trigger <schedule>] … --json`
+- `orca-ide automations create --bot <alias> --name <name> --trigger <schedule> --prompt <text> … --json`
+- `orca-ide automations remove <id> --json`
+- `orca-ide agent models --agent <agent> --json` → `result.models[].id`
+
+- **Inspect (read-only)**: lists candidates with `docker ps` (explicit
+  `charterfold.bot`/`charterfold.bots` labels, `com.docker.compose.service=orca`,
+  or an explicit container list option), then reads `docker inspect` for
+  container identity, running state, `Config.User` and bind mounts. Inside each
+  container it runs `docker exec -u <Config.User> <container> orca-ide bot list --json`,
+  `automations list --json` and `agent models --agent <agent> --json`. The
+  charter is read from `<orca-home>/bots/<bot>/SOUL.md`; avatar presence comes
+  from `bot.json`; home-chat presence comes from `bot.chats.home`. Automation
+  `rrule` values are 5-field cron or RRULE (normalized to cron when
+  representable), job prompts are inline automation text hashed into synthetic
+  fold prompt paths, and `runsIn` `new`/`chat` maps to `new`/`existing`.
+  Container isolation (`ok`/`multi-bot`), alias, prompt hashes, automation
+  IDs/fields, agent-config hash/model and normalized MCP config are captured;
+  secret values are never read or returned. When a container is stopped, bot
+  names fall back to labels or the host-side `<orca-home>/bots` directory.
 - **Plan** reuses `planFold` with Orca live state: bot/runtime metadata, per-job
-  `create-job`/`update-job`/`remove-job` (enriched with expected `automationId`),
-  prompt sync, agent-config updates, and shared/exception model propagation to
-  the agent config and every automation. Secret file actions are filtered out
-  because Orca secret injection stays deployment-managed. Missing bots emit
-  `create-bot` plus an explicit `owner-action` pending; existing bots missing
-  avatar/home-chat emit owner-action pending entries; owner-overridden
-  automations and asset mismatches surface in `verify` drift. Plan is
-  read-only.
+  `create-job`/`update-job`/`remove-job` (enriched with expected `automationId`,
+  including prompt-update actions), prompt sync, agent-config updates, and
+  shared/exception model propagation to the agent config and every automation.
+  Secret file actions are filtered out because Orca secret injection stays
+  deployment-managed. `update-agent-config` is emitted only when the live
+  agent default model or normalized MCP servers differ from desired, so extra
+  keys in `opencode.json` (permissions, unknown fields) do not cause endless
+  drift. Missing bots emit `create-bot` plus an explicit `owner-action` pending;
+  existing bots missing avatar/home-chat emit owner-action pending entries;
+  owner-overridden automations and asset mismatches surface in `verify` drift.
+  Plan is read-only.
 - **Apply** validates the effective bot/job models against the container model
-  catalog first, then re-reads automations before each create/update/delete.
+  catalog first, then re-reads automations before each create/update/remove.
   Duplicate names, missing targets, automation ID churn (expected ID differs
   from live), and owner-overridden automations are refused with `PlanError`.
-  Automation CLI operations pass all job fields (`--bot`, `--name`, `--schedule`,
-  `--timezone`, `--agent`, `--model` with the effective model, `--effort`,
-  `--runs-in`, shell-free precheck flags, `--enabled`/`--disabled`,
-  `--prompt-file`). Agent config and prompt files are written **in place**
-  through `docker exec -i <container> tee <path>` (preserving bind-mount
-  inodes), with old content backed up under
-  `<stateRoot>/backups/<bot>/<timestamp>/` (`0600`/`0700`) before writing;
-  `MEMORY.md` (bot-owned) is never overwritten and prompt/config history entries
-  contain hashes only — no secrets or prompt contents. Owner-only actions
-  (bot/container creation, avatar, home-chat initialization) are reported as
-  pending/external in plan actions and `ownerActions` in apply results, never
-  faked; bot removal is an owner-only refusal. Apply appends `history.jsonl`
-  audit entries and returns backups/changed bots.
+  Automation edits use `orca-ide automations edit <id>` with `--prompt` (inline
+  text), `--trigger`, `--timezone`, `--runs-in new|chat`, `--agent`, `--model`,
+  `--effort`, `--enabled`/`--disabled`, `--precheck <command>` (or
+  `--precheck ""` to clear) and `--precheck-timeout`; the CLI accepts only a
+  single precheck command string, so non-empty precheck `args` fail with a
+  clear unsupported error instead of shell-splitting. Creates use
+  `automations create --bot <alias> --name <job> --trigger <schedule>
+  --prompt <text>` and removes use `automations remove <id> --json`.
+  `SOUL.md` is written in place inside the RW Orca-home mount through
+  `docker exec -i -u <user> <container> tee <path>`. `opencode.json` is a
+  single-file read-only bind mount in the runtime, so the adapter writes the
+  host-side mount source **in place** with `writeFileInPlace` (same inode and
+  mode), merging only the owned `model` and normalized MCP entries into the
+  existing JSON: unknown top-level keys, permissions and the existing
+  `mcp.servers`/flat layout are preserved. Old content is backed up under
+  `<stateRoot>/backups/<bot>/<timestamp>/` (`0600`/`0700`); `MEMORY.md`
+  (bot-owned) is never overwritten and history entries contain hashes only —
+  no secrets or prompt contents. Owner-only actions (bot/container creation,
+  avatar, home-chat initialization) are reported as pending/external in plan
+  actions and `ownerActions` in apply results, never faked; bot removal is an
+  owner-only refusal. Apply appends `history.jsonl` audit entries and returns
+  backups/changed bots.
 - **Drift**: `verify` reports normal plan drift plus
   `drift.container-not-running`, `drift.isolation` (multi-bot container),
   `drift.bot-alias`, `drift.model-not-in-catalog`, and
@@ -490,31 +521,6 @@ never touch a live host or real bot inventory.
   the local history/backups/state root. `secrets` remains deployment-managed for
   Orca. `signals()` reads an optional `<state>/signals.json` fixture sanitized
   to known fields (contract extended in #27).
-
-Fictional Orca runtime-inspect contract:
-
-```json
-{
-  "bot": { "name": "examplebot-folder", "homeChat": true, "avatar": true },
-  "modelCatalog": ["provider/example-model"],
-  "agentConfigPath": "/home/node/.config/opencode/opencode.json",
-  "promptRoot": "/home/node/.charterfold/files",
-  "charterPrompt": "prompts/SOUL.md",
-  "promptFiles": ["prompts/SOUL.md", "prompts/daily-review.md"],
-  "automations": [
-    {
-      "id": "auto-1",
-      "name": "daily-review",
-      "schedule": "0 10 * * *",
-      "prompt": "prompts/daily-review.md",
-      "model": "provider/example-model",
-      "enabled": true,
-      "ownerOverride": false
-    }
-  ],
-  "runs": []
-}
-```
 
 ### Docker/SSH runtime adapter
 

@@ -198,11 +198,15 @@ Dockerfile               Node 26 runtime image (non-root node user, /state defau
   `CHARTERFOLD_DEV_SECRETS_DIR` to override dev defaults.
 - **Local, Orca, and Docker/SSH adapters are wired to `plan`/`apply`.** The
   `OrcaAdapter` uses an injected `CommandRunner` (fake runners only in tests):
-  read-only `docker`/`orca` inspect, per-job automation create/update/delete
-  with effective model sync, re-read + automation-ID-churn/owner-override
-  refusal, in-container `tee` in-place config/prompt writes with backups/history
-  (never overwriting `MEMORY.md`), model catalog validation, and explicit
-  `owner-action` pending reporting for bot/avatar/home-chat UI steps. CLI infers
+  live `orca-ide` CLI inspect (`bot list`, `automations list/show/edit/create/
+  remove`, `agent models` run through `docker exec -u <user> <container>`),
+  per-job automation edits with inline `--prompt` and effective model sync,
+  re-read + automation-ID-churn/owner-override refusal, host-side in-place
+  `opencode.json` merge preserving unknown keys/permissions/existing MCP layout
+  (single-file read-only bind mount), in-container `tee` SOUL.md writes, model
+  catalog validation, and explicit `owner-action` pending reporting for
+  bot/avatar/home-chat UI steps. Backups live under `<state>/backups/` and
+  history hashes only (never overwriting bot-owned `MEMORY.md`). CLI infers
   `orca` from `spec.runtime.adapter`. The local adapter state
   root stores `bots/`, `files/`, `secrets/`, `backups/`; the `DockerAdapter`
   (`docker`/`ssh` ids) generates per-bot runtime directories with

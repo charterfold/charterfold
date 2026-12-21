@@ -85,6 +85,7 @@ export type AgentConfigProfile = "opencode" | "generic";
 export interface RuntimeAgentConfig {
   profile: AgentConfigProfile;
   sha256: string | null;
+  model?: string | null;
 }
 
 export interface RuntimeContainerSpec {

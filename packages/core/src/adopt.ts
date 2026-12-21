@@ -821,17 +821,20 @@ async function collectPromptContents(
   const result: Record<string, Record<string, string>> = {};
   for (const bot of snapshot.bots) {
     const contents: Record<string, string> = { ...(initial?.[bot.name] ?? {}) };
-    const declaredPaths = new Set<string>();
+    const lookups: Array<{ declared: string; lookup: { target: "charter" } | { target: "job"; job: string } }> = [];
     const charter = bot.prompts.charter.declared ?? `prompts/${bot.name}/SOUL.md`;
-    declaredPaths.add(charter);
+    lookups.push({ declared: charter, lookup: { target: "charter" } });
     for (const job of bot.prompts.jobs) {
-      declaredPaths.add(job.prompt.declared ?? `prompts/${bot.name}/${job.name}.md`);
+      lookups.push({
+        declared: job.prompt.declared ?? `prompts/${bot.name}/${job.name}.md`,
+        lookup: { target: "job", job: job.name },
+      });
     }
-    for (const declared of declaredPaths) {
+    for (const { declared, lookup } of lookups) {
       if (contents[declared] !== undefined) continue;
       let content: string | null = null;
       try {
-        content = await adapter.readPrompt(bot.name, declared);
+        content = await adapter.readPrompt(bot.name, declared, lookup);
       } catch {
         content = null;
       }
