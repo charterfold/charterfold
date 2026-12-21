@@ -11,7 +11,14 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { OrcaAdapter, loadFold, PlanError, diffPrompts } from "../src/index.ts";
+import {
+  OrcaAdapter,
+  adoptFromAdapter,
+  diffPrompts,
+  loadFold,
+  PlanError,
+  previewAdoptionFromAdapter,
+} from "../src/index.ts";
 import type { CommandResult, CommandRunner } from "../src/index.ts";
 
 const POLICY = `apiVersion: policy/v1alpha1
@@ -918,6 +925,65 @@ shared:
     assert.match(String(signals.modelCatalogInfo?.error), /catalog unavailable/);
     const plan = adapter.plan(loadFold(fixture.foldRoot), snapshot);
     assert.equal(Array.isArray(plan), true);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("adopts a live-shaped Orca snapshot into a fold that plans as no-op without mutating", async () => {
+  const fixture = setup();
+  try {
+    const runner = new FakeOrcaRunner(fixture.base);
+    const adoptFold = path.join(fixture.base, "adopted-fold");
+    const adoptState = path.join(fixture.base, "adopted-state");
+    const adapter = new OrcaAdapter({ root: adoptState, runner, actor: "tester" });
+    const preview = await previewAdoptionFromAdapter(adoptFold, adapter);
+    assert.equal(preview.ok, true);
+    assert.equal(preview.adapter, "orca");
+    assert.equal(preview.bots.length, 1);
+    assert.equal(preview.bots[0].name, "examplebot");
+    assert.equal(preview.bots[0].ownerArtifacts.avatar, "present");
+    assert.equal(preview.bots[0].ownerArtifacts.homeChat, "present");
+    const result = await adoptFromAdapter(adoptFold, adapter, {
+      stateRoot: adoptState,
+      confirm: true,
+      actor: "tester",
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.bots.length, 1);
+    const policyText = readFileSync(path.join(adoptFold, "model-policy.yaml"), "utf8");
+    assert.match(policyText, /model: provider\/example-model/);
+    assert.match(policyText, /effort: high/);
+    const fold = loadFold(adoptFold);
+    assert.equal(fold.ok, true, JSON.stringify(fold.findings));
+    const adopted = fold.bots[0];
+    assert.equal(adopted.spec.runtime.adapter, "orca");
+    assert.equal(adopted.spec.modelPolicy, "shared");
+    assert.deepEqual(
+      adopted.spec.prompts.jobs.map((job) => [job.name, job.schedule, job.model, job.effort]),
+      [
+        ["daily-review", "0 10 * * *", undefined, undefined],
+        ["extra-job", "0 1 * * *", undefined, undefined],
+      ],
+    );
+    assert.deepEqual(
+      adopted.spec.mcp?.servers.map((server) => [server.name, server.command, server.args]),
+      [["scraper", "/opt/tools/scrapling-mcp", ["--stdio"]]],
+    );
+    const snapshot = await adapter.inspect();
+    assert.equal(snapshot.sharedModel, "provider/example-model");
+    assert.equal(snapshot.sharedEffort, "high");
+    const plan = adapter.plan(fold, snapshot);
+    assert.deepEqual(plan, [{ kind: "no-op", bot: "examplebot" }]);
+    assert.deepEqual(await adapter.verify(fold), []);
+    const mutating = runner.calls.filter(
+      (call) =>
+        call.args.includes("tee") ||
+        call.args.includes("edit") ||
+        call.args.includes("create") ||
+        call.args.includes("remove"),
+    );
+    assert.deepEqual(mutating, []);
   } finally {
     fixture.cleanup();
   }

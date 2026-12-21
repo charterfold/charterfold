@@ -462,6 +462,10 @@ export class OrcaAdapter implements Adapter {
   private readonly runtimeUser: string;
   private readonly defaultAgent: string;
   private lastCatalogInfo: ModelCatalogInfo | undefined;
+  private readonly botLocations = new Map<
+    string,
+    { container: string; user: string; promptRoot: string }
+  >();
 
   constructor(options: OrcaAdapterOptions) {
     this.root = path.resolve(options.root);
@@ -896,6 +900,11 @@ export class OrcaAdapter implements Adapter {
         bot.agentConfig = agentConfig;
       }
       if (local?.placement !== undefined) bot.placement = local.placement;
+      this.botLocations.set(botInfo.name, {
+        container: containerName,
+        user: inspect.user,
+        promptRoot: botDir,
+      });
       bots.push(bot);
     }
     return bots;
@@ -925,18 +934,25 @@ export class OrcaAdapter implements Adapter {
     });
     const bots: RuntimeBot[] = [];
     const catalog: CatalogAccumulator = { models: new Map(), fetchedAt: null, errors: [] };
-    let sharedModel: string | undefined;
+    const observedModels = new Set<string>();
+    const observedEfforts = new Set<string>();
+    this.botLocations.clear();
     for (const entry of candidates) {
       const containerBots = await this.inspectContainer(entry, catalog);
       for (const bot of containerBots) {
-        if (sharedModel === undefined && bot.agentConfig?.model !== undefined && bot.agentConfig.model !== null) {
-          sharedModel = bot.agentConfig.model;
+        if (bot.agentConfig?.model !== undefined && bot.agentConfig.model !== null) {
+          observedModels.add(bot.agentConfig.model);
+        }
+        for (const job of bot.prompts.jobs) {
+          if (job.effort !== undefined) observedEfforts.add(job.effort);
         }
         bots.push(bot);
       }
     }
     bots.sort((a, b) => compareText(a.name, b.name));
     const snapshot: RuntimeSnapshot = { adapter: this.id, bots };
+    const sharedModel = observedModels.size === 1 ? [...observedModels][0] : undefined;
+    const sharedEffort = observedEfforts.size === 1 ? [...observedEfforts][0] : undefined;
     const models = [...catalog.models.values()].sort((a, b) => compareText(a.id, b.id));
     if (models.length > 0) snapshot.modelCatalog = models.map((model) => model.id);
     let catalogInfo: ModelCatalogInfo | undefined;
@@ -957,6 +973,9 @@ export class OrcaAdapter implements Adapter {
     }
     this.lastCatalogInfo = catalogInfo;
     if (sharedModel !== undefined) snapshot.sharedModel = sharedModel;
+    if (sharedEffort !== undefined && observedModels.size === 1) {
+      snapshot.sharedEffort = sharedEffort;
+    }
     return snapshot;
   }
 
@@ -1681,22 +1700,23 @@ export class OrcaAdapter implements Adapter {
   }
 
   async readPrompt(bot: string, declared: string, lookup?: PromptLookup): Promise<string | null> {
-    const snapshot = await this.inspect();
-    const liveBot = snapshot.bots.find((entry) => entry.name === bot);
-    if (liveBot === undefined || liveBot.container === undefined) return null;
-    const container = liveBot.container;
-    const user = container.user ?? this.runtimeUser;
+    let location = this.botLocations.get(bot);
+    if (location === undefined) {
+      await this.inspect();
+      location = this.botLocations.get(bot);
+      if (location === undefined) return null;
+    }
     if (lookup?.target === "charter") {
-      const pathAt = path.posix.join(
-        container.promptRoot ?? path.posix.join(DEFAULT_ORCA_HOME, "bots", liveBot.alias ?? bot),
-        "SOUL.md",
+      return this.readContainerFile(
+        location.container,
+        location.user,
+        path.posix.join(location.promptRoot, "SOUL.md"),
       );
-      return this.readContainerFile(container.name, user, pathAt);
     }
     if (lookup?.target === "job" && lookup.job !== undefined) {
       const raw = await this.execOrcaJson(
-        container.name,
-        user,
+        location.container,
+        location.user,
         ["automations", "list", "--json"],
         "list Orca automations",
       );
@@ -1706,11 +1726,11 @@ export class OrcaAdapter implements Adapter {
       if (automation === undefined) return null;
       return typeof automation.prompt === "string" ? automation.prompt : null;
     }
-    const pathAt = path.posix.join(
-      container.promptRoot ?? path.posix.join(DEFAULT_ORCA_HOME, "bots", liveBot.alias ?? bot),
-      declared,
+    return this.readContainerFile(
+      location.container,
+      location.user,
+      path.posix.join(location.promptRoot, declared),
     );
-    return this.readContainerFile(container.name, user, pathAt);
   }
 
   async signals(): Promise<WatchSignals> {

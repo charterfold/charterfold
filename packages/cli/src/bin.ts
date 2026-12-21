@@ -91,6 +91,7 @@ Options:
   --confirm                      Explicitly confirm a jobs create/update/delete or adopt write
   --override                     Allow adoption to overwrite differing fold files/owner resources
   --shared-model <model>         Shared model override for adoption when absent from snapshot
+  --shared-effort <id>           Shared effort override for adoption (defaults to snapshot shared effort)
   --backup <path>                Backup path for prompt restore (default: latest)
   --now <iso>                    Check time for deterministic watch/status runs
   --send-alerts                  Actually send webhook alerts (default: dry-run)
@@ -1047,6 +1048,7 @@ async function run(argv: string[]): Promise<number> {
         preview: { type: "boolean", default: false },
         override: { type: "boolean", default: false },
         "shared-model": { type: "string" },
+        "shared-effort": { type: "string" },
         job: { type: "string" },
         schedule: { type: "string" },
         prompt: { type: "string" },
@@ -1111,8 +1113,10 @@ async function run(argv: string[]): Promise<number> {
       process.stderr.write(`charterfold: ${adapter}\n`);
       return 2;
     }
-    const sharedOptions =
-      values["shared-model"] !== undefined ? { sharedModel: values["shared-model"] } : {};
+    const sharedOptions = {
+      ...(values["shared-model"] !== undefined ? { sharedModel: values["shared-model"] } : {}),
+      ...(values["shared-effort"] !== undefined ? { sharedEffort: values["shared-effort"] } : {}),
+    };
     try {
       if (values.preview) {
         const report = await previewAdoptionFromAdapter(foldRoot, adapter, sharedOptions);

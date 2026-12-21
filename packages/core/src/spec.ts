@@ -15,6 +15,7 @@ import type {
 } from "./types.ts";
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
+const JOB_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._()&:+-]*$/;
 const ADAPTER_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const SECRET_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const JOB_AGENT_RE = /^[a-z0-9][a-z0-9._-]*$/;
@@ -241,8 +242,16 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
           let enabled: boolean | undefined;
 
           const rawJobName = rawJob.name;
-          if (!nonEmptyString(rawJobName) || !NAME_RE.test(rawJobName)) {
-            error("job.name", `${field}.name`, "Job name must be a lowercase DNS-style label");
+          if (
+            !nonEmptyString(rawJobName) ||
+            rawJobName !== rawJobName.trim() ||
+            !JOB_NAME_RE.test(rawJobName)
+          ) {
+            error(
+              "job.name",
+              `${field}.name`,
+              "Job name must be a non-empty label using letters, digits, spaces or ._()&:+-",
+            );
           } else if (seenJobs.has(rawJobName)) {
             error("job.duplicate-name", `${field}.name`, `Duplicate job name "${rawJobName}"`);
           } else {

@@ -16,7 +16,7 @@ import { createPatch } from "diff";
 import { parseDocument, stringify } from "yaml";
 import type { Adapter, HistoryEntry, RuntimeBot, RuntimeProvisioningSnapshot, RuntimeSnapshot } from "./adapter.ts";
 import { hashPrompt, PlanError } from "./plan.ts";
-import { MODEL_POLICY_FILENAME, parseModelPolicy } from "./policy.ts";
+import { EFFORT_RE, MODEL_POLICY_FILENAME, parseModelPolicy } from "./policy.ts";
 import { parseBotSpec } from "./spec.ts";
 import type { McpServerEntry, ModelPolicy, RuntimeSecretBinding } from "./types.ts";
 import { compareText, isOutside } from "./util.ts";
@@ -117,6 +117,7 @@ export interface AdoptionReport {
 
 export interface AdoptionPreviewOptions {
   sharedModel?: string;
+  sharedEffort?: string;
   promptContents?: Record<string, Record<string, string>>;
 }
 
@@ -360,6 +361,7 @@ function buildProposal(
   let requiresOverride = false;
 
   const sharedModel = options.sharedModel ?? snapshot.sharedModel ?? existingSharedModel(foldRoot);
+  const sharedEffort = options.sharedEffort ?? snapshot.sharedEffort;
   const sharedBots = snapshot.bots.some((bot) => bot.modelPolicy === "shared");
   if (sharedBots) {
     if (sharedModel === undefined) {
@@ -370,12 +372,16 @@ function buildProposal(
       const message = `Shared model must be a safe provider/model identifier: ${sharedModel}`;
       findings.push({ code: "adopt.shared-model-invalid", severity: "error", field: "model-policy.yaml", message });
       conflicts.push({ code: "adopt.shared-model-invalid", severity: "error", path: MODEL_POLICY_FILENAME, message });
+    } else if (sharedEffort !== undefined && !EFFORT_RE.test(sharedEffort)) {
+      const message = `Shared effort must be a lowercase identifier: ${sharedEffort}`;
+      findings.push({ code: "adopt.shared-effort-invalid", severity: "error", field: "model-policy.yaml", message });
+      conflicts.push({ code: "adopt.shared-effort-invalid", severity: "error", path: MODEL_POLICY_FILENAME, message });
     } else {
       addProposedFile(files, conflicts, findings, {
         path: MODEL_POLICY_FILENAME,
         kind: "model-policy",
         mode: 0o644,
-        content: `apiVersion: policy/v1alpha1\nkind: ModelPolicy\nshared:\n  model: ${sharedModel}\n`,
+        content: `apiVersion: policy/v1alpha1\nkind: ModelPolicy\nshared:\n  model: ${sharedModel}\n${sharedEffort !== undefined ? `  effort: ${sharedEffort}\n` : ""}`,
       });
     }
   }
@@ -487,8 +493,15 @@ function buildProposal(
       };
       if (job.timezone !== undefined) specJob.timezone = job.timezone;
       if (job.agent !== undefined) specJob.agent = job.agent;
-      if (job.model !== undefined) specJob.model = job.model;
-      if (job.effort !== undefined) specJob.effort = job.effort;
+      const inheritsSharedModel =
+        bot.modelPolicy === "shared" &&
+        sharedModel !== undefined &&
+        job.model !== undefined &&
+        job.model === sharedModel;
+      const inheritsSharedEffort =
+        sharedEffort !== undefined && job.effort !== undefined && job.effort === sharedEffort;
+      if (job.model !== undefined && !inheritsSharedModel) specJob.model = job.model;
+      if (job.effort !== undefined && !inheritsSharedEffort) specJob.effort = job.effort;
       if (job.runsIn !== undefined) specJob.runsIn = job.runsIn;
       if (job.precheck !== undefined) specJob.precheck = canonical(job.precheck);
       if (job.enabled !== undefined) specJob.enabled = job.enabled;

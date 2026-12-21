@@ -160,7 +160,7 @@ modelPolicy: nope
 prompts:
   charter: ""
   jobs:
-    - name: BadName
+    - name: Bad/Name
       schedule: "61 * * * *"
       prompt: ""
     - name: dup

@@ -119,6 +119,7 @@ export interface RuntimeSnapshot {
   modelCatalog?: string[];
   modelCatalogInfo?: ModelCatalogInfo;
   sharedModel?: string;
+  sharedEffort?: string;
 }
 
 export interface OwnerAction {

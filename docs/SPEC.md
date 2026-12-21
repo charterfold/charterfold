@@ -64,8 +64,9 @@ monitoring:
   (provider/model string) and optional lowercase `effort` for a deliberate
   exception.
 - `prompts.charter` is required. `prompts.jobs` is optional; each job needs a
-  unique lowercase DNS-style `name`, a 5-field numeric cron `schedule`, and a
-  `prompt` path. Cron supports `*`, lists, ranges and `/step`; fields are
+  unique label `name` (letters, digits, spaces or `._()&:+-`, matching live
+  automation titles such as `Daily review (09:00 & 21:00)`), a 5-field numeric
+  cron `schedule`, and a `prompt` path. Cron supports `*`, lists, ranges and `/step`; fields are
   minute `0-59`, hour `0-23`, day-of-month `1-31`, month `1-12`, day-of-week
   `0-7` (0 and 7 are Sunday). Jobs are independently addressable automation
   resources (stable key `bot/job`): plan emits per-job `create-job` /
@@ -620,8 +621,11 @@ fold or a safe write:
   alias, image/container/ports/volumes/env/secret bindings (when exposed as
   `bot.provisioning`), secret names and bindings (presence/status only, never
   values), effective MCP servers with secret refs by name, per-job fields and
-  prompt paths, shared model policy, and prompt content hashes. Secret values
-  are never read or copied.
+  prompt paths, shared model policy and shared effort when the snapshot reports
+  one, and prompt content hashes. Jobs whose model/effort match the adopted
+  shared policy omit those per-job overrides so they inherit future shared
+  changes (live Orca automation names with spaces/uppercase are kept as job
+  labels). Secret values are never read or copied.
 - The report includes per-bot details, owner-artifact presence
   (`botIdentity`/`avatar`/`homeChat`: present/pending/unknown), automation IDs
   and churn notes, unmappable fields (e.g. `metadata.repo`,
@@ -652,7 +656,7 @@ CLI and API:
 
 ```
 charterfold adopt [fold] --state <dir> [--adapter <id>] [--secrets-dir <dir>]
-                  [--shared-model <model>] [--preview | --confirm] [--override] [--json]
+                  [--shared-model <model>] [--shared-effort <id>] [--preview | --confirm] [--override] [--json]
 # preview --json: { ok, preview: true, report }
 # confirm --json: { ...result, ok: true, preview: false, report }
 
@@ -661,7 +665,25 @@ POST /api/adopt   -> requires {"confirm": true, "override"?: bool, "sharedModel"
                      -> { ...result, ok: true, preview: false }
 ```
 
-The server API currently adopts from its configured local adapter snapshot.
+The server API adopts from its configured/inferred adapter (`--adapter orca` for
+live Orca adoption into an empty fold). **Live adoption verification runbook
+(read-only on the runtime):**
+
+1. Preview into a new empty fold:
+   `charterfold adopt <fold> --adapter orca --state <state> --preview --json`.
+   Confirm `report.ok`, zero errors, prompt `contentAvailable` for charters/jobs,
+   and no unexpected conflicts.
+2. Confirm import:
+   `charterfold adopt <fold> --adapter orca --state <state> --confirm --json`.
+   This writes only desired-state files into `<fold>` and backups/history under
+   `<state>`; no container commands mutate.
+3. Verify convergence:
+   `charterfold validate <fold>` must be ok;
+   `charterfold plan <fold> --adapter orca --state <state> --json` must contain
+   only `no-op` actions; `verify`/status reports no drift findings.
+4. If wrapping the command runner for the check, assert no invoked argv contains
+   `tee`, `edit`, `create`, or `remove`. Do not run `apply` during verification;
+   adoption must leave the runtime untouched.
 Fictional preview excerpt:
 
 ```json
@@ -714,7 +736,7 @@ charterfold apply [fold] [--adapter local] --state <dir> [--secrets-dir <dir>] [
 charterfold prompt diff [fold] --state <dir> [--bot <name>] [--json]
 charterfold prompt restore --state <dir> --bot <name> [--backup <path>] [--json]
 charterfold jobs list|get|create|update|delete [fold] ... [--preview] [--confirm] [--state <dir>] [--json]
-charterfold adopt [fold] --state <dir> [--adapter <id>] [--shared-model <model>] [--preview|--confirm] [--override] [--json]
+charterfold adopt [fold] --state <dir> [--adapter <id>] [--shared-model <model>] [--shared-effort <id>] [--preview|--confirm] [--override] [--json]
 charterfold history --state <dir> [--json]
 charterfold status [fold] --state <dir> [--now <iso>] [--json]
 charterfold watch [fold] --state <dir> [--now <iso>] [--send-alerts] [--json]
