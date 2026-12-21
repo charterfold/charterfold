@@ -12,8 +12,10 @@ Serve the Charterfold HTTP API and built console.
 
 Options:
   --fold <dir>          Fold root to serve (default: .)
-  --state <dir>         Local adapter state root (or CHARTERFOLD_STATE_DIR)
+  --state <dir>         Adapter state root (or CHARTERFOLD_STATE_DIR)
   --secrets-dir <dir>   Secret source files for apply
+  --adapter <id>        Adapter to serve: local, orca, docker, ssh (default: inferred from fold)
+  --remote-runtime-root <dir>  Remote runtime root for docker/ssh adapters
   --console-dir <dir>   Built console directory (default: packages/console/dist)
   --host <host>         Bind host (default: 127.0.0.1)
   --port <port>         Bind port (default: 8787)
@@ -21,8 +23,9 @@ Options:
   --help, -h            Show this help
 
 By default the API binds loopback and has no auth; if exposed, set a token via
-CHARTERFOLD_API_TOKEN or --token-file (avoid putting secrets in argv). It never
-returns secret values.`;
+CHARTERFOLD_API_TOKEN or --token-file (avoid putting secrets in argv). GET
+/api/health stays unauthenticated for uptime probes. It never returns secret
+values.`;
 
 function fail(message: string): never {
   process.stderr.write(`charterfold-server: ${message}\n`);
@@ -40,6 +43,8 @@ try {
       fold: { type: "string" },
       state: { type: "string" },
       "secrets-dir": { type: "string" },
+      adapter: { type: "string" },
+      "remote-runtime-root": { type: "string" },
       "console-dir": { type: "string" },
       host: { type: "string" },
       port: { type: "string" },
@@ -87,6 +92,10 @@ const server = createCharterfoldServer({
   secretsDir: parsed.values["secrets-dir"],
   consoleDir: parsed.values["console-dir"] ?? DEFAULT_CONSOLE_DIR,
   token,
+  ...(parsed.values.adapter !== undefined ? { adapter: parsed.values.adapter } : {}),
+  ...(parsed.values["remote-runtime-root"] !== undefined
+    ? { remoteRuntimeRoot: parsed.values["remote-runtime-root"] }
+    : {}),
 });
 
 server.listen(port, host, () => {

@@ -935,7 +935,7 @@ GET  /api/fold      -> { ok, bots, findings, summary }   (also /api/validate)
 GET  /api/plan      -> { ok, actions, summary: { changes, noOps } }
 GET  /api/prompts   -> { ok, diffs, summary }
 GET  /api/watch     -> { ok, findings, alerts (dry-run), summary }
-GET  /api/secrets   -> { ok, secrets (redacted metadata/fingerprints), summary }
+GET  /api/secrets   -> { ok, supported, secrets (redacted metadata/fingerprints), summary }
 POST /api/apply     -> requires JSON body {"confirm": true}; explicit apply
 GET  /api/prompt?bot=&target=&job=       -> desired prompt content/sha256
 POST /api/prompt/preview                  -> read-only unified diff for proposed content
@@ -953,6 +953,17 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
   validation failures on action endpoints return `400` with the same findings
   payload. Unknown routes `404`, wrong methods `405`, malformed or oversized
   bodies `400`/`413`; unexpected errors return a generic `500` with no stack.
+- **Adapter selection:** `@charterfold/server` selects the adapter from
+  `--adapter local|orca|docker|ssh` when given, otherwise infers it when every
+  bot in the fold uses the same `runtime.adapter`. Mixed-adapter folds are
+  rejected with `400`. `/api/health` reports the active adapter id (`local`,
+  `orca`, `docker`, `ssh`, or `mixed`); live adapters use an injected
+  `CommandRunner` (default `LocalCommandRunner`) so the same Orca inspect/plan/
+  apply/prompt-diff/watch/apply flow is served to the console and API as the
+  CLI. `/api/secrets` returns `supported: false` with an empty list for adapters
+  whose secrets are deployment-managed (Orca); the console shows that message
+  instead of treating it as an error. Console topbar/apply confirmation show
+  the active adapter rather than assuming local.
 - The API binds `127.0.0.1` by default. Multi-user accounts/RBAC/OAuth remain
   non-goals for v0, but an **optional bearer token** can protect `/api/*`:
   configure `CHARTERFOLD_API_TOKEN` or `--token-file <path>` (avoid secrets in
@@ -985,7 +996,7 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
   desired state, `plan`/`apply` still carry it to runtime with runtime
   backups/history.
 - Run locally: `npm run build` then
-  `npm run server -- --fold <fold> --state <dir> [--secrets-dir <dir>] --port 8787`;
+  `npm run server -- --fold <fold> --state <dir> [--secrets-dir <dir>] [--adapter local|orca|docker|ssh] [--remote-runtime-root <dir>] --port 8787`;
   for console development run the server and `npm run dev:console` (Vite proxies
   `/api` to the server).
 - `packages/console/public/favicon.svg` is copied unchanged from the Penpot mark.

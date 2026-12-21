@@ -183,12 +183,14 @@ docker run --rm -p 127.0.0.1:8787:8787 \
 The `server` command serves `/api/*` and the built console; keep the published
 port on host loopback or put your own authenticated reverse proxy in front. For
 token-gated access inside the container, mount a token file read-only and pass
-`--token-file /run/secrets/charterfold-token` (or set `CHARTERFOLD_API_TOKEN`). The
-image ships the `local` reference adapter; live Orca/Docker/SSH adapters are
-tracked in [#8](https://github.com/charterfold/charterfold/issues/8) and
-[#9](https://github.com/charterfold/charterfold/issues/9). On the first publish,
-the new GHCR package starts private — open the package page on GitHub → Package
-settings → Change visibility → Public (a one-time author step).
+`--token-file /run/secrets/charterfold-token` (or set `CHARTERFOLD_API_TOKEN`).
+The server selects an adapter explicitly with `--adapter local|orca|docker|ssh`
+or infers it when every bot in the fold shares one `runtime.adapter`; live
+adapters need their runtime CLI/tools available where the server runs (for
+example the Docker CLI for `orca`/`docker`/`ssh`). The image itself carries no
+runtime socket or secrets. On the first publish, the new GHCR package starts
+private — open the package page on GitHub → Package settings → Change
+visibility → Public (a one-time author step).
 
 Local build:
 
@@ -224,6 +226,9 @@ npm run dev
 # Individual processes or production-like built console
 npm run server -- --fold examples/localbot --state /tmp/charterfold-state --port 8787
 npm run dev:console
+
+# Serve a live Orca fold (adapter inferred from spec.runtime.adapter; --adapter orca also works)
+npm run server -- --fold /path/to/fold --state /path/to/state --port 8787
 
 # Landing/docs site
 npm run dev:docs

@@ -8,6 +8,7 @@ import {
   agentConfigMetadataForBot,
   AgentConfigError,
   createJob,
+  DockerAdapter,
   previewAdoptionFromAdapter,
   deleteJob,
   diffPrompts,
@@ -19,6 +20,8 @@ import {
   listJobs,
   loadFold,
   LocalAdapter,
+  LocalCommandRunner,
+  OrcaAdapter,
   PlanError,
   previewJobMutation,
   previewPromptEdit,
@@ -30,11 +33,13 @@ import {
   updateJob,
 } from "@charterfold/core";
 import type {
+  Adapter,
+  CommandRunner,
   Fold,
   JobMutationRequest,
   JobPatch,
-  LocalAdapter as LocalAdapterType,
   PromptSelector,
+  SecretStatusRow,
 } from "@charterfold/core";
 
 export interface ServerOptions {
@@ -43,6 +48,15 @@ export interface ServerOptions {
   secretsDir?: string;
   consoleDir?: string;
   token?: string;
+  /** Explicit adapter id; inferred from a uniform fold when omitted. */
+  adapter?: string;
+  /** Command runner for live adapters; defaults to LocalCommandRunner. */
+  runner?: CommandRunner;
+  remoteRuntimeRoot?: string;
+  orcaContainers?: string[];
+  orcaBin?: string;
+  orcaUser?: string;
+  orcaAgent?: string;
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -286,12 +300,82 @@ function jobRequestFromBody(body: Record<string, unknown>, actionInput: unknown)
   return { action: "update", bot: body.bot, job: body.job, ...patch };
 }
 
-function adapterError(fold: Fold, adapter: LocalAdapterType): string | null {
-  const unsupported = [...new Set(fold.bots.map((bot) => bot.spec.runtime.adapter))].filter(
-    (id) => id !== adapter.id,
-  );
-  if (unsupported.length === 0) return null;
-  return `unsupported adapter(s): ${unsupported.sort().join(", ")}; available adapters: ${adapter.id}`;
+function tryLoadFold(foldRoot: string): Fold | null {
+  try {
+    return loadFold(foldRoot);
+  } catch {
+    return null;
+  }
+}
+
+function activeAdapterId(options: ServerOptions): string {
+  const explicit = options.adapter?.trim();
+  if (explicit !== undefined && explicit.length > 0) return explicit;
+  const fold = tryLoadFold(options.foldRoot);
+  if (fold === null) return "local";
+  const ids = [...new Set(fold.bots.map((bot) => bot.spec.runtime.adapter))].sort();
+  if (ids.length === 1) return ids[0];
+  if (ids.length > 1) return "mixed";
+  return "local";
+}
+
+function createAdapterForFold(fold: Fold | null, options: ServerOptions): Adapter | string {
+  const explicit = options.adapter?.trim();
+  const foldIds = fold === null
+    ? []
+    : [...new Set(fold.bots.map((bot) => bot.spec.runtime.adapter))].sort();
+  const id = explicit !== undefined && explicit.length > 0
+    ? explicit
+    : foldIds.length === 1
+      ? foldIds[0]
+      : foldIds.length === 0
+        ? "local"
+        : "";
+  if (id === "") {
+    return `fold mixes adapters (${foldIds.join(", ")}); a server instance serves one adapter at a time`;
+  }
+  const unsupported = foldIds.filter((entry) => entry !== id);
+  if (unsupported.length > 0) {
+    return `unsupported adapter(s): ${unsupported.join(", ")}; available adapter: ${id}`;
+  }
+  if (id === "local") {
+    return new LocalAdapter({ root: options.stateRoot, secretsDir: options.secretsDir });
+  }
+  const runner = options.runner ?? new LocalCommandRunner();
+  if (id === "docker" || id === "ssh") {
+    const dockerOptions: ConstructorParameters<typeof DockerAdapter>[0] = {
+      id,
+      root: options.stateRoot,
+      secretsDir: options.secretsDir,
+      runner,
+    };
+    if (options.remoteRuntimeRoot !== undefined) {
+      dockerOptions.remoteRoot = options.remoteRuntimeRoot;
+    }
+    return new DockerAdapter(dockerOptions);
+  }
+  if (id === "orca") {
+    return new OrcaAdapter({
+      root: options.stateRoot,
+      runner,
+      ...(options.orcaContainers !== undefined ? { containers: options.orcaContainers } : {}),
+      ...(options.orcaBin !== undefined ? { orcaBin: options.orcaBin } : {}),
+      ...(options.orcaUser !== undefined ? { runtimeUser: options.orcaUser } : {}),
+      ...(options.orcaAgent !== undefined ? { agent: options.orcaAgent } : {}),
+    });
+  }
+  return `adapter "${id}" is not implemented; available adapters: local, docker, ssh, orca`;
+}
+
+function adapterSecretStatus(
+  adapter: Adapter,
+  fold: Fold,
+): Promise<SecretStatusRow[]> | null {
+  const candidate = adapter as Adapter & {
+    secretStatus?: (desired: Fold) => Promise<SecretStatusRow[]>;
+  };
+  if (typeof candidate.secretStatus !== "function") return null;
+  return candidate.secretStatus(fold);
 }
 
 async function serveConsole(
@@ -365,7 +449,7 @@ async function handleRequest(
       sendJson(res, 405, { ok: false, error: "Method not allowed" });
       return;
     }
-    sendJson(res, 200, { ok: true, name: "charterfold", adapter: "local" });
+    sendJson(res, 200, { ok: true, name: "charterfold", adapter: activeAdapterId(options) });
     return;
   }
 
@@ -467,10 +551,12 @@ async function handleRequest(
   }
 
   if (pathname === "/api/adopt") {
-    const adapter = new LocalAdapter({
-      root: options.stateRoot,
-      secretsDir: options.secretsDir,
-    });
+    const adoptFold = tryLoadFold(options.foldRoot);
+    const adapter = createAdapterForFold(adoptFold, options);
+    if (typeof adapter === "string") {
+      sendJson(res, 400, { ok: false, error: adapter });
+      return;
+    }
     if (method === "GET") {
       const report = await previewAdoptionFromAdapter(options.foldRoot, adapter);
       sendJson(res, 200, { ok: true, preview: true, report });
@@ -590,10 +676,9 @@ async function handleRequest(
       });
       return;
     }
-    const adapter = new LocalAdapter({ root: options.stateRoot, secretsDir: options.secretsDir });
-    const unsupported = adapterError(fold, adapter);
-    if (unsupported !== null) {
-      sendJson(res, 400, { ok: false, error: unsupported });
+    const adapter = createAdapterForFold(fold, options);
+    if (typeof adapter === "string") {
+      sendJson(res, 400, { ok: false, error: adapter });
       return;
     }
 
@@ -656,7 +741,26 @@ async function handleRequest(
     }
 
     if (pathname === "/api/secrets") {
-      const rows = await adapter.secretStatus(fold);
+      const status = adapterSecretStatus(adapter, fold);
+      if (status === null) {
+        sendJson(res, 200, {
+          ok: true,
+          supported: false,
+          message: `Secrets are deployment-managed for the ${adapter.id} adapter`,
+          secrets: [],
+          summary: {
+            total: 0,
+            inSync: 0,
+            rotate: 0,
+            missingSource: 0,
+            missingRuntime: 0,
+            unconfigured: 0,
+            orphan: 0,
+          },
+        });
+        return;
+      }
+      const rows = await status;
       const summary = {
         total: rows.length,
         inSync: rows.filter((row) => row.status === "in-sync").length,
@@ -666,7 +770,7 @@ async function handleRequest(
         unconfigured: rows.filter((row) => row.status === "unconfigured").length,
         orphan: rows.filter((row) => row.status === "orphan").length,
       };
-      sendJson(res, 200, { ok: true, secrets: rows, summary });
+      sendJson(res, 200, { ok: true, supported: true, secrets: rows, summary });
       return;
     }
 

@@ -186,9 +186,13 @@ Dockerfile               Node 26 runtime image (non-root node user, /state defau
   constant-time SHA-256 digest comparison, static console assets stay public,
   and the console stores the token only in browser sessionStorage. Never return
   secret/token values, stacks or raw file paths in errors. `POST /api/apply`
-  requires JSON `{"confirm": true}` and applies only the local adapter;
-  validation/plan/prompts/watch/apply all derive from core. Console never
-  reimplements validation.
+  requires JSON `{"confirm": true}` and applies through the active adapter
+  (`local`, `orca`, `docker`, `ssh`), selected explicitly via `--adapter` or
+  inferred when every bot in the fold uses the same `runtime.adapter`; mixed
+  folds are rejected. Live adapters use `LocalCommandRunner` (injectable in
+  tests); `/api/secrets` reports `supported: false` for adapters without secret
+  management (orca). Validation/plan/prompts/watch/apply all derive from core.
+  Console never reimplements validation.
 - **Root `npm run build` builds site + console.** CI/Pages depend on both
   building; the console is served by the server from `packages/console/dist`.
 - **Dev entry points:** `npm run dev` (`scripts/dev.ts`) runs the API server and

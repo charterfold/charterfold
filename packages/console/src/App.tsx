@@ -197,8 +197,16 @@ interface SecretRow {
 
 interface SecretsResponse {
   ok: boolean;
+  supported?: boolean;
+  message?: string;
   secrets: SecretRow[];
   summary: { total: number; inSync: number; rotate: number; missingSource: number; orphan: number };
+}
+
+interface HealthResponse {
+  ok: boolean;
+  name: string;
+  adapter: string;
 }
 
 let apiToken =
@@ -298,6 +306,7 @@ export default function App() {
   const [editConfirming, setEditConfirming] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
   const [editMessage, setEditMessage] = useState<string | null>(null);
+  const [activeAdapter, setActiveAdapter] = useState("local");
   const [token, setToken] = useState(apiToken);
   const [tokenInput, setTokenInput] = useState("");
   const [authRequired, setAuthRequired] = useState(false);
@@ -312,7 +321,11 @@ export default function App() {
     setLoading(true);
     setError(null);
     try {
-      const foldData = await getJson<FoldResponse>("/api/fold");
+      const [healthData, foldData] = await Promise.all([
+        getJson<HealthResponse>("/api/health").catch(() => null),
+        getJson<FoldResponse>("/api/fold"),
+      ]);
+      if (healthData !== null) setActiveAdapter(healthData.adapter);
       setFold(foldData);
       setModelInput(foldData.sharedModel ?? "");
       if (foldData.ok) {
@@ -528,7 +541,7 @@ export default function App() {
           </div>
         </div>
         <div className="top-actions">
-          <span className="pill">local adapter</span>
+          <span className="pill">{activeAdapter} adapter</span>
           {token !== "" && <span className="pill">token set</span>}
           {token !== "" && (
             <button
@@ -908,7 +921,12 @@ export default function App() {
                 <h2>Secrets</h2>
                 <span className="count">{secrets?.summary.total ?? 0} declared</span>
               </div>
-              {secrets !== null && secrets.secrets.length === 0 && (
+              {secrets !== null && secrets.supported === false && (
+                <p className="muted">
+                  {secrets.message ?? `Secrets are deployment-managed for the ${activeAdapter} adapter.`}
+                </p>
+              )}
+              {secrets !== null && secrets.supported !== false && secrets.secrets.length === 0 && (
                 <p className="muted">No secrets declared.</p>
               )}
               {secrets !== null && secrets.secrets.length > 0 && (
@@ -968,7 +986,7 @@ export default function App() {
                       <div className="confirm">
                         <p>
                           Apply {plan.summary.changes} change
-                          {plan.summary.changes === 1 ? "" : "s"} to the local state root?
+                          {plan.summary.changes === 1 ? "" : "s"} to the {activeAdapter} runtime?
                         </p>
                         <div className="confirm-actions">
                           <button
