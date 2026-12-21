@@ -1016,14 +1016,16 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
   assets remain public so the UI can prompt for the token (stored in browser
   session storage only and attached to API fetches); no token values appear in
   logs or responses.
-- The console lists bots with effective model policy/source, shows plan actions
-  with an explicit review → confirm apply step, renders prompt diffs, shows
-  watch findings/alerts, displays redacted secret metadata/fingerprints, and
-  provides manual editors for the shared model/effort and prompt files (select
-  bot/target, edit, preview diff, confirm save). The shared model control uses
-  the `/api/models` catalog selects when available and falls back to text
-  inputs with a clear warning when the catalog is unavailable. The UI never
-  reimplements validation.
+- The console is a three-view app shell (desktop sidebar, mobile bottom nav):
+  **Fleet** shows the shared model/effort policy strip above a compact fleet
+  table with an on-demand detail drawer on desktop / bottom sheet on mobile;
+  **Prompts** pairs a searchable bot/prompt tree with one focused editor with
+  Edit/Diff modes and a sticky review-gated save footer; **Review** combines
+  plan changes (per-action cards, collapsed no-op bots, explicit review →
+  confirm apply footer) with watch health/findings, redacted secret metadata
+  and safety notes. The shared model control uses `/api/models` catalog selects
+  when available and falls back to text inputs with a clear warning when the
+  catalog is unavailable. The UI never reimplements validation.
 - **Manual fold edits** (`editSharedModel`, `editPrompt`, `previewPromptEdit`,
   `readPromptContent`, and job CRUD in `jobs.ts`): edits write only
   desired-state files inside the fold (`model-policy.yaml`, an existing

@@ -253,11 +253,13 @@ efforts with `400` when the catalog is available. Manual policy/prompt edits sav
 state atomically, back up old files under `<state>/fold-backups/<timestamp>/`,
 and append `edit-model`/`edit-prompt` entries to `history.jsonl` (actor/time/
 file/SHA-256 only; no prompt contents or secrets).
-The console lists bots with effective model policy/source, shows plan actions
-with a review → confirm apply flow, renders prompt diffs, displays watch findings
-and dry-run alerts, and includes shared model/effort (catalog-driven selects
-with manual fallback) and prompt editors with diff preview → confirm save, using
-the Charterfold brand tokens on desktop and mobile
+The console is a focused three-view workspace: **Fleet** (compact rows, shared
+model/effort policy strip, and an on-demand detail drawer/sheet), **Prompts**
+(searchable prompt tree with a focused Edit/Diff editor and review-gated save),
+and **Review** (plan changes and watch health together with collapsed no-op bots
+and an explicit confirm-apply footer). It uses a desktop sidebar and mobile
+bottom navigation, shows redacted secret metadata/fingerprints, and keeps the
+Charterfold brand tokens responsive on desktop and mobile
 widths. The published Docker image also serves the console/API via its
 `server` mode (see Docker above); browser-level console tests are tracked in
 [#16](https://github.com/charterfold/charterfold/issues/16).
