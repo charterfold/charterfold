@@ -15,6 +15,7 @@ import {
   OrcaAdapter,
   adoptFromAdapter,
   diffPrompts,
+  hashSecret,
   loadFold,
   PlanError,
   previewAdoptionFromAdapter,
@@ -160,15 +161,31 @@ class FakeOrcaRunner implements CommandRunner {
   nextId = 10;
   catalogError: string | null = null;
   canary = "orca-secret-value-never-seen";
+  toolProbeOutput = [
+    "gh=1",
+    "git=1",
+    "node=v26.14.0",
+    "curl=1",
+    "playwright-cli=0",
+    "pandoc=0",
+    "pdftotext=0",
+    "charterfold-python=0",
+    "skills=0",
+  ].join("\n");
   hostConfigPath: string;
   hostOrcaHome: string;
+  hostSecretsDir: string;
 
   constructor(base: string, options: { withContainer?: boolean } = {}) {
     const hostRoot = path.join(base, "host");
     mkdirSync(hostRoot, { recursive: true });
     this.hostConfigPath = path.join(hostRoot, "opencode.json");
     this.hostOrcaHome = path.join(hostRoot, "orca-home");
+    this.hostSecretsDir = path.join(hostRoot, "secrets");
     mkdirSync(path.join(this.hostOrcaHome, "bots", "examplebot"), { recursive: true });
+    mkdirSync(this.hostSecretsDir, { recursive: true });
+    writeFileSync(path.join(this.hostSecretsDir, "provider-key"), this.canary);
+    writeFileSync(path.join(this.hostSecretsDir, "Invalid Secret"), "ignored");
     writeFileSync(
       path.join(this.hostOrcaHome, "bots", "examplebot", "bot.json"),
       JSON.stringify({ name: "examplebot", avatar: "robot.png" }),
@@ -300,6 +317,7 @@ class FakeOrcaRunner implements CommandRunner {
             Mounts: [
               { Source: this.hostOrcaHome, Destination: ORCA_HOME, RW: true },
               { Source: this.hostConfigPath, Destination: AGENT_CONFIG_PATH, RW: false },
+              { Source: this.hostSecretsDir, Destination: "/run/secrets", RW: false },
             ],
           },
         ]),
@@ -328,6 +346,10 @@ class FakeOrcaRunner implements CommandRunner {
     }
     if (tool === "ls") {
       return this.ok("examplebot\n");
+    }
+    if (tool === "sh") {
+      if (args[i] !== "-c") return this.fail("expected sh -c");
+      return this.ok(this.toolProbeOutput);
     }
     if (tool !== "orca-ide") return this.fail(`unexpected tool: ${tool}`);
     const rest = args.slice(i);
@@ -501,6 +523,13 @@ test("inspects real orca-ide shapes and converges to a no-op plan after apply", 
       ]),
       [["daily-review", "auto-1", "0 10 * * *", "provider/example-model", "high", "new", true, undefined]],
     );
+    assert.deepEqual(live.secrets, [
+      { name: "provider-key", sha256: hashSecret(Buffer.from(runner.canary)) },
+    ]);
+    assert.deepEqual(live.provisioning?.image, {
+      recipe: "orca-runtime",
+      override: { tools: ["curl", "git", "github-cli", "node@26"] },
+    });
     assert.equal(JSON.stringify(snapshot).includes(runner.canary), false);
     assert.equal(
       runner.calls.some((call) => call.args.includes("/run/secrets/provider-key")),
@@ -960,6 +989,11 @@ test("adopts a live-shaped Orca snapshot into a fold that plans as no-op without
     const adopted = fold.bots[0];
     assert.equal(adopted.spec.runtime.adapter, "orca");
     assert.equal(adopted.spec.modelPolicy, "shared");
+    assert.deepEqual(adopted.spec.runtime.secrets, ["provider-key"]);
+    assert.deepEqual(adopted.spec.runtime.image, {
+      recipe: "orca-runtime",
+      override: { tools: ["curl", "git", "github-cli", "node@26"] },
+    });
     assert.deepEqual(
       adopted.spec.prompts.jobs.map((job) => [job.name, job.schedule, job.model, job.effort]),
       [
@@ -1140,7 +1174,7 @@ test("derives live watch signals from Orca inspection and merges signals.json ov
     assert.equal(bot.container?.name, CONTAINER);
     assert.equal(bot.container?.running, true);
     assert.equal(bot.container?.isolation, "ok");
-    assert.equal((bot.container?.mounts ?? []).length, 2);
+    assert.equal((bot.container?.mounts ?? []).length, 3);
     assert.deepEqual(bot.owner, { homeChat: true, avatar: true });
     assert.deepEqual(bot.automations, [
       { name: "daily-review", id: "auto-1", enabled: false },

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { apiFetch } from "./api.ts";
+import { defaultImageRecipe } from "./botConfigForm.ts";
 import type { CapabilityRow, McpPresetRow, SkillRow } from "./LibraryPage.tsx";
 
 interface EditableConfig {
@@ -208,7 +209,7 @@ export default function BotConfigEditor({
         runtime: {
           ...current.runtime,
           image: {
-            recipe: current.runtime.image?.recipe ?? "example-runtime",
+            recipe: defaultImageRecipe(current.runtime),
             override: {
               ...(current.runtime.image?.override ?? {}),
               tools: next,
@@ -229,7 +230,7 @@ export default function BotConfigEditor({
         runtime: {
           ...current.runtime,
           image: {
-            recipe: current.runtime.image?.recipe ?? "example-runtime",
+            recipe: defaultImageRecipe(current.runtime),
             override: { ...(current.runtime.image?.override ?? {}), tools: next },
           },
         },

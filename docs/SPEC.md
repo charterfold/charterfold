@@ -516,8 +516,17 @@ the `orca-ide` container CLI observed at Orca `1.4.293`:
   representable), job prompts are inline automation text hashed into synthetic
   fold prompt paths, and `runsIn` `new`/`chat` maps to `new`/`existing`.
   Container isolation (`ok`/`multi-bot`), alias, prompt hashes, automation
-  IDs/fields, agent-config hash/model and normalized MCP config are captured;
-  secret values are never read or returned. The `agent models` response also
+  IDs/fields, agent-config hash/model and normalized MCP config are captured.
+  Secret values are never read or returned: when a container bind-mounts a
+  secret directory at `/run/secrets`, inspection enumerates regular files with
+  valid secret names from the host-side mount source and records only
+  `{ name, sha256 }` fingerprints in `bot.secrets` (no secret path is passed to
+  docker commands). Inspection also probes installed CLI tool profiles
+  (`gh`/`github-cli`, `git`, `node@<major>`, `curl`, `playwright-cli`,
+  `document-tools`, `python-tools`, `skills`) and exposes the detected list as
+  `bot.provisioning.image` (`recipe: "orca-runtime"`, `override.tools`) so
+  adoption can map runtime capabilities and secret names into the fold while
+  Orca secret injection remains deployment-managed. The `agent models` response also
   populates `snapshot.modelCatalogInfo` with sanitized model entries
   (`id`, optional `label`, `efforts: [{ value, label? }]`, `defaultEffort`,
   `isDefault`), `source: "orca"`, `fetchedAt`, and `error: null`; when the
@@ -860,7 +869,15 @@ confirm-gated `POST /api/bot/config`, and MCP
 - Confirm backs up old fold files under `<stateRoot>/fold-backups/`, writes
   atomically preserving mode, writes rotated secret sources as `0600` files in
   `0700` dirs without backing up values, and appends hash-only `edit-config`
-  history plus `edit-skills` when grants change.
+  history plus `edit-skills` when grants change. Rotating a key value requires
+  the server to be configured with `--secrets-dir`; the console writes
+  `<secretsDir>/bots/<bot>/<name>` only. For Orca deployments, map each bot's
+  live secret directory (normally the `/run/secrets` bind-mount source) to that
+  path so Edit config rotation updates the deployment's `0600` secret file;
+  Orca plan/apply still filters secret actions and never copies values into
+  backups or history. Capability toggles preserve an existing
+  `runtime.image.recipe` and default to `orca-runtime` for Orca bots without a
+  recipe.
 - The console Edit config modal includes identity/runtime/capability/MCP/key/
   skill/model sections, review diff step, add MCP override and add/rotate key
   modals, validation errors, unsaved-changes confirmation, loading/saving,

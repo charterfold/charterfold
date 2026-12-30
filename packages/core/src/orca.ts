@@ -24,6 +24,7 @@ import type {
   RuntimeContainerInfo,
   RuntimeJob,
   RuntimeMountInfo,
+  RuntimeSecret,
   RuntimeSnapshot,
   WatchBotSignals,
   WatchContainerSignal,
@@ -36,7 +37,7 @@ import type { CommandRunner } from "./docker.ts";
 import { resolveSkillsForBot } from "./skills.ts";
 import { writeFileInPlace } from "./inplace.ts";
 import { mcpConfigsEqual, mcpRuntimeConfigForBot, normalizeMcpRuntimeConfig } from "./mcp.ts";
-import { driftFindings, hashPrompt, PlanError, planFold } from "./plan.ts";
+import { driftFindings, hashPrompt, hashSecret, PlanError, planFold } from "./plan.ts";
 import { resolveJobModelPolicies, resolveModelPolicies } from "./policy.ts";
 import type {
   BotJobSpec,
@@ -169,6 +170,19 @@ const DEFAULT_AGENT_CONFIG_PATH = "/home/node/.config/opencode/opencode.json";
 const DEFAULT_ORCA_HOME = "/home/node/.orca";
 const DEFAULT_RUNTIME_USER = "node";
 const DEFAULT_ORCA_BIN = "orca-ide";
+const ORCA_IMAGE_RECIPE = "orca-runtime";
+const SECRET_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
+const TOOL_PROBE_SCRIPT = [
+  "printf 'gh=%s\\n' \"$(command -v gh >/dev/null 2>&1 && echo 1 || echo 0)\"",
+  "printf 'git=%s\\n' \"$(command -v git >/dev/null 2>&1 && echo 1 || echo 0)\"",
+  "printf 'node=%s\\n' \"$(node --version 2>/dev/null || true)\"",
+  "printf 'curl=%s\\n' \"$(command -v curl >/dev/null 2>&1 && echo 1 || echo 0)\"",
+  "printf 'playwright-cli=%s\\n' \"$(command -v playwright-cli >/dev/null 2>&1 && echo 1 || echo 0)\"",
+  "printf 'pandoc=%s\\n' \"$(command -v pandoc >/dev/null 2>&1 && echo 1 || echo 0)\"",
+  "printf 'pdftotext=%s\\n' \"$(command -v pdftotext >/dev/null 2>&1 && echo 1 || echo 0)\"",
+  "printf 'charterfold-python=%s\\n' \"$(test -x /opt/charterfold/venv/bin/python && echo 1 || echo 0)\"",
+  "printf 'skills=%s\\n' \"$(test -d /home/node/.agents/skills && echo 1 || echo 0)\"",
+].join("; ");
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -579,6 +593,63 @@ export class OrcaAdapter implements Adapter {
     return mounts.find((mount) => mount.target === target);
   }
 
+  /**
+   * Enumerate regular files inside the container's `/run/secrets` bind mount
+   * source on the host and return names with SHA-256 fingerprints only. Secret
+   * contents are never returned, logged, or passed to docker commands.
+   */
+  private readMountedSecrets(mounts: RuntimeMountInfo[]): RuntimeSecret[] {
+    const mount = mounts.find(
+      (entry) => entry.target === "/run/secrets" || entry.target.endsWith("/run/secrets"),
+    );
+    if (mount === undefined) return [];
+    try {
+      if (!existsSync(mount.source) || !statSync(mount.source).isDirectory()) return [];
+      return readdirSync(mount.source, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && SECRET_NAME_RE.test(entry.name))
+        .map((entry) => ({
+          name: entry.name,
+          sha256: hashSecret(readFileSync(path.join(mount.source, entry.name))),
+        }))
+        .sort((a, b) => compareText(a.name, b.name));
+    } catch {
+      return [];
+    }
+  }
+
+  private async probeContainerTools(container: string, user: string): Promise<string[]> {
+    const result = await this.runner.run("docker", [
+      "exec",
+      "-u",
+      user,
+      container,
+      "sh",
+      "-c",
+      TOOL_PROBE_SCRIPT,
+    ]);
+    if (result.exitCode !== 0) return [];
+    const values = new Map<string, string>();
+    for (const line of result.stdout.split("\n")) {
+      const eq = line.indexOf("=");
+      if (eq <= 0) continue;
+      values.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
+    }
+    const tools: string[] = [];
+    if (values.get("gh") === "1") tools.push("github-cli");
+    if (values.get("git") === "1") tools.push("git");
+    const nodeVersion = values.get("node") ?? "";
+    const nodeMajor = /^v?([0-9]+)/.exec(nodeVersion)?.[1];
+    if (nodeMajor !== undefined) tools.push(`node@${nodeMajor}`);
+    if (values.get("curl") === "1") tools.push("curl");
+    if (values.get("playwright-cli") === "1") tools.push("playwright-cli");
+    if (values.get("pandoc") === "1" && values.get("pdftotext") === "1") {
+      tools.push("document-tools");
+    }
+    if (values.get("charterfold-python") === "1") tools.push("python-tools");
+    if (values.get("skills") === "1") tools.push("skills");
+    return tools.sort(compareText);
+  }
+
   private async readAgentConfigText(
     container: string,
     user: string,
@@ -628,7 +699,7 @@ export class OrcaAdapter implements Adapter {
           name: botName,
           adapter: this.id,
           modelPolicy: this.readLocalState(botName)?.modelPolicy ?? "shared",
-          secrets: [],
+          secrets: this.readMountedSecrets(inspect.mounts),
           container: {
             name: containerName,
             running: false,
@@ -797,6 +868,8 @@ export class OrcaAdapter implements Adapter {
         }
       }
     }
+    const mountedSecrets = this.readMountedSecrets(inspect.mounts);
+    const tools = await this.probeContainerTools(containerName, inspect.user);
     const botNames = botEntries.map((bot) => bot.name).sort(compareText);
     const bots: RuntimeBot[] = [];
 
@@ -880,7 +953,7 @@ export class OrcaAdapter implements Adapter {
         adapter: this.id,
         alias: botInfo.name,
         modelPolicy: local?.modelPolicy ?? "shared",
-        secrets: [],
+        secrets: mountedSecrets,
         prompts: {
           charter: {
             declared: `prompts/${botInfo.name}/SOUL.md`,
@@ -904,6 +977,14 @@ export class OrcaAdapter implements Adapter {
         bot.agentConfig = agentConfig;
       }
       if (local?.placement !== undefined) bot.placement = local.placement;
+      if (tools.length > 0) {
+        bot.provisioning = {
+          image: {
+            recipe: ORCA_IMAGE_RECIPE,
+            override: { tools },
+          },
+        };
+      }
       this.botLocations.set(botInfo.name, {
         container: containerName,
         user: inspect.user,
