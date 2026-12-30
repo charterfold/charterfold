@@ -1,0 +1,25 @@
+# syntax=docker/dockerfile:1
+FROM node:26-slim
+
+ENV NODE_ENV=production \
+    CHARTERFOLD_STATE_DIR=/state \
+    CHARTERFOLD_FOLD=/fold
+
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+COPY packages/core/package.json ./packages/core/package.json
+COPY packages/mcp/package.json ./packages/mcp/package.json
+
+RUN npm ci --omit=dev --workspace @charterfold/core --workspace @charterfold/mcp \
+    && npm cache clean --force \
+    && mkdir -p /fold /state \
+    && chown node:node /state
+
+COPY packages/core/src ./packages/core/src
+COPY packages/mcp/src ./packages/mcp/src
+
+USER node
+
+ENTRYPOINT ["node", "/app/packages/mcp/src/bin.ts"]
+CMD ["--stdio"]

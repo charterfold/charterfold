@@ -16,9 +16,11 @@ and manual model/prompt editing with review, backups, and history, the
 review-gated prompt agent (inspect/rewrite per bot with streaming progress,
 editable proposals, cancel/max tokens and secret-free run logs; CLI/API/console),
 watch checks with live Orca signals and dry-run/optional webhook alerts, the HTTP
-API + React console, live Orca/Docker/SSH adapters, and the official Docker
-image are live; provision templates, prompt evals, browser UI tests, and opt-in
-shared todo/memory MCP servers are next. Watch the repo or open an issue.
+API + React console, live Orca/Docker/SSH adapters, the official Docker image,
+and the official Charterfold MCP server (`@charterfold/mcp` / Docker, read-only
+tools by default with opt-in confirm-gated mutations) are live; provision
+templates, prompt evals, browser UI tests, and opt-in shared todo/memory MCP
+servers are next. Watch the repo or open an issue.
 
 - Site: <https://charterfold.dev>
 - Issues: <https://github.com/charterfold/charterfold/issues>
@@ -52,7 +54,8 @@ always-on bots**:
 
 Requires Node 26+. The repo is an npm workspace: `packages/core`
 (`@charterfold/core`) holds the spec schema, fold loader and validation;
-`packages/cli` (`charterfold`) is the CLI; `site/` is the landing/docs site.
+`packages/cli` (`charterfold`) is the CLI; `packages/mcp` (`@charterfold/mcp`)
+is the official MCP server; `site/` is the landing/docs site.
 The design brief and contracts live in [`docs/SPEC.md`](docs/SPEC.md); the
 [provisioning gap analysis](docs/PROVISIONING-GAP.md) records coverage and the
 remaining gaps for containerized bot provisioning.
@@ -187,6 +190,12 @@ docker run --rm -p 127.0.0.1:8787:8787 \
   -v charterfold-state:/state \
   ghcr.io/charterfold/charterfold:main server --fold /fold --host 0.0.0.0 --port 8787
 # open http://127.0.0.1:8787
+
+# Official MCP server over stdio (read-only tools by default; add --enable-mutations for confirm-gated writes)
+docker run -i --rm \
+  -v "$PWD/examples/localbot:/fold" \
+  -v charterfold-state:/state \
+  ghcr.io/charterfold/charterfold-mcp:main --fold /fold --state /state
 ```
 
 The `server` command serves `/api/*` and the built console; keep the published
@@ -254,9 +263,9 @@ bearer token described above and keep exposed instances behind your own
 authenticated reverse proxy.
 
 API endpoints: `GET /api/health`, `/api/models`, `/api/fold`, `/api/validate`,
-`/api/plan`, `/api/prompts`, `/api/watch`, `/api/secrets`, `/api/jobs`,
-`/api/job`, `GET /api/prompt`, `POST /api/prompt/preview`,
-`POST /api/prompt/edit`, `POST /api/prompt/rewrite`,
+`/api/history`, `/api/plan`, `/api/prompts`, `/api/watch`, `/api/secrets`,
+`/api/jobs`, `/api/job`, `GET /api/prompt`, `POST /api/prompt/preview`,
+`POST /api/prompt/edit`, `POST /api/prompt/restore`, `POST /api/prompt/rewrite`,
 `POST /api/prompt/rewrite/stream`, `POST /api/prompt/rewrite/apply`,
 `GET/POST /api/adopt`, `POST /api/job/*`, `POST /api/policy`, and
 `POST /api/apply` (explicit confirmation). `/api/models` returns the live
@@ -286,6 +295,40 @@ metadata/fingerprints, and keeps the Charterfold brand tokens responsive on
 desktop and mobile widths. The published Docker image also serves the
 console/API via its `server` mode (see Docker above); browser-level console
 tests are tracked in [#16](https://github.com/charterfold/charterfold/issues/16).
+
+## MCP server
+
+The official MCP server (`packages/mcp`, `@charterfold/mcp`) exposes the same
+core domain model over the Model Context Protocol, with a published multi-arch
+Docker image `ghcr.io/charterfold/charterfold-mcp` (stdio by default, non-root,
+no secrets baked). Read-only tools cover validate/fold summary/list, effective
+model/MCP/runtime/secrets metadata, plan, models, prompt read/diff/rewrite
+preview, job list/get/preview, history, watch/status, secrets metadata and
+adoption preview. Mutating tools (apply, shared model edit, prompt edit/restore,
+rewrite apply, adopt, job create/update/delete) are omitted from `tools/list`
+unless explicitly opted in, and every call also requires `confirm: true`;
+mutations keep backups, hash-only history and secret redaction.
+
+```sh
+# Local fold mode over stdio (default); add --enable-mutations to opt into writes
+npm run mcp -- --fold examples/localbot --state /tmp/charterfold-state
+
+# Remote API mode against a running server (token from env or 0600 file, never argv)
+CHARTERFOLD_API_URL=http://127.0.0.1:8787 CHARTERFOLD_API_TOKEN=... \
+  npm run mcp
+
+# Optional Streamable HTTP transport on loopback with optional bearer auth
+npm run mcp -- --fold examples/localbot --state /tmp/charterfold-state \
+  --http-port 8790 --http-token-file /path/to/token
+```
+
+MCP client config examples (`npx` and Docker) and the tool/auth boundary are in
+[`packages/mcp/README.md`](packages/mcp/README.md). `npx @charterfold/mcp ...`
+uses the workspace package once published to npm via
+`.github/workflows/npm-publish.yml` (trusted publishing on `v*` tags; the author
+bootstraps and trusts both `@charterfold/core` and `@charterfold/mcp` first).
+The Docker image is published from `main`/`v*` tags alongside the main image,
+and new GHCR packages start private until the author flips visibility.
 
 ## Site
 
@@ -336,12 +379,14 @@ docs/SPEC.md             v0 design brief and contracts
 packages/core/           @charterfold/core — spec schema, policy, prompt diff, adapters, watch
 packages/cli/            charterfold CLI — validate, list, plan, apply, prompt, jobs, adopt, history, status, watch
 packages/server/         @charterfold/server — Node 26 JSON API + static console serving
+packages/mcp/            @charterfold/mcp — official MCP server (stdio + optional HTTP, core-backed)
 packages/console/        @charterfold/console — React + Vite console (brand tokens, responsive)
 examples/examplebot/     Fictional example fold (orca adapter spec)
 examples/localbot/       Fictional example fold for the local reference adapter
 templates/runtime/       Generic secret-free wrapper/entrypoint templates
 Dockerfile               Node 26 runtime image (non-root, /state volume default)
-.github/workflows/       CI, GHCR publish, and GitHub Pages deploy
+Dockerfile.mcp           Node 26 MCP server image (non-root, stdio default, /fold + /state)
+.github/workflows/       CI, GHCR publish (main + MCP), and GitHub Pages deploy
 site/                    React + Vite landing/docs site
   public/CNAME           GitHub Pages custom domain
   public/favicon.svg     Penpot-exported mark (unchanged)

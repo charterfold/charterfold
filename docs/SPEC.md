@@ -1125,6 +1125,72 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
   and the console corner/mobile `BrandMark` renders that exported `/favicon.svg`
   asset (never a hand-drawn inline SVG).
 
+## Official MCP server
+
+`@charterfold/mcp` (`packages/mcp`, executable `charterfold-mcp`) exposes the
+Charterfold control plane over MCP while sharing `@charterfold/core` policy,
+validation, backups, history and secret redaction with the CLI, API and console.
+A new feature is not complete until this MCP server exposes it (or records in
+this spec why it cannot/should not be exposed).
+
+- **Modes.** Local fold mode (default) reads a fold + adapter state directly
+  (`--fold`/`CHARTERFOLD_FOLD`, `--state`/`CHARTERFOLD_STATE_DIR`,
+  `--secrets-dir`/`CHARTERFOLD_SECRETS_DIR`, `--adapter`/`CHARTERFOLD_ADAPTER`,
+  `--remote-runtime-root`, optional injected runner/provider in tests). Remote
+  API mode uses `--api-url`/`CHARTERFOLD_API_URL` and talks to a running
+  `charterfold-server` over HTTP with a bearer token from
+  `CHARTERFOLD_API_TOKEN` or a `0600` file (`--token-file` /
+  `CHARTERFOLD_API_TOKEN_FILE`) — never an argv value.
+- **Transports.** stdio by default (newline-delimited JSON-RPC 2.0; responses
+  only on stdout, queue-ordered; batches and notifications supported). Optional
+  Streamable HTTP via `--http-port`/`CHARTERFOLD_MCP_HTTP_PORT` (default bind
+  `127.0.0.1`, `--http-path` default `/mcp`, stateless JSON responses, optional
+  bearer token from `CHARTERFOLD_MCP_HTTP_TOKEN` or `--http-token-file` with
+  constant-time SHA-256 digest comparison). Protocol methods: `initialize`
+  (negotiates `2025-06-18`/`2025-03-26`/`2024-11-05`), `ping`, `tools/list`,
+  `tools/call`, empty `resources/list`/`prompts/list`; unknown methods return
+  JSON-RPC `-32601`, parse errors `-32700`, invalid params `-32602`.
+- **Read-only tools.** Always enabled: `charterfold_fold`,
+  `charterfold_validate`, `charterfold_list`, `charterfold_effective`,
+  `charterfold_plan`, `charterfold_models`, `charterfold_prompt_read`,
+  `charterfold_prompt_diff`, `charterfold_prompt_rewrite_preview`,
+  `charterfold_jobs_list`, `charterfold_job_get`, `charterfold_job_preview`,
+  `charterfold_history`, `charterfold_secrets`, `charterfold_status`,
+  `charterfold_watch` (dry-run alerts only) and `charterfold_adopt_preview`.
+  Schemas are deterministic JSON Schema objects derived from the core types;
+  results are JSON text content and never include secret values, tokens, prompt
+  contents in logs/history, or raw stacks.
+- **Mutating tools are opt-in and confirm-gated.** `charterfold_apply`,
+  `charterfold_policy_edit`, `charterfold_prompt_edit`,
+  `charterfold_prompt_restore`, `charterfold_prompt_rewrite_apply`,
+  `charterfold_adopt`, `charterfold_job_create`, `charterfold_job_update` and
+  `charterfold_job_delete` are omitted from `tools/list` unless the server was
+  started with `--enable-mutations` or `CHARTERFOLD_MCP_ENABLE_MUTATIONS=1`.
+  Even then every call requires `confirm: true`; preview tools remain read-only.
+  Mutations keep the same core contract: `editSharedModel`/`editPrompt`/job CRUD
+  preflight stale hashes, back up old files under `<stateRoot>/fold-backups/`,
+  append hash-only `history.jsonl` entries, refuse arbitrary paths, and never
+  expose secrets. Adoption still requires `override: true` when replacing
+  differing files/owner resources.
+- **API additions for parity.** `GET /api/history` exposes the adapter's
+  secret-free history (or `supported: false` when unavailable), and
+  `POST /api/prompt/restore` requires `{"confirm": true, "bot": "<name>"}` plus
+  an optional state-relative `backup`; restore never touches secrets and
+  appends a `restore` history entry. `GET /api/adopt` accepts optional
+  `sharedModel`/`sharedEffort` query overrides and `POST /api/adopt` accepts
+  optional `sharedEffort` alongside `sharedModel`.
+- **Publishing and auth boundary.** The package ships an executable bin
+  (`charterfold-mcp`) and `npm-publish.yml` publishes `@charterfold/core` then
+  `@charterfold/mcp` on `v*` tags via npm trusted publishing/provenance (the
+  author must bootstrap both names and set the trust entry before the first
+  automated release); the multi-arch `ghcr.io/charterfold/charterfold-mcp`
+  image is built and attested from the same `ghcr-publish.yml` workflow on
+  `main`/`v*` tags, runs non-root, ships no secrets, and expects folds at
+  `/fold` with state at `/state`. stdio inherits
+  the launching process's trust; HTTP is loopback-first with optional bearer
+  token and no multi-user RBAC/OAuth in v0. Server-initiated SSE/push streams
+  and hosted MCP service are non-goals.
+
 ## Security model
 
 - **Self-hosted by default.** Runs on the operator's machines; no hosted control
@@ -1208,7 +1274,10 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    add-automation dialog with preview/confirm job creation
    ([#44](https://github.com/charterfold/charterfold/issues/44)); browser-level
    UI tests ([#16](https://github.com/charterfold/charterfold/issues/16))
-   are left undone.
+   are left undone. The official MCP server (`@charterfold/mcp`, stdio +
+   optional bearer-gated HTTP, read-only tools by default with opt-in
+   confirm-gated mutations and multi-arch GHCR image) is implemented
+   ([#31](https://github.com/charterfold/charterfold/issues/31)).
 6. **Later** — GitOps reconciliation, prompt evals + smoke runs, cost/budget
    alerts, Kubernetes adapter, provision templates for common bot workloads
    ([#12](https://github.com/charterfold/charterfold/issues/12)), and opt-in
@@ -1219,9 +1288,10 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    ([#30](https://github.com/charterfold/charterfold/issues/30)).
 
 CI runs typecheck, tests, and the site build on every push and PR
-([#7](https://github.com/charterfold/charterfold/issues/7)). An official
-multi-arch Docker image published to GHCR on pushes to `main` is an early
-self-hosting task ([#11](https://github.com/charterfold/charterfold/issues/11)).
+([#7](https://github.com/charterfold/charterfold/issues/7)). Official
+multi-arch Docker images for Charterfold and the MCP server are published to
+GHCR on pushes to `main`/`v*` tags ([#11](https://github.com/charterfold/charterfold/issues/11),
+[#31](https://github.com/charterfold/charterfold/issues/31)).
 
 ## What v0 leaves open
 
@@ -1230,4 +1300,5 @@ and not lost in PR prose:
 
 - [#14](https://github.com/charterfold/charterfold/issues/14) — prompt evaluation and smoke-run harness
 - [#16](https://github.com/charterfold/charterfold/issues/16) — browser-level console UI tests and screenshots
+- [#46](https://github.com/charterfold/charterfold/issues/46) — npm bootstrap/trust and GHCR visibility for `@charterfold/mcp`
 
