@@ -39,6 +39,7 @@ import {
   resolveMcpConfig,
   resolveModelPolicies,
   runWatchChecks,
+  saveMcpPresets,
   updateJob,
   writeRewriteRunLog,
 } from "@charterfold/core";
@@ -48,6 +49,7 @@ import type {
   CustomCapability,
   Fold,
   HistoryEntry,
+  McpServerEntry,
   JobMutationRequest,
   JobPatch,
   ModelCatalogInfo,
@@ -1034,9 +1036,17 @@ async function handleRequest(
   if (pathname === "/api/capabilities") {
     if (method === "GET") {
       const listed = listCapabilities(options.foldRoot);
+      const fold = tryLoadFold(options.foldRoot);
+      const capabilities = listed.capabilities.map((capability) => {
+        const usedBots = (fold?.bots ?? [])
+          .filter((bot) => (bot.spec.runtime.image?.override?.tools ?? []).includes(capability.name))
+          .map((bot) => bot.name)
+          .sort();
+        return { ...capability, usedBy: usedBots.length, usedBots };
+      });
       sendJson(res, 200, {
         ok: listed.findings.filter((finding) => finding.severity === "error").length === 0,
-        capabilities: listed.capabilities,
+        capabilities,
         findings: listed.findings,
       });
       return;
@@ -1069,6 +1079,78 @@ async function handleRequest(
       return capability;
     });
     const result = saveCapabilityCatalog(options.foldRoot, custom, {
+      stateRoot: options.stateRoot,
+    });
+    sendJson(res, 200, result);
+    return;
+  }
+
+  if (pathname === "/api/mcp-presets") {
+    if (method === "GET") {
+      const mcpFold = tryLoadFold(options.foldRoot);
+      if (mcpFold === null || !mcpFold.ok) {
+        sendJson(res, 400, {
+          ok: false,
+          error: "Fold validation failed",
+          ...(mcpFold !== null ? { findings: mcpFold.findings } : {}),
+        });
+        return;
+      }
+      const effective = resolveMcpConfig(mcpFold);
+      const presets = (mcpFold.mcpDefaults ?? []).map((preset) => {
+        const usedBots = mcpFold.bots
+          .filter((bot) =>
+            (effective.get(bot.name)?.servers ?? []).some((server) => server.name === preset.name),
+          )
+          .map((bot) => bot.name)
+          .sort();
+        return { ...preset, usedBy: usedBots.length, usedBots };
+      });
+      sendJson(res, 200, { ok: true, presets });
+      return;
+    }
+    if (method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!isRecord(body)) throw new RequestError(400, "JSON object body is required");
+    if (body.confirm !== true) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Saving MCP presets requires explicit confirmation: send {"confirm": true}',
+      });
+      return;
+    }
+    if (!Array.isArray(body.servers)) {
+      throw new RequestError(400, "servers must be a list");
+    }
+    const servers = body.servers.map((entry) => {
+      if (!isRecord(entry) || typeof entry.name !== "string") {
+        throw new RequestError(400, "each MCP preset needs a name");
+      }
+      const env: McpServerEntry["env"] = [];
+      if (Array.isArray(entry.env)) {
+        for (const envEntry of entry.env) {
+          if (!isRecord(envEntry) || typeof envEntry.key !== "string") continue;
+          if (typeof envEntry.secret === "string") {
+            env.push({ key: envEntry.key, secret: envEntry.secret });
+          } else if (typeof envEntry.value === "string") {
+            env.push({ key: envEntry.key, value: envEntry.value });
+          }
+        }
+      }
+      return {
+        name: entry.name,
+        enabled: entry.enabled !== false,
+        ...(typeof entry.command === "string" ? { command: entry.command } : {}),
+        args: Array.isArray(entry.args)
+          ? entry.args.filter((arg): arg is string => typeof arg === "string")
+          : [],
+        env,
+      } satisfies McpServerEntry;
+    });
+    const result = saveMcpPresets(options.foldRoot, servers, {
       stateRoot: options.stateRoot,
     });
     sendJson(res, 200, result);

@@ -1,6 +1,7 @@
 import type {
   CustomCapability,
   JobCreateInput,
+  McpServerEntry,
   JobMutationRequest,
   JobPatch,
   PromptSelector,
@@ -313,6 +314,13 @@ const READ_TOOLS: ToolDefinition[] = [
     mutating: false,
   },
   {
+    name: "charterfold_mcp_presets_list",
+    description:
+      "List MCP presets from mcp.yaml with command/args/env metadata (secret names only) and usage counts.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    mutating: false,
+  },
+  {
     name: "charterfold_templates_list",
     description:
       "List available workload templates (charter, optional forge/identity, capabilities, MCP defaults and secret suggestions; never secret values).",
@@ -471,6 +479,47 @@ const MUTATION_TOOLS: ToolDefinition[] = [
         confirm: CONFIRM_PROPERTY,
       },
       required: ["capabilities", "confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
+    name: "charterfold_mcp_presets_save",
+    description:
+      "Replace MCP presets in mcp.yaml. Requires confirm: true; backs up and records hash-only edit-mcp history.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        servers: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string", minLength: 1 },
+              command: { type: "string" },
+              args: { type: "array", items: { type: "string" } },
+              env: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    key: { type: "string" },
+                    secret: { type: "string" },
+                    value: { type: "string" },
+                  },
+                  required: ["key"],
+                  additionalProperties: false,
+                },
+              },
+              enabled: { type: "boolean" },
+            },
+            required: ["name"],
+            additionalProperties: false,
+          },
+        },
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["servers", "confirm"],
       additionalProperties: false,
     },
     mutating: true,
@@ -781,6 +830,32 @@ function parseCapabilitiesInput(args: Record<string, unknown>): CustomCapability
   });
 }
 
+function parseMcpPresetsInput(args: Record<string, unknown>): McpServerEntry[] {
+  if (!Array.isArray(args.servers)) throw new ToolError("servers must be a list");
+  return args.servers.map((entry) => {
+    if (!isRecord(entry) || typeof entry.name !== "string") {
+      throw new ToolError("each MCP preset needs a name");
+    }
+    const env: McpServerEntry["env"] = [];
+    if (Array.isArray(entry.env)) {
+      for (const envEntry of entry.env) {
+        if (!isRecord(envEntry) || typeof envEntry.key !== "string") continue;
+        if (typeof envEntry.secret === "string") env.push({ key: envEntry.key, secret: envEntry.secret });
+        else if (typeof envEntry.value === "string") env.push({ key: envEntry.key, value: envEntry.value });
+      }
+    }
+    return {
+      name: entry.name,
+      enabled: entry.enabled !== false,
+      ...(typeof entry.command === "string" ? { command: entry.command } : {}),
+      args: Array.isArray(entry.args)
+        ? entry.args.filter((arg): arg is string => typeof arg === "string")
+        : [],
+      env,
+    };
+  });
+}
+
 function parseProvisionInput(args: Record<string, unknown>): ProvisionBotInput {
   const name = requiredString(args, "name");
   if (!isRecord(args.charter) || typeof args.charter.content !== "string") {
@@ -960,6 +1035,8 @@ export async function executeTool(
       return backend.watch();
     case "charterfold_capabilities_list":
       return backend.capabilitiesList();
+    case "charterfold_mcp_presets_list":
+      return backend.mcpPresetsList();
     case "charterfold_templates_list":
       return backend.templatesList();
     case "charterfold_provision_preview":
@@ -984,6 +1061,8 @@ export async function executeTool(
       return backend.rewriteApply(parseProposals(args));
     case "charterfold_capabilities_save":
       return backend.capabilitiesSave(parseCapabilitiesInput(args));
+    case "charterfold_mcp_presets_save":
+      return backend.mcpPresetsSave(parseMcpPresetsInput(args));
     case "charterfold_provision_bot":
       return backend.provision(parseProvisionInput(args));
     case "charterfold_adopt": {

@@ -110,9 +110,11 @@ export {
   parseMcpServerMap,
   resolveMcpConfig,
   resolveMcpConfigForBot,
+  saveMcpPresets,
   toMcpRuntimeConfig,
   validateMcpSecrets,
 } from "./mcp.ts";
+export type { SaveMcpPresetsOptions, SaveMcpPresetsResult } from "./mcp.ts";
 export { driftFindings, hashPrompt, hashSecret, PlanError, planFold } from "./plan.ts";
 export {
   MODEL_POLICY_FILENAME,

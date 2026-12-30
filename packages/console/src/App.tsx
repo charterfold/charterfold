@@ -4,7 +4,9 @@ import BulkRewritePanel from "./BulkRewritePanel.tsx";
 import DiffView from "./DiffView.tsx";
 import NewAutomationForm from "./NewAutomationForm.tsx";
 import NewBotForm from "./NewBotForm.tsx";
-import type { CapabilityView, WorkloadTemplateView } from "./newBotForm.ts";
+import LibraryPage from "./LibraryPage.tsx";
+import type { CapabilityRow, McpPresetRow } from "./LibraryPage.tsx";
+import type { WorkloadTemplateView } from "./newBotForm.ts";
 import {
   apiFetch,
   forgetApiToken,
@@ -14,7 +16,7 @@ import {
 } from "./api.ts";
 
 type Policy = "shared" | { model: string; effort?: string };
-type View = "fleet" | "prompts" | "review";
+type View = "fleet" | "prompts" | "review" | "library";
 type EditorMode = "edit" | "diff";
 
 interface Finding {
@@ -331,7 +333,17 @@ function statusLabel(status: string): string {
   }
 }
 
-function Icon({ name }: { name: "fleet" | "prompts" | "review" | "refresh" | "close" | "chevron" }) {
+function Icon({ name }: { name: "fleet" | "prompts" | "review" | "library" | "refresh" | "close" | "chevron" }) {
+  if (name === "library") {
+    return (
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+        <rect x="2" y="2" width="5" height="5" rx="1" fill="currentColor" />
+        <rect x="9" y="2" width="5" height="5" rx="1" fill="currentColor" />
+        <rect x="2" y="9" width="5" height="5" rx="1" fill="currentColor" />
+        <rect x="9" y="9" width="5" height="5" rx="1" fill="currentColor" />
+      </svg>
+    );
+  }
   if (name === "fleet") {
     return (
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -389,7 +401,8 @@ export default function App() {
   const [watch, setWatch] = useState<WatchResponse | null>(null);
   const [secrets, setSecrets] = useState<SecretsResponse | null>(null);
   const [templates, setTemplates] = useState<WorkloadTemplateView[]>([]);
-  const [capabilities, setCapabilities] = useState<CapabilityView[]>([]);
+  const [capabilities, setCapabilities] = useState<CapabilityRow[]>([]);
+  const [mcpPresets, setMcpPresets] = useState<McpPresetRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -466,6 +479,7 @@ export default function App() {
           catalogData,
           templatesData,
           capabilitiesData,
+          presetsData,
         ] = await Promise.all([
           getJson<PlanResponse>("/api/plan"),
           getJson<PromptsResponse>("/api/prompts"),
@@ -475,9 +489,10 @@ export default function App() {
           getJson<{ ok: boolean; templates: WorkloadTemplateView[] }>("/api/templates").catch(
             () => null,
           ),
-          getJson<{ ok: boolean; capabilities: CapabilityView[] }>("/api/capabilities").catch(
+          getJson<{ ok: boolean; capabilities: CapabilityRow[] }>("/api/capabilities").catch(
             () => null,
           ),
+          getJson<{ ok: boolean; presets: McpPresetRow[] }>("/api/mcp-presets").catch(() => null),
         ]);
         setPlan(planData);
         setPrompts(promptData);
@@ -486,6 +501,7 @@ export default function App() {
         setCatalog(catalogData);
         setTemplates(templatesData?.templates ?? []);
         setCapabilities(capabilitiesData?.capabilities ?? []);
+        setMcpPresets(presetsData?.presets ?? []);
       } else {
         setPlan(null);
         setPrompts(null);
@@ -814,6 +830,10 @@ export default function App() {
       title: "Review",
       subtitle: `${planChanges} change${planChanges === 1 ? "" : "s"} ready · ${watchErrors} watch error${watchErrors === 1 ? "" : "s"}`,
     },
+    library: {
+      title: "Library",
+      subtitle: "Shared CLI tools and MCP presets · bots inherit or override",
+    },
   };
 
   const changedActions = (plan?.actions ?? []).filter((action) => action.kind !== "no-op");
@@ -866,6 +886,16 @@ export default function App() {
             {(planChanges > 0 || watchErrors > 0) && (
               <span className="nav-badge">{planChanges > 0 ? planChanges : watchErrors}</span>
             )}
+          </button>
+          <button
+            type="button"
+            className={`nav-item${view === "library" ? " active" : ""}`}
+            aria-current={view === "library" ? "page" : undefined}
+            onClick={() => setView("library")}
+          >
+            <span className="nav-icon"><Icon name="library" /></span>
+            <span>Library</span>
+            <span className="nav-count">{capabilities.length + mcpPresets.length}</span>
           </button>
         </nav>
         <div className="connection-card">
@@ -1019,6 +1049,14 @@ export default function App() {
                 ))}
               </ul>
             </section>
+          )}
+
+          {fold !== null && fold.ok && view === "library" && (
+            <LibraryPage
+              capabilities={capabilities}
+              presets={mcpPresets}
+              onReload={loadAll}
+            />
           )}
 
           {fold !== null && fold.ok && view === "fleet" && (
@@ -1988,7 +2026,6 @@ export default function App() {
             effortIds={automationEffortIds}
             templates={templates}
             capabilities={capabilities}
-            onCapabilitiesChanged={loadAll}
             onClose={() => setNewBotOpen(false)}
             onCreated={botProvisioned}
           />
@@ -2036,6 +2073,15 @@ export default function App() {
             {(planChanges > 0 || watchErrors > 0) && (
               <span className="mobile-nav-badge">{planChanges > 0 ? planChanges : watchErrors}</span>
             )}
+          </button>
+          <button
+            type="button"
+            className={view === "library" ? "active" : ""}
+            aria-current={view === "library" ? "page" : undefined}
+            onClick={() => setView("library")}
+          >
+            <span className="mobile-nav-icon"><Icon name="library" /></span>
+            <span>Library</span>
           </button>
         </nav>
       </div>

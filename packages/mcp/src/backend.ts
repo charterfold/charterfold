@@ -31,6 +31,7 @@ import {
   resolveModelPolicies,
   runWatchChecks,
   saveCapabilityCatalog,
+  saveMcpPresets,
   updateJob,
   writeRewriteRunLog,
 } from "@charterfold/core";
@@ -43,6 +44,7 @@ import type {
   JobCreateInput,
   JobMutationRequest,
   JobPatch,
+  McpServerEntry,
   ModelCatalogInfo,
   PromptDiff,
   PromptSelector,
@@ -107,6 +109,8 @@ export interface CharterfoldBackend {
   templatesList(): Promise<unknown>;
   capabilitiesList(): Promise<unknown>;
   capabilitiesSave(capabilities: CustomCapability[]): Promise<unknown>;
+  mcpPresetsList(): Promise<unknown>;
+  mcpPresetsSave(servers: McpServerEntry[]): Promise<unknown>;
   provisionPreview(input: ProvisionBotInput): Promise<unknown>;
   provision(input: ProvisionBotInput): Promise<unknown>;
   apply(): Promise<unknown>;
@@ -573,6 +577,27 @@ export class LocalBackend implements CharterfoldBackend {
     });
   }
 
+  async mcpPresetsList(): Promise<unknown> {
+    const fold = this.validFold();
+    const effective = resolveMcpConfig(fold);
+    const presets = (fold.mcpDefaults ?? []).map((preset) => {
+      const usedBots = fold.bots
+        .filter((bot) =>
+          (effective.get(bot.name)?.servers ?? []).some((server) => server.name === preset.name),
+        )
+        .map((bot) => bot.name)
+        .sort();
+      return { ...preset, usedBy: usedBots.length, usedBots };
+    });
+    return { ok: true, presets };
+  }
+
+  async mcpPresetsSave(servers: McpServerEntry[]): Promise<unknown> {
+    return saveMcpPresets(this.options.foldRoot, servers, {
+      stateRoot: this.options.stateRoot,
+    });
+  }
+
   async provisionPreview(input: ProvisionBotInput): Promise<unknown> {
     return previewProvision(this.options.foldRoot, input, {
       stateRoot: this.options.stateRoot,
@@ -867,6 +892,14 @@ export class HttpApiBackend implements CharterfoldBackend {
 
   async capabilitiesSave(capabilities: CustomCapability[]): Promise<unknown> {
     return this.request("POST", "/api/capabilities", { confirm: true, capabilities });
+  }
+
+  async mcpPresetsList(): Promise<unknown> {
+    return this.request("GET", "/api/mcp-presets");
+  }
+
+  async mcpPresetsSave(servers: McpServerEntry[]): Promise<unknown> {
+    return this.request("POST", "/api/mcp-presets", { confirm: true, servers });
   }
 
   async provisionPreview(input: ProvisionBotInput): Promise<unknown> {

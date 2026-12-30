@@ -104,6 +104,28 @@ test("provision API previews without writing, requires confirm, and never return
     assert.equal(capabilitySave.status, 200);
     assert.equal(existsSync(path.join(foldRoot, "capabilities.yaml")), true);
 
+    const presetSave = await post(server.base, "/api/mcp-presets", {
+      confirm: true,
+      servers: [
+        {
+          name: "docs",
+          enabled: true,
+          command: "npx",
+          args: ["-y", "docs-mcp"],
+          env: [{ key: "DOCS_TOKEN", secret: "docs-token" }],
+        },
+      ],
+    });
+    assert.equal(presetSave.status, 200);
+    assert.equal(existsSync(path.join(foldRoot, "mcp.yaml")), true);
+    const presets = await fetch(`${server.base}/api/mcp-presets`);
+    const presetsBody = (await presets.json()) as {
+      ok: boolean;
+      presets: Array<{ name: string; usedBy: number }>;
+    };
+    assert.equal(presetsBody.ok, true);
+    assert.equal(presetsBody.presets[0].name, "docs");
+
     const preview = await post(server.base, "/api/provision/preview", payload);
     assert.equal(preview.status, 200);
     assert.equal(preview.body.preview, true);

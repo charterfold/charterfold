@@ -813,6 +813,20 @@ POST /api/provision          -> requires {"confirm": true} + same body -> { ok, 
 MCP: charterfold_templates_list, charterfold_provision_preview (read-only) / charterfold_provision_bot (confirm-gated, opt-in)
 ```
 
+The console adds a top-level **Library** page for shared provisioning resources:
+
+- **CLI tools** tab lists built-in runtime capability profiles and custom
+  `capabilities.yaml` entries with install summary, usage counts, and add/edit/
+  remove controls for custom tools (built-ins read-only).
+- **MCP presets** tab manages `mcp.yaml` server presets: command/args, env
+  secret placeholders (secret names only, never values), default enabled state,
+  usage counts, and add/edit/duplicate/remove controls. Saving uses
+  confirm-gated `GET/POST /api/mcp-presets` and `saveMcpPresets`, with
+  `fold-backups/` backup and hash-only `edit-mcp` history. Secret references in
+  presets display as “fill on bot” placeholders; values are supplied per bot.
+- MCP exposes `charterfold_mcp_presets_list` and confirm-gated
+  `charterfold_mcp_presets_save` alongside the capability catalog tools.
+
 The console adds a **New bot** dialog from the fleet view with template picker,
 optional forge/repo/identity fields, charter, runtime/reachability/container
 fields, opt-in capability checkboxes, per-bot key rows, optional per-bot MCP

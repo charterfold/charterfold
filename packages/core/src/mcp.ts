@@ -1,3 +1,15 @@
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import { stringify as stringifyYaml } from "yaml";
+import type { HistoryEntry } from "./adapter.ts";
 import type {
   Finding,
   Fold,
@@ -9,8 +21,9 @@ import type {
   McpRuntimeServer,
   McpServerEntry,
 } from "./types.ts";
+import { hashPrompt, PlanError } from "./plan.ts";
 import { isShellFreeExecutable } from "./runtime.ts";
-import { compareText } from "./util.ts";
+import { compareText, isOutside } from "./util.ts";
 
 export const MCP_CONFIG_FILENAME = "mcp.yaml";
 
@@ -244,6 +257,114 @@ export function mcpRuntimeConfigForBot(fold: Fold, botName: string): McpRuntimeC
 
 export function mcpConfigsEqual(a?: McpRuntimeConfig, b?: McpRuntimeConfig): boolean {
   return JSON.stringify(normalizeMcpRuntimeConfig(a)) === JSON.stringify(normalizeMcpRuntimeConfig(b));
+}
+
+export interface SaveMcpPresetsOptions {
+  stateRoot: string;
+  actor?: string;
+  now?: Date;
+}
+
+export interface SaveMcpPresetsResult {
+  ok: true;
+  changed: boolean;
+  path: string;
+  servers: McpServerEntry[];
+  oldSha256: string | null;
+  newSha256: string;
+  backup?: string;
+}
+
+export function saveMcpPresets(
+  foldRootInput: string,
+  serversInput: McpServerEntry[],
+  options: SaveMcpPresetsOptions,
+): SaveMcpPresetsResult {
+  const foldRoot = path.resolve(foldRootInput);
+  const servers: Record<string, unknown> = {};
+  for (const server of [...serversInput].sort((a, b) => compareText(a.name, b.name))) {
+    if (typeof server.name !== "string") throw new PlanError("Each MCP preset needs a name");
+    const env: Record<string, unknown> = {};
+    for (const entry of server.env ?? []) {
+      if (entry.secret !== undefined) env[entry.key] = { secret: entry.secret };
+      else env[entry.key] = { value: entry.value ?? "" };
+    }
+    servers[server.name] = {
+      ...(server.command !== undefined ? { command: server.command } : {}),
+      ...(Array.isArray(server.args) && server.args.length > 0 ? { args: server.args } : {}),
+      ...(Object.keys(env).length > 0 ? { env } : {}),
+      ...(server.enabled === false ? { enabled: false } : {}),
+    };
+  }
+  const raw = {
+    apiVersion: "mcp/v1alpha1",
+    kind: "McpConfig",
+    servers,
+  };
+  const parsed = parseMcpFoldConfig(raw);
+  const errors = parsed.findings.filter((finding) => finding.severity === "error");
+  if (errors.length > 0) {
+    throw new PlanError(errors.map((finding) => finding.message).join("; "));
+  }
+  const yaml = stringifyYaml(raw, { lineWidth: 0 });
+  const content = yaml.endsWith("\n") ? yaml : `${yaml}\n`;
+  const target = path.join(foldRoot, MCP_CONFIG_FILENAME);
+  const oldContent = existsSync(target) ? readFileSync(target, "utf8") : null;
+  const oldSha256 = oldContent !== null ? hashPrompt(oldContent) : null;
+  const newSha256 = hashPrompt(content);
+  if (oldContent === content) {
+    return {
+      ok: true,
+      changed: false,
+      path: MCP_CONFIG_FILENAME,
+      servers: parsed.servers,
+      oldSha256,
+      newSha256,
+    };
+  }
+  const when = options.now ?? new Date();
+  const actor = options.actor ?? process.env.USER ?? "unknown";
+  let backup: string | undefined;
+  if (oldContent !== null) {
+    const stamp = when.toISOString().replace(/[:.]/g, "-");
+    const rel = path.posix.join("fold-backups", stamp, MCP_CONFIG_FILENAME);
+    const backupPath = path.resolve(options.stateRoot, rel);
+    if (isOutside(path.resolve(options.stateRoot), backupPath)) {
+      throw new PlanError("Backup path escapes state root");
+    }
+    mkdirSync(path.dirname(backupPath), { recursive: true, mode: 0o700 });
+    writeFileSync(backupPath, oldContent, { mode: 0o600 });
+    chmodSync(backupPath, 0o600);
+    backup = rel;
+  }
+  const temp = `${target}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(temp, content, { mode: 0o644 });
+  chmodSync(temp, 0o644);
+  renameSync(temp, target);
+  mkdirSync(options.stateRoot, { recursive: true, mode: 0o700 });
+  const historyFile = path.join(options.stateRoot, "history.jsonl");
+  const entry: HistoryEntry = {
+    timestamp: when.toISOString(),
+    actor,
+    action: "edit-mcp",
+    changedBots: [],
+    actions: [],
+    backups: backup !== undefined ? [backup] : [],
+    files: [MCP_CONFIG_FILENAME],
+    oldSha256: oldSha256 ?? undefined,
+    newSha256,
+  };
+  appendFileSync(historyFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+  chmodSync(historyFile, 0o600);
+  return {
+    ok: true,
+    changed: true,
+    path: MCP_CONFIG_FILENAME,
+    servers: parsed.servers,
+    oldSha256,
+    newSha256,
+    ...(backup !== undefined ? { backup } : {}),
+  };
 }
 
 export function validateMcpSecrets(
