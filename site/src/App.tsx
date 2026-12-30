@@ -5,25 +5,42 @@ const pillars = [
   {
     n: "01",
     title: "Provision",
-    body: "Declare a bot once. Charterfold plans and applies an isolated runtime: its container, port, state, schedules and mode-0600 secret files. No hand-built Dockerfiles per bot, no copied keys.",
+    body: "Go from a workload template to an isolated bot in one previewed flow. Pick a GitHub or Forgejo contributor, a digest emailer, or a generic scheduled bot; review the spec, charter and keys; then plan and apply a dedicated container with mode-0600 secrets.",
     points: [
-      "Declarative Bot specs + workload templates",
-      "Isolated containers + file secrets",
-      "Library: CLI tools, MCP presets, shared skills",
-      "plan → apply → verify",
+      "Workload templates + forge-neutral metadata",
+      "Isolated containers + per-bot 0600 keys",
+      "Preview → confirm → apply → verify",
     ],
   },
   {
     n: "02",
-    title: "Prompt",
-    body: "Keep every bot's charter and job prompts versioned, reviewed and aligned. Edit with diffs and rollback, or let the prompt agent inspect and propose batch rewrites — one request per bot, reviewed before apply.",
-    points: ["Versioned charters + automation prompts", "Bulk review / rewrite with approval", "One shared model policy + drift visibility"],
+    title: "Equip",
+    body: "The Library gives every bot only the tools it needs and keeps the rest out. Choose opt-in CLI capabilities, MCP presets and shared skills; grant them read-only by default and override per bot when it matters.",
+    points: [
+      "Opt-in CLI tools (git, node, curl, playwright-cli)",
+      "MCP presets with secret placeholders, never values",
+      "Shared skills with per-bot grants",
+    ],
   },
   {
     n: "03",
+    title: "Prompt",
+    body: "Keep every bot's charter and job prompts versioned, reviewed and aligned. Change one shared model policy across the flock, diff and back up every edit, or let the prompt agent propose batch rewrites for approval before anything writes.",
+    points: [
+      "Versioned charters + automation prompts",
+      "Review-gated bulk prompt agent",
+      "One shared model policy + explicit exceptions",
+    ],
+  },
+  {
+    n: "04",
     title: "Watch",
-    body: "Know when a bot stops being healthy before its work silently rots. Charterfold watches the things generic uptime checks miss: liveness, stale dispatched runs, key/model mismatches, prompt drift and secret permissions — with live Orca signals and fixtures for local/Docker runs.",
-    points: ["Liveness + model catalog / key checks", "Stale runs + run history", "Charter ↔ job prompt drift alerts"],
+    body: "Know when a bot stops being healthy before its work silently rots. Charterfold watches liveness, stale runs, model/key mismatches, prompt and skill drift, container isolation and secret permissions — with live Orca signals and local/Docker fixtures.",
+    points: [
+      "Liveness + model catalog / key checks",
+      "Stale runs, prompt + skill drift",
+      "Isolation and secret-permission alerts",
+    ],
   },
 ];
 
@@ -111,12 +128,13 @@ export default function App() {
           <div className="hero-copy">
             <p className="eyebrow">Self-hosted bot operations</p>
             <h1>
-              Provision, prompt, and watch your <em>bot flock</em>.
+              Give every bot its own container, keys, and <em>guardrails</em>.
             </h1>
             <p className="lede">
-              Charterfold is a self-hosted control plane for always-on agent bots. Declare a bot once,
-              give it its own container and secrets, keep its prompts and model policy under review, and
-              know when its runs drift or stall — without handing your keys to a SaaS.
+              Charterfold is the self-hosted control plane for always-on agents: scaffold from a
+              template, opt into only the CLI tools, MCP servers, and skills a bot needs, review every
+              prompt and model change, and catch drift before runs quietly fail — without handing your
+              keys to a SaaS.
             </p>
             <div className="hero-actions">
               <a className="btn primary" href={REPO} target="_blank" rel="noreferrer">
@@ -128,7 +146,7 @@ export default function App() {
             </div>
             <div className="status-row">
               <span className="badge">Pre-alpha</span>
-              <span>Folds, adapters, Library + shared skills, templates, prompt agent, watch + token-gated console live · MIT</span>
+              <span>Templates, Library + shared skills, prompt agent, live adapters, watch + token-gated console live · MIT</span>
             </div>
           </div>
           <aside className="hero-panel" aria-label="Charterfold at a glance">
@@ -187,7 +205,7 @@ export default function App() {
         </section>
 
         <section id="pillars" className="section">
-          <p className="eyebrow">Three jobs, one plane</p>
+          <p className="eyebrow">Four jobs, one plane</p>
           <div className="pillars">
             {pillars.map((p) => (
               <article className="pillar" key={p.n}>
