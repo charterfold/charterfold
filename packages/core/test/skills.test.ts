@@ -60,10 +60,34 @@ test("saveSkillsLibrary scaffolds skill directories, grants, backups, and histor
   assert.match(text, /access: read-only/);
   assert.match(readFileSync(path.join(state, "history.jsonl"), "utf8"), /"action":"edit-skills"/);
 
+  const withContent = saveSkillsLibrary(
+    root,
+    [
+      {
+        ...skills[0],
+        content: "# book-summarizer\n\nShared skill body.\n",
+      },
+    ],
+    { stateRoot: state, actor: "tester", now: new Date("2026-12-30T12:30:00Z") },
+  );
+  assert.equal(withContent.changed, true);
+  assert.equal(
+    readFileSync(path.join(root, "skills/book-summarizer/SKILL.md"), "utf8"),
+    "# book-summarizer\n\nShared skill body.\n",
+  );
+  const updatedContent = saveSkillsLibrary(
+    root,
+    [{ ...skills[0], content: "# book-summarizer\n\nUpdated skill body.\n" }],
+    { stateRoot: state, actor: "tester", now: new Date("2026-12-30T12:45:00Z") },
+  );
+  assert.equal(updatedContent.changed, true);
+  assert.ok(updatedContent.backup?.includes("skills/book-summarizer/SKILL.md"));
+
   const loaded = loadSkillsLibrary(root);
   assert.equal(loaded.findings.length, 0);
   assert.equal(loaded.skills.length, 1);
   assert.equal(loaded.skills[0].grants[0].bot, "examplebot");
+  assert.match(loaded.skills[0].content ?? "", /Updated skill body/);
   const fold = loadFold(root);
   assert.equal(fold.ok, true);
   assert.equal(fold.skills?.[0].name, "book-summarizer");

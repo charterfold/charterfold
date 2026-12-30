@@ -619,6 +619,7 @@ export class LocalBackend implements CharterfoldBackend {
         description: skill.description ?? "",
         path: skill.path,
         grants: skill.grants,
+        ...(skill.content !== undefined ? { content: skill.content } : {}),
         ...(skill.resolvedPath !== undefined ? { resolvedPath: skill.resolvedPath } : {}),
       })),
       findings: library.findings,

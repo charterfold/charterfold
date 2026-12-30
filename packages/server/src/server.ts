@@ -1166,6 +1166,7 @@ async function handleRequest(
           description: skill.description ?? "",
           path: skill.path,
           grants: skill.grants,
+          ...(skill.content !== undefined ? { content: skill.content } : {}),
         })),
         findings: library.findings,
       });
@@ -1206,10 +1207,10 @@ async function handleRequest(
         ...(typeof entry.description === "string" && entry.description.length > 0
           ? { description: entry.description }
           : {}),
-        ...(typeof entry.path === "string" && entry.path.length > 0 ? { path: entry.path } : {}),
         path: typeof entry.path === "string" && entry.path.length > 0
           ? entry.path
           : `skills/${entry.name}`,
+        ...(typeof entry.content === "string" ? { content: entry.content } : {}),
         grants,
       };
     });

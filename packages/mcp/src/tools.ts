@@ -593,6 +593,7 @@ const MUTATION_TOOLS: ToolDefinition[] = [
             properties: {
               name: { type: "string", minLength: 1 },
               description: { type: "string" },
+              content: { type: "string", description: "SKILL.md body written for this skill" },
               path: { type: "string" },
               grants: {
                 type: "array",
@@ -989,7 +990,7 @@ function parseSkillsInput(args: Record<string, unknown>): SkillDefinition[] {
     return {
       name: entry.name,
       ...(typeof entry.description === "string" ? { description: entry.description } : {}),
-      ...(typeof entry.path === "string" && entry.path.length > 0 ? { path: entry.path } : {}),
+      ...(typeof entry.content === "string" ? { content: entry.content } : {}),
       path: typeof entry.path === "string" && entry.path.length > 0 ? entry.path : `skills/${entry.name}`,
       grants,
     };

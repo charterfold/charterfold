@@ -26,6 +26,7 @@ export interface SkillRow {
   name: string;
   description: string;
   path: string;
+  content?: string;
   grants: SkillGrantRow[];
 }
 
@@ -35,6 +36,7 @@ interface SkillModalState {
   name: string;
   description: string;
   path: string;
+  content: string;
 }
 
 interface GrantDraft {
@@ -373,7 +375,7 @@ export default function LibraryPage({
   function openAddSkill() {
     resetMessages();
     setSkillModalError(null);
-    setSkillModal({ mode: "add", originalName: null, name: "", description: "", path: "" });
+    setSkillModal({ mode: "add", originalName: null, name: "", description: "", path: "", content: "" });
   }
 
   function openEditSkill(skill: SkillRow) {
@@ -385,6 +387,7 @@ export default function LibraryPage({
       name: skill.name,
       description: skill.description,
       path: skill.path,
+      content: skill.content ?? "",
     });
   }
 
@@ -411,6 +414,7 @@ export default function LibraryPage({
             name,
             description: skillModal.description.trim(),
             path,
+            content: skillModal.content,
             grants: [],
           },
         ]
@@ -420,6 +424,7 @@ export default function LibraryPage({
                 ...entry,
                 description: skillModal.description.trim(),
                 path,
+                content: skillModal.content,
               }
             : entry,
         );
@@ -1046,8 +1051,20 @@ export default function LibraryPage({
                   }
                 />
                 <span className="muted small">
-                  Missing directories are scaffolded with a starter SKILL.md on save.
+                  Missing directories are scaffolded with a starter SKILL.md when no content is provided.
                 </span>
+              </label>
+              <label className="automation-field">
+                <span className="field-label">SKILL.md content</span>
+                <textarea
+                  aria-label="Skill content"
+                  rows={10}
+                  placeholder="# skill-name&#10;&#10;Shared instructions…"
+                  value={skillModal.content}
+                  onChange={(event) =>
+                    setSkillModal({ ...skillModal, content: event.target.value })
+                  }
+                />
               </label>
               <div className="automation-actions">
                 <button

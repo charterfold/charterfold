@@ -31,6 +31,8 @@ export interface SkillDefinition {
   description?: string;
   path: string;
   grants: SkillGrant[];
+  /** SKILL.md body. Write-only input when saving; loaded content when reading. */
+  content?: string;
   /** Absolute resolved skill directory (set by loaders). */
   resolvedPath?: string;
 }
@@ -168,6 +170,13 @@ export function parseSkillsLibrary(raw: unknown): SkillsLibrary {
         }
         const skill: SkillDefinition = { name, path: skillPath, grants };
         if (description !== undefined) skill.description = description;
+        if (entry.content !== undefined) {
+          if (typeof entry.content !== "string") {
+            error("skills.content", `${field}.content`, "content must be a string");
+          } else {
+            skill.content = entry.content;
+          }
+        }
         skills.push(skill);
       });
     }
@@ -233,7 +242,11 @@ export function loadSkillsLibrary(foldRoot: string): SkillsLibrary {
         });
         continue;
       }
-      skills.push({ ...skill, resolvedPath: resolved });
+      skills.push({
+        ...skill,
+        resolvedPath: resolved,
+        content: readFileSync(skillFile, "utf8"),
+      });
     } catch (error) {
       findings.push({
         code: "skills.path",
@@ -329,6 +342,7 @@ export function saveSkillsLibrary(
       ...(skill.path !== undefined && skill.path !== ""
         ? { path: skill.path }
         : {}),
+      ...(skill.content !== undefined ? { content: skill.content } : {}),
       grants: (skill.grants ?? []).map((grant) => ({ bot: grant.bot, access: grant.access })),
     })),
   });
@@ -337,20 +351,39 @@ export function saveSkillsLibrary(
     throw new PlanError(errors.map((finding) => finding.message).join("; "));
   }
   const createdSkillFiles: string[] = [];
-  if (options.scaffold !== false) {
-    for (const skill of parsed.skills) {
-      const dir = resolveConfinedPath(foldRoot, skill.path, `Skill "${skill.name}" path`);
-      const skillFile = path.join(dir, "SKILL.md");
-      if (!existsSync(skillFile)) {
+  const updatedSkillFiles: string[] = [];
+  const skillBackups: Array<{ relative: string; content: string }> = [];
+  const when = options.now ?? new Date();
+  const stamp = when.toISOString().replace(/[:.]/g, "-");
+  for (const skill of parsed.skills) {
+    const dir = resolveConfinedPath(foldRoot, skill.path, `Skill "${skill.name}" path`);
+    const skillFile = path.join(dir, "SKILL.md");
+    const relativeSkillFile = path.relative(foldRoot, skillFile).split(path.sep).join("/");
+    if (skill.content !== undefined) {
+      const oldContent = existsSync(skillFile) ? readFileSync(skillFile, "utf8") : null;
+      if (oldContent !== skill.content) {
+        if (oldContent !== null) {
+          skillBackups.push({ relative: relativeSkillFile, content: oldContent });
+        }
         mkdirSync(dir, { recursive: true, mode: 0o755 });
-        writeFileSync(
-          skillFile,
-          `# ${skill.name}\n\n${skill.description ?? "Shared skill bundle."}\n`,
-          { mode: 0o644 },
-        );
-        chmodSync(skillFile, 0o644);
-        createdSkillFiles.push(path.relative(foldRoot, skillFile).split(path.sep).join("/"));
+        const temp = `${skillFile}.tmp-${process.pid}-${Date.now()}`;
+        writeFileSync(temp, skill.content, { mode: 0o644 });
+        chmodSync(temp, 0o644);
+        renameSync(temp, skillFile);
+        if (oldContent === null) createdSkillFiles.push(relativeSkillFile);
+        else updatedSkillFiles.push(relativeSkillFile);
       }
+      continue;
+    }
+    if (options.scaffold !== false && !existsSync(skillFile)) {
+      mkdirSync(dir, { recursive: true, mode: 0o755 });
+      writeFileSync(
+        skillFile,
+        `# ${skill.name}\n\n${skill.description ?? "Shared skill bundle."}\n`,
+        { mode: 0o644 },
+      );
+      chmodSync(skillFile, 0o644);
+      createdSkillFiles.push(relativeSkillFile);
     }
   }
   const raw = {
@@ -371,7 +404,9 @@ export function saveSkillsLibrary(
   const oldContent = existsSync(target) ? readFileSync(target, "utf8") : null;
   const oldSha256 = oldContent !== null ? hashPrompt(oldContent) : null;
   const newSha256 = hashPrompt(content);
-  if (oldContent === content) {
+  const metadataChanged = oldContent !== content;
+  const skillFilesChanged = [...createdSkillFiles, ...updatedSkillFiles];
+  if (!metadataChanged && skillFilesChanged.length === 0) {
     return {
       ok: true,
       changed: false,
@@ -379,28 +414,31 @@ export function saveSkillsLibrary(
       skills: loadSkillsLibrary(foldRoot).skills,
       oldSha256,
       newSha256,
-      ...(createdSkillFiles.length > 0 ? { createdSkillFiles } : {}),
     };
   }
-  const when = options.now ?? new Date();
   const actor = options.actor ?? process.env.USER ?? "unknown";
-  let backup: string | undefined;
-  if (oldContent !== null) {
-    const stamp = when.toISOString().replace(/[:.]/g, "-");
-    const rel = path.posix.join("fold-backups", stamp, SKILLS_FILENAME);
+  const backups: string[] = [];
+  const backupText = (relative: string, text: string): void => {
+    const rel = path.posix.join("fold-backups", stamp, relative);
     const backupPath = path.resolve(options.stateRoot, rel);
     if (isOutside(path.resolve(options.stateRoot), backupPath)) {
       throw new PlanError("Backup path escapes state root");
     }
     mkdirSync(path.dirname(backupPath), { recursive: true, mode: 0o700 });
-    writeFileSync(backupPath, oldContent, { mode: 0o600 });
+    writeFileSync(backupPath, text, { mode: 0o600 });
     chmodSync(backupPath, 0o600);
-    backup = rel;
+    backups.push(rel);
+  };
+  for (const skillBackup of skillBackups) {
+    backupText(skillBackup.relative, skillBackup.content);
   }
-  const temp = `${target}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(temp, content, { mode: 0o644 });
-  chmodSync(temp, 0o644);
-  renameSync(temp, target);
+  if (metadataChanged) {
+    if (oldContent !== null) backupText(SKILLS_FILENAME, oldContent);
+    const temp = `${target}.tmp-${process.pid}-${Date.now()}`;
+    writeFileSync(temp, content, { mode: 0o644 });
+    chmodSync(temp, 0o644);
+    renameSync(temp, target);
+  }
   mkdirSync(options.stateRoot, { recursive: true, mode: 0o700 });
   const historyFile = path.join(options.stateRoot, "history.jsonl");
   const entry: HistoryEntry = {
@@ -409,8 +447,8 @@ export function saveSkillsLibrary(
     action: "edit-skills",
     changedBots: [],
     actions: [],
-    backups: backup !== undefined ? [backup] : [],
-    files: [SKILLS_FILENAME, ...createdSkillFiles],
+    backups,
+    files: [SKILLS_FILENAME, ...skillFilesChanged],
     oldSha256: oldSha256 ?? undefined,
     newSha256,
   };
@@ -423,7 +461,7 @@ export function saveSkillsLibrary(
     skills: loadSkillsLibrary(foldRoot).skills,
     oldSha256,
     newSha256,
-    ...(backup !== undefined ? { backup } : {}),
+    ...(backups[0] !== undefined ? { backup: backups[0] } : {}),
     ...(createdSkillFiles.length > 0 ? { createdSkillFiles } : {}),
   };
 }

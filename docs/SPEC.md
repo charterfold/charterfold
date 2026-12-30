@@ -878,10 +878,11 @@ Optional fold-root `skills.yaml` (`skills/v1alpha1` / `SkillsLibrary`) and
   must contain `SKILL.md`; symlink/path escapes and unknown grant bots are
   validation errors.
 - Saving via `saveSkillsLibrary`, confirm-gated `POST /api/skills`, the
-  Library Skills tab, or MCP `charterfold_skills_save` scaffolds missing skill
-  directories with a starter `SKILL.md`, backs up `skills.yaml` under
-  `fold-backups/`, and records hash-only `edit-skills` history. Removing a skill
-  from the library does not delete its files.
+  Library Skills tab, or MCP `charterfold_skills_save` accepts optional `content`
+  per skill and writes it to `SKILL.md` atomically; missing content scaffolds a
+  starter `SKILL.md`. Older `skills.yaml` and `SKILL.md` files are backed up
+  under `fold-backups/`, and hash-only `edit-skills` history records all changed
+  files. Removing a skill from the library does not delete its files.
 - Bots opt in through Library → Skills grants, the new-bot Shared skills panel,
   and the bot detail **Library access** tab. New-bot provisioning can apply
   skill grants atomically with bot creation. MCP exposes
