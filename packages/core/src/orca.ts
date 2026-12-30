@@ -1478,7 +1478,32 @@ export class OrcaAdapter implements Adapter {
               if (source?.resolvedPath === undefined) {
                 throw new PlanError(`Skill "${skill.name}" has no resolved directory`);
               }
-              const target = `/home/node/.agents/skills/${skill.name}`;
+              const skillsParent = "/home/node/.agents/skills";
+              const target = `${skillsParent}/${skill.name}`;
+              const mkdir = await this.runner.run("docker", [
+                "exec",
+                "-u",
+                user,
+                containerName,
+                "mkdir",
+                "-p",
+                skillsParent,
+              ]);
+              if (mkdir.exitCode !== 0) {
+                throw new PlanError(
+                  `Cannot create skills directory in container "${containerName}": ${firstLine(mkdir.stderr || mkdir.stdout)}`,
+                );
+              }
+              await this.runner.run("docker", [
+                "exec",
+                "-u",
+                user,
+                containerName,
+                "chmod",
+                "-R",
+                "u+w",
+                target,
+              ]);
               await this.runner.run("docker", [
                 "exec",
                 "-u",
