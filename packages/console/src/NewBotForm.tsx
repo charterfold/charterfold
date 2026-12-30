@@ -13,12 +13,14 @@ import {
   toggleCapability,
   validateNewBotDraft,
 } from "./newBotForm.ts";
+import type { SkillRow } from "./LibraryPage.tsx";
 import type {
   CapabilityView,
   McpServerDraft,
   NewBotDraft,
   SecretDraft,
   SecretUsage,
+  SkillGrantDraft,
   WorkloadTemplateView,
 } from "./newBotForm.ts";
 
@@ -69,6 +71,7 @@ interface NewBotFormProps {
   effortIds: string[];
   templates: WorkloadTemplateView[];
   capabilities: CapabilityView[];
+  skills: SkillRow[];
   onClose: () => void;
   onCreated: (bot: string, result: ProvisionResultResponse) => Promise<void> | void;
 }
@@ -91,6 +94,7 @@ export default function NewBotForm({
   effortIds,
   templates,
   capabilities,
+  skills,
   onClose,
   onCreated,
 }: NewBotFormProps) {
@@ -217,6 +221,25 @@ export default function NewBotForm({
         i === index ? { ...server, ...patch } : server,
       ),
     }));
+    setPreview(null);
+    setErrors([]);
+  }
+
+  function skillAccess(name: string): SkillGrantDraft["access"] {
+    return draft.skillGrants.find((entry) => entry.name === name)?.access ?? "none";
+  }
+
+  function updateSkillGrant(name: string, access: SkillGrantDraft["access"]) {
+    setDraft((current) => {
+      const others = current.skillGrants.filter((entry) => entry.name !== name);
+      return {
+        ...current,
+        skillGrants:
+          access === "none"
+            ? others
+            : [...others, { name, access }],
+      };
+    });
     setPreview(null);
     setErrors([]);
   }
@@ -686,6 +709,53 @@ export default function NewBotForm({
                 <p className="muted small">No capabilities available.</p>
               )}
             </fieldset>
+
+            {skills.length > 0 && (
+              <fieldset className="new-bot-keys">
+                <legend className="field-label">Shared skills (opt-in)</legend>
+                <p className="muted small">
+                  Opt in per skill. Read-only unless read-write is explicit. Manage grants later
+                  from Library → Skills or the bot’s Library access tab.
+                </p>
+                <div className="new-bot-skill-list">
+                  {skills.map((skill) => (
+                    <div key={skill.name} className="new-bot-skill-row">
+                      <label className="automation-check">
+                        <input
+                          type="checkbox"
+                          checked={skillAccess(skill.name) !== "none"}
+                          onChange={(event) =>
+                            updateSkillGrant(
+                              skill.name,
+                              event.target.checked ? "read-only" : "none",
+                            )
+                          }
+                        />
+                        <span>{skill.name}</span>
+                      </label>
+                      <select
+                        aria-label={`${skill.name} access`}
+                        disabled={skillAccess(skill.name) === "none"}
+                        value={
+                          skillAccess(skill.name) === "none"
+                            ? "read-only"
+                            : skillAccess(skill.name)
+                        }
+                        onChange={(event) =>
+                          updateSkillGrant(
+                            skill.name,
+                            event.target.value as SkillGrantDraft["access"],
+                          )
+                        }
+                      >
+                        <option value="read-only">Read-only</option>
+                        <option value="read-write">Read-write</option>
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              </fieldset>
+            )}
 
             <div className="automation-grid">
               <label className="automation-field">

@@ -2,6 +2,7 @@ import type {
   CustomCapability,
   JobCreateInput,
   McpServerEntry,
+  SkillDefinition,
   JobMutationRequest,
   JobPatch,
   PromptSelector,
@@ -113,6 +114,19 @@ function provisionInputProperties(): Record<string, unknown> {
           binding: { type: "object" },
         },
         required: ["name"],
+        additionalProperties: false,
+      },
+    },
+    skills: {
+      type: "array",
+      description: "Optional shared library skill grants for the new bot",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1 },
+          access: { type: "string", enum: ["read-only", "read-write"] },
+        },
+        required: ["name", "access"],
         additionalProperties: false,
       },
     },
@@ -321,6 +335,13 @@ const READ_TOOLS: ToolDefinition[] = [
     mutating: false,
   },
   {
+    name: "charterfold_skills_list",
+    description:
+      "List shared skills from skills.yaml with descriptions, source paths, and per-bot grants (read-only/read-write).",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    mutating: false,
+  },
+  {
     name: "charterfold_templates_list",
     description:
       "List available workload templates (charter, optional forge/identity, capabilities, MCP defaults and secret suggestions; never secret values).",
@@ -520,6 +541,45 @@ const MUTATION_TOOLS: ToolDefinition[] = [
         confirm: CONFIRM_PROPERTY,
       },
       required: ["servers", "confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
+    name: "charterfold_skills_save",
+    description:
+      "Replace the shared skills library in skills.yaml. Requires confirm: true; backs up and records hash-only edit-skills history and scaffolds missing skill directories.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        skills: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string", minLength: 1 },
+              description: { type: "string" },
+              path: { type: "string" },
+              grants: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    bot: { type: "string", minLength: 1 },
+                    access: { type: "string", enum: ["read-only", "read-write"] },
+                  },
+                  required: ["bot", "access"],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ["name"],
+            additionalProperties: false,
+          },
+        },
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["skills", "confirm"],
       additionalProperties: false,
     },
     mutating: true,
@@ -856,6 +916,30 @@ function parseMcpPresetsInput(args: Record<string, unknown>): McpServerEntry[] {
   });
 }
 
+function parseSkillsInput(args: Record<string, unknown>): SkillDefinition[] {
+  if (!Array.isArray(args.skills)) throw new ToolError("skills must be a list");
+  return args.skills.map((entry) => {
+    if (!isRecord(entry) || typeof entry.name !== "string") {
+      throw new ToolError("each skill needs a name");
+    }
+    const grants: SkillDefinition["grants"] = [];
+    if (Array.isArray(entry.grants)) {
+      for (const grant of entry.grants) {
+        if (!isRecord(grant) || typeof grant.bot !== "string") continue;
+        if (grant.access !== "read-only" && grant.access !== "read-write") continue;
+        grants.push({ bot: grant.bot, access: grant.access });
+      }
+    }
+    return {
+      name: entry.name,
+      ...(typeof entry.description === "string" ? { description: entry.description } : {}),
+      ...(typeof entry.path === "string" && entry.path.length > 0 ? { path: entry.path } : {}),
+      path: typeof entry.path === "string" && entry.path.length > 0 ? entry.path : `skills/${entry.name}`,
+      grants,
+    };
+  });
+}
+
 function parseProvisionInput(args: Record<string, unknown>): ProvisionBotInput {
   const name = requiredString(args, "name");
   if (!isRecord(args.charter) || typeof args.charter.content !== "string") {
@@ -897,6 +981,18 @@ function parseProvisionInput(args: Record<string, unknown>): ProvisionBotInput {
       ? { identity: optionalString(args, "identity") }
       : {}),
   };
+  if (args.skills !== undefined) {
+    if (!Array.isArray(args.skills)) throw new ToolError("skills must be a list");
+    input.skills = args.skills.map((entry) => {
+      if (!isRecord(entry) || typeof entry.name !== "string") {
+        throw new ToolError("each skill grant needs a name");
+      }
+      if (entry.access !== "read-only" && entry.access !== "read-write") {
+        throw new ToolError("skill grant access must be read-only or read-write");
+      }
+      return { name: entry.name, access: entry.access };
+    });
+  }
   if (args.mcp !== undefined) {
     if (!isRecord(args.mcp) || !Array.isArray(args.mcp.servers)) {
       throw new ToolError("mcp.servers must be a list");
@@ -1035,6 +1131,8 @@ export async function executeTool(
       return backend.watch();
     case "charterfold_capabilities_list":
       return backend.capabilitiesList();
+    case "charterfold_skills_list":
+      return backend.skillsList();
     case "charterfold_mcp_presets_list":
       return backend.mcpPresetsList();
     case "charterfold_templates_list":
@@ -1063,6 +1161,8 @@ export async function executeTool(
       return backend.capabilitiesSave(parseCapabilitiesInput(args));
     case "charterfold_mcp_presets_save":
       return backend.mcpPresetsSave(parseMcpPresetsInput(args));
+    case "charterfold_skills_save":
+      return backend.skillsSave(parseSkillsInput(args));
     case "charterfold_provision_bot":
       return backend.provision(parseProvisionInput(args));
     case "charterfold_adopt": {

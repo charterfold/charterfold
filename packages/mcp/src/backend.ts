@@ -16,6 +16,7 @@ import {
   listJobs,
   listWorkloadTemplates,
   loadFold,
+  loadSkillsLibrary,
   LocalAdapter,
   LocalCommandRunner,
   OrcaAdapter,
@@ -32,6 +33,7 @@ import {
   runWatchChecks,
   saveCapabilityCatalog,
   saveMcpPresets,
+  saveSkillsLibrary,
   updateJob,
   writeRewriteRunLog,
 } from "@charterfold/core";
@@ -54,6 +56,7 @@ import type {
   RewriteProvider,
   RewriteRequest,
   SecretStatusRow,
+  SkillDefinition,
 } from "@charterfold/core";
 
 export interface LocalBackendOptions {
@@ -111,6 +114,8 @@ export interface CharterfoldBackend {
   capabilitiesSave(capabilities: CustomCapability[]): Promise<unknown>;
   mcpPresetsList(): Promise<unknown>;
   mcpPresetsSave(servers: McpServerEntry[]): Promise<unknown>;
+  skillsList(): Promise<unknown>;
+  skillsSave(skills: SkillDefinition[]): Promise<unknown>;
   provisionPreview(input: ProvisionBotInput): Promise<unknown>;
   provision(input: ProvisionBotInput): Promise<unknown>;
   apply(): Promise<unknown>;
@@ -598,6 +603,27 @@ export class LocalBackend implements CharterfoldBackend {
     });
   }
 
+  async skillsList(): Promise<unknown> {
+    const library = loadSkillsLibrary(this.options.foldRoot);
+    return {
+      ok: library.findings.filter((finding) => finding.severity === "error").length === 0,
+      skills: library.skills.map((skill) => ({
+        name: skill.name,
+        description: skill.description ?? "",
+        path: skill.path,
+        grants: skill.grants,
+        ...(skill.resolvedPath !== undefined ? { resolvedPath: skill.resolvedPath } : {}),
+      })),
+      findings: library.findings,
+    };
+  }
+
+  async skillsSave(skills: SkillDefinition[]): Promise<unknown> {
+    return saveSkillsLibrary(this.options.foldRoot, skills, {
+      stateRoot: this.options.stateRoot,
+    });
+  }
+
   async provisionPreview(input: ProvisionBotInput): Promise<unknown> {
     return previewProvision(this.options.foldRoot, input, {
       stateRoot: this.options.stateRoot,
@@ -900,6 +926,14 @@ export class HttpApiBackend implements CharterfoldBackend {
 
   async mcpPresetsSave(servers: McpServerEntry[]): Promise<unknown> {
     return this.request("POST", "/api/mcp-presets", { confirm: true, servers });
+  }
+
+  async skillsList(): Promise<unknown> {
+    return this.request("GET", "/api/skills");
+  }
+
+  async skillsSave(skills: SkillDefinition[]): Promise<unknown> {
+    return this.request("POST", "/api/skills", { confirm: true, skills });
   }
 
   async provisionPreview(input: ProvisionBotInput): Promise<unknown> {

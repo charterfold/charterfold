@@ -15,6 +15,8 @@ import type { HistoryEntry } from "./adapter.ts";
 import { loadFold } from "./fold.ts";
 import { hashPrompt, hashSecret, PlanError } from "./plan.ts";
 import { parseBotSpec } from "./spec.ts";
+import { loadSkillsLibrary, saveSkillsLibrary } from "./skills.ts";
+import type { SkillAccess } from "./skills.ts";
 import type {
   BotSpec,
   Finding,
@@ -78,6 +80,8 @@ export interface ProvisionBotInput {
   mcp?: {
     servers: import("./types.ts").McpServerEntry[];
   };
+  /** Grants to existing shared library skills for the new bot. */
+  skills?: Array<{ name: string; access: SkillAccess }>;
 }
 
 export interface ProvisionOptions {
@@ -418,6 +422,26 @@ function planProvision(
     if (binding !== undefined) bindings.push(binding);
   }
 
+  if (input.skills !== undefined) {
+    if (!Array.isArray(input.skills)) throw new PlanError("skills must be a list");
+    const library = loadSkillsLibrary(foldRoot);
+    const known = new Set(library.skills.map((skill) => skill.name));
+    const seen = new Set<string>();
+    for (const grant of input.skills) {
+      if (typeof grant !== "object" || grant === null || typeof grant.name !== "string") {
+        throw new PlanError("each skill grant needs a name");
+      }
+      if (!known.has(grant.name)) {
+        throw new PlanError(`Skill "${grant.name}" is not in the skills library`);
+      }
+      if (grant.access !== "read-only" && grant.access !== "read-write") {
+        throw new PlanError("skill grant access must be read-only or read-write");
+      }
+      if (seen.has(grant.name)) throw new PlanError(`Duplicate skill grant "${grant.name}"`);
+      seen.add(grant.name);
+    }
+  }
+
   const built = buildSpec(input, promptRelative, secretNames, bindings);
   const errors = built.findings.filter((finding) => finding.severity === "error");
   if (errors.length > 0) {
@@ -561,6 +585,26 @@ export function provisionBot(
       source: secret.source,
       written: value !== undefined,
       sha256: secret.sha256,
+    });
+  }
+
+  if (input.skills !== undefined && input.skills.length > 0) {
+    const library = loadSkillsLibrary(foldRoot);
+    const updated = library.skills.map((skill) => {
+      const grant = input.skills?.find((entry) => entry.name === skill.name);
+      if (grant === undefined) return skill;
+      return {
+        ...skill,
+        grants: [
+          ...skill.grants.filter((entry) => entry.bot !== plan.bot),
+          { bot: plan.bot, access: grant.access },
+        ],
+      };
+    });
+    saveSkillsLibrary(foldRoot, updated, {
+      stateRoot: options.stateRoot,
+      actor,
+      now: when,
     });
   }
 

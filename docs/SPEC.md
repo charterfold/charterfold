@@ -837,6 +837,26 @@ fields, opt-in capability checkboxes, per-bot key rows, optional per-bot MCP
 server rows, model policy, and a review step showing the spec/charter diffs and
 secret source plan before confirming.
 
+### Shared skills library
+
+Optional fold-root `skills.yaml` (`skills/v1alpha1` / `SkillsLibrary`) and
+`skills/` directories define shared skill bundles:
+
+- Each entry has a lowercase `name`, optional `description`, optional confined
+  `path` (default `skills/<name>`), and per-bot `grants` with `access` of
+  `read-only` (default behavior) or explicit `read-write`. Skill directories
+  must contain `SKILL.md`; symlink/path escapes and unknown grant bots are
+  validation errors.
+- Saving via `saveSkillsLibrary`, confirm-gated `POST /api/skills`, the
+  Library Skills tab, or MCP `charterfold_skills_save` scaffolds missing skill
+  directories with a starter `SKILL.md`, backs up `skills.yaml` under
+  `fold-backups/`, and records hash-only `edit-skills` history. Removing a skill
+  from the library does not delete its files.
+- Bots opt in through Library → Skills grants, the new-bot Shared skills panel,
+  and the bot detail **Library access** tab. New-bot provisioning can apply
+  skill grants atomically with bot creation. MCP exposes
+  `charterfold_skills_list` / `charterfold_skills_save`.
+
 ### Fold loading
 
 `loadFold(root)` discovers `bots/*.yaml` and `bots/*.yml` sorted by filename,

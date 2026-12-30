@@ -27,6 +27,7 @@ import {
   listJobs,
   listWorkloadTemplates,
   loadFold,
+  loadSkillsLibrary,
   LocalAdapter,
   LocalCommandRunner,
   OrcaAdapter,
@@ -40,6 +41,7 @@ import {
   resolveModelPolicies,
   runWatchChecks,
   saveMcpPresets,
+  saveSkillsLibrary,
   updateJob,
   writeRewriteRunLog,
 } from "@charterfold/core";
@@ -56,6 +58,7 @@ import type {
   PromptSelector,
   RestoreResult,
   RewriteApplyProposal,
+  SkillDefinition,
   RewriteProvider,
   RewriteRequest,
   SecretStatusRow,
@@ -481,6 +484,20 @@ function provisionInputFromBody(body: Record<string, unknown>): ProvisionBotInpu
   if (typeof body.gitHost === "string" && body.gitHost.length > 0) input.gitHost = body.gitHost;
   if (typeof body.identity === "string" && body.identity.length > 0) {
     input.identity = body.identity;
+  }
+  if (body.skills !== undefined) {
+    if (!Array.isArray(body.skills)) {
+      throw new RequestError(400, "skills must be a list");
+    }
+    input.skills = body.skills.map((entry) => {
+      if (!isRecord(entry) || typeof entry.name !== "string") {
+        throw new RequestError(400, "each skill grant needs a name");
+      }
+      if (entry.access !== "read-only" && entry.access !== "read-write") {
+        throw new RequestError(400, "skill grant access must be read-only or read-write");
+      }
+      return { name: entry.name, access: entry.access };
+    });
   }
   if (body.mcp !== undefined) {
     if (!isRecord(body.mcp) || !Array.isArray(body.mcp.servers)) {
@@ -1079,6 +1096,70 @@ async function handleRequest(
       return capability;
     });
     const result = saveCapabilityCatalog(options.foldRoot, custom, {
+      stateRoot: options.stateRoot,
+    });
+    sendJson(res, 200, result);
+    return;
+  }
+
+  if (pathname === "/api/skills") {
+    if (method === "GET") {
+      const library = loadSkillsLibrary(options.foldRoot);
+      sendJson(res, 200, {
+        ok: library.findings.filter((finding) => finding.severity === "error").length === 0,
+        skills: library.skills.map((skill) => ({
+          name: skill.name,
+          description: skill.description ?? "",
+          path: skill.path,
+          grants: skill.grants,
+        })),
+        findings: library.findings,
+      });
+      return;
+    }
+    if (method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!isRecord(body)) throw new RequestError(400, "JSON object body is required");
+    if (body.confirm !== true) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Saving skills requires explicit confirmation: send {"confirm": true}',
+      });
+      return;
+    }
+    if (!Array.isArray(body.skills)) {
+      throw new RequestError(400, "skills must be a list");
+    }
+    const skills: SkillDefinition[] = body.skills.map((entry) => {
+      if (!isRecord(entry) || typeof entry.name !== "string") {
+        throw new RequestError(400, "each skill needs a name");
+      }
+      const grants: SkillDefinition["grants"] = [];
+      if (Array.isArray(entry.grants)) {
+        for (const grant of entry.grants) {
+          if (!isRecord(grant) || typeof grant.bot !== "string") continue;
+          if (grant.access !== "read-only" && grant.access !== "read-write") {
+            throw new RequestError(400, "skill grant access must be read-only or read-write");
+          }
+          grants.push({ bot: grant.bot, access: grant.access });
+        }
+      }
+      return {
+        name: entry.name,
+        ...(typeof entry.description === "string" && entry.description.length > 0
+          ? { description: entry.description }
+          : {}),
+        ...(typeof entry.path === "string" && entry.path.length > 0 ? { path: entry.path } : {}),
+        path: typeof entry.path === "string" && entry.path.length > 0
+          ? entry.path
+          : `skills/${entry.name}`,
+        grants,
+      };
+    });
+    const result = saveSkillsLibrary(options.foldRoot, skills, {
       stateRoot: options.stateRoot,
     });
     sendJson(res, 200, result);

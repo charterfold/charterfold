@@ -15,6 +15,7 @@ import {
   validateSecretsScopes,
 } from "./secrets.ts";
 import { parseBotSpec } from "./spec.ts";
+import { loadSkillsLibrary, validateSkillGrants } from "./skills.ts";
 import type {
   Finding,
   Fold,
@@ -521,6 +522,14 @@ export function loadFold(rootInput: string): Fold {
   }
   validateMcpSecrets(bots, mcpDefaults, findings);
 
+  const skillsLibrary = loadSkillsLibrary(root);
+  findings.push(...skillsLibrary.findings);
+  validateSkillGrants(
+    skillsLibrary.skills,
+    bots.map((bot) => bot.name),
+    findings,
+  );
+
   findings.sort(compareFindings);
 
   const fold: Fold = {
@@ -533,5 +542,6 @@ export function loadFold(rootInput: string): Fold {
   if (sharedModelPolicy !== undefined) fold.sharedModelPolicy = sharedModelPolicy;
   if (sharedSecrets.length > 0) fold.sharedSecrets = sharedSecrets;
   if (mcpDefaults.length > 0) fold.mcpDefaults = mcpDefaults;
+  if (skillsLibrary.skills.length > 0) fold.skills = skillsLibrary.skills;
   return fold;
 }

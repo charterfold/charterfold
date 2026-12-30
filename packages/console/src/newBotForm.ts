@@ -8,6 +8,11 @@ export interface SecretDraft {
   wrapperKind: "gh" | "git" | "gh-git";
 }
 
+export interface SkillGrantDraft {
+  name: string;
+  access: "none" | "read-only" | "read-write";
+}
+
 export interface McpServerDraft {
   name: string;
   command: string;
@@ -44,6 +49,7 @@ export interface NewBotDraft {
   effort: string;
   secrets: SecretDraft[];
   mcpServers: McpServerDraft[];
+  skillGrants: SkillGrantDraft[];
 }
 
 export interface ProvisionMcpServerPayload {
@@ -63,6 +69,7 @@ export interface ProvisionPayload {
   modelPolicy: "shared" | { model: string; effort?: string };
   charter: { content: string; path?: string };
   mcp?: { servers: ProvisionMcpServerPayload[] };
+  skills?: Array<{ name: string; access: "read-only" | "read-write" }>;
   runtime: {
     adapter: string;
     placement?: string;
@@ -289,6 +296,7 @@ export function emptyNewBotDraft(options: {
       },
     ],
     mcpServers: [],
+    skillGrants: [],
   };
 }
 
@@ -514,6 +522,13 @@ export function draftToPayload(draft: NewBotDraft): ProvisionPayload {
       };
     });
   if (mcpServers.length > 0) payload.mcp = { servers: mcpServers };
+  const selectedSkills = draft.skillGrants
+    .filter((entry) => entry.access !== "none")
+    .map((entry) => ({
+      name: entry.name,
+      access: entry.access as "read-only" | "read-write",
+    }));
+  if (selectedSkills.length > 0) payload.skills = selectedSkills;
   return payload;
 }
 

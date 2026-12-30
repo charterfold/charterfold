@@ -13,8 +13,10 @@ import test from "node:test";
 import {
   defaultCharterTemplate,
   loadFold,
+  loadSkillsLibrary,
   previewProvision,
   provisionBot,
+  saveSkillsLibrary,
   type ProvisionBotInput,
 } from "../src/index.ts";
 
@@ -239,6 +241,34 @@ test("provisionBot supports per-bot MCP selection and a neutral default charter"
   const neutral = defaultCharterTemplate({ name: "digestbot", purpose: "Send a daily digest." });
   assert.equal(neutral.includes("GitHub"), false);
   assert.match(neutral, /Send a daily digest/);
+});
+
+test("provisionBot can grant existing shared skills to the new bot", () => {
+  const { root, state, secrets } = tempFold();
+  saveSkillsLibrary(
+    root,
+    [
+      {
+        name: "book-summarizer",
+        path: "skills/book-summarizer",
+        grants: [],
+      },
+    ],
+    { stateRoot: state, scaffold: true },
+  );
+  const result = provisionBot(
+    root,
+    input({
+      name: "skillbot",
+      charter: { content: "# skillbot\n" },
+      secrets: [{ name: "skillbot-model-key", value: "x" }],
+      skills: [{ name: "book-summarizer", access: "read-write" }],
+    }),
+    { stateRoot: state, secretsDir: secrets },
+  );
+  assert.equal(result.created, true);
+  const library = loadSkillsLibrary(root);
+  assert.deepEqual(library.skills[0].grants, [{ bot: "skillbot", access: "read-write" }]);
 });
 
 test("previewProvision rejects duplicate/conflicting keys, path escapes and missing sources", () => {

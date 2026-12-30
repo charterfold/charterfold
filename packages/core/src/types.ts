@@ -210,4 +210,5 @@ export interface Fold {
   sharedModelPolicy?: SharedModelPolicy;
   sharedSecrets?: SharedSecret[];
   mcpDefaults?: McpServerEntry[];
+  skills?: import("./skills.ts").SkillDefinition[];
 }

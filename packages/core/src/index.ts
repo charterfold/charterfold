@@ -178,6 +178,24 @@ export {
   validateSecretsScopes,
 } from "./secrets.ts";
 export { parseRuntimeProvisioning } from "./runtime.ts";
+export {
+  loadSkillsLibrary,
+  parseSkillsLibrary,
+  resolveSkillsForBot,
+  saveSkillsLibrary,
+  SKILLS_DIR,
+  SKILLS_FILENAME,
+  skillPathFor,
+  validateSkillGrants,
+} from "./skills.ts";
+export type {
+  SaveSkillsOptions,
+  SaveSkillsResult,
+  SkillAccess,
+  SkillDefinition,
+  SkillGrant,
+  SkillsLibrary,
+} from "./skills.ts";
 export { parseBotSpec } from "./spec.ts";
 export {
   DEFAULT_TEMPLATES_DIR,

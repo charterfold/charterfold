@@ -104,6 +104,26 @@ test("provision API previews without writing, requires confirm, and never return
     assert.equal(capabilitySave.status, 200);
     assert.equal(existsSync(path.join(foldRoot, "capabilities.yaml")), true);
 
+    const skillSave = await post(server.base, "/api/skills", {
+      confirm: true,
+      skills: [
+        {
+          name: "book-summarizer",
+          description: "Summarize books",
+          path: "skills/book-summarizer",
+          grants: [],
+        },
+      ],
+    });
+    assert.equal(skillSave.status, 200);
+    const skillsGet = await fetch(`${server.base}/api/skills`);
+    assert.equal(skillsGet.status, 200);
+    const skillsBody = (await skillsGet.json()) as {
+      ok: boolean;
+      skills: Array<{ name: string }>;
+    };
+    assert.equal(skillsBody.skills[0].name, "book-summarizer");
+
     const presetSave = await post(server.base, "/api/mcp-presets", {
       confirm: true,
       servers: [

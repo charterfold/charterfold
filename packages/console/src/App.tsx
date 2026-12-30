@@ -5,7 +5,8 @@ import DiffView from "./DiffView.tsx";
 import NewAutomationForm from "./NewAutomationForm.tsx";
 import NewBotForm from "./NewBotForm.tsx";
 import LibraryPage from "./LibraryPage.tsx";
-import type { CapabilityRow, McpPresetRow } from "./LibraryPage.tsx";
+import BotLibraryAccess from "./BotLibraryAccess.tsx";
+import type { CapabilityRow, McpPresetRow, SkillRow } from "./LibraryPage.tsx";
 import type { WorkloadTemplateView } from "./newBotForm.ts";
 import {
   apiFetch,
@@ -403,6 +404,7 @@ export default function App() {
   const [templates, setTemplates] = useState<WorkloadTemplateView[]>([]);
   const [capabilities, setCapabilities] = useState<CapabilityRow[]>([]);
   const [mcpPresets, setMcpPresets] = useState<McpPresetRow[]>([]);
+  const [skills, setSkills] = useState<SkillRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -415,7 +417,7 @@ export default function App() {
   const [modelMessage, setModelMessage] = useState<string | null>(null);
   const [selectedBot, setSelectedBot] = useState("");
   const [detailOpen, setDetailOpen] = useState(false);
-  const [detailTab, setDetailTab] = useState<"summary" | "config">("summary");
+  const [detailTab, setDetailTab] = useState<"summary" | "config" | "library">("summary");
   const [treeFilter, setTreeFilter] = useState("");
   const [expandedBot, setExpandedBot] = useState("");
   const [treeMobileOpen, setTreeMobileOpen] = useState(false);
@@ -449,14 +451,16 @@ export default function App() {
 
   const refreshLibrary = useCallback(async () => {
     try {
-      const [capabilitiesData, presetsData] = await Promise.all([
+      const [capabilitiesData, presetsData, skillsData] = await Promise.all([
         getJson<{ ok: boolean; capabilities: CapabilityRow[] }>("/api/capabilities").catch(
           () => null,
         ),
         getJson<{ ok: boolean; presets: McpPresetRow[] }>("/api/mcp-presets").catch(() => null),
+        getJson<{ ok: boolean; skills: SkillRow[] }>("/api/skills").catch(() => null),
       ]);
       if (capabilitiesData?.ok) setCapabilities(capabilitiesData.capabilities);
       if (presetsData?.ok) setMcpPresets(presetsData.presets);
+      if (skillsData?.ok) setSkills(skillsData.skills);
     } catch {
       // Library metadata is independent; a failed refresh leaves the last known list.
     }
@@ -903,7 +907,7 @@ export default function App() {
           >
             <span className="nav-icon"><Icon name="library" /></span>
             <span>Library</span>
-            <span className="nav-count">{capabilities.length + mcpPresets.length}</span>
+            <span className="nav-count">{capabilities.length + mcpPresets.length + skills.length}</span>
           </button>
         </nav>
         <div className="connection-card">
@@ -1063,6 +1067,8 @@ export default function App() {
             <LibraryPage
               capabilities={capabilities}
               presets={mcpPresets}
+              skills={skills}
+              bots={bots.map((bot) => bot.name)}
               onReload={async () => {
                 await Promise.all([loadAll(), refreshLibrary()]);
               }}
@@ -1351,6 +1357,15 @@ export default function App() {
                         >
                           Config
                         </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={detailTab === "library"}
+                          className={detailTab === "library" ? "active" : ""}
+                          onClick={() => setDetailTab("library")}
+                        >
+                          Library access
+                        </button>
                       </div>
                       {detailTab === "summary" ? (
                         <div className="detail-body">
@@ -1439,7 +1454,7 @@ export default function App() {
                           </button>
                           <p className="muted small">Details stay on demand — the fleet stays scannable.</p>
                         </div>
-                      ) : (
+                      ) : detailTab === "config" ? (
                         <div className="detail-body">
                           {selectedBotObj.agentConfig !== undefined && (
                             <div className="config-section">
@@ -1570,6 +1585,19 @@ export default function App() {
                               ))}
                             </div>
                           )}
+                        </div>
+                      ) : (
+                        <div className="detail-body">
+                          <BotLibraryAccess
+                            botName={selectedBotObj.name}
+                            capabilityTools={selectedBotObj.runtime?.image?.override?.tools ?? []}
+                            mcpServers={selectedBotObj.mcp?.servers ?? []}
+                            secretNames={selectedBotObj.secrets}
+                            skills={skills}
+                            onSave={async () => {
+                              await refreshLibrary();
+                            }}
+                          />
                         </div>
                       )}
                     </aside>
@@ -2036,6 +2064,7 @@ export default function App() {
             effortIds={automationEffortIds}
             templates={templates}
             capabilities={capabilities}
+            skills={skills}
             onClose={() => setNewBotOpen(false)}
             onCreated={botProvisioned}
           />
