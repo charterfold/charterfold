@@ -94,6 +94,7 @@ export default function NewBotForm({
     emptyNewBotDraft({ adapter: defaultAdapter, hasSharedModel, sharedModel }),
   );
   const [templateName, setTemplateName] = useState("");
+  const [showGit, setShowGit] = useState(false);
   const [step, setStep] = useState<Step>("edit");
   const [preview, setPreview] = useState<ProvisionPreviewResponse | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
@@ -116,6 +117,33 @@ export default function NewBotForm({
     setDraft((current) => ({ ...current, ...patch }));
     setPreview(null);
     setErrors([]);
+  }
+
+  function toggleGitIntegration(checked: boolean) {
+    setShowGit(checked);
+    if (!checked) {
+      setDraft((current) => {
+        const next = { ...current, repo: "", forge: "", gitHost: "", identity: "" };
+        if (next.charterTouched) return next;
+        const containerName = next.containerNameTouched
+          ? next.containerName
+          : `${next.name.trim()}-orca`;
+        return {
+          ...next,
+          charterContent: defaultCharterText({
+            name: next.name,
+            purpose: next.purpose,
+            repo: "",
+            forge: "",
+            gitHost: "",
+            identity: "",
+            containerName,
+          }),
+        };
+      });
+      setPreview(null);
+      setErrors([]);
+    }
   }
 
   function updateName(nextName: string) {
@@ -346,6 +374,11 @@ export default function NewBotForm({
                     setTemplateName(selected);
                     const template = templates.find((entry) => entry.name === selected);
                     if (template !== undefined) {
+                      setShowGit(
+                        Boolean(
+                          template.repo ?? template.forge ?? template.gitHost ?? template.identity,
+                        ),
+                      );
                       setDraft((current) => applyTemplateToDraft(current, template));
                       setPreview(null);
                       setErrors([]);
@@ -387,49 +420,63 @@ export default function NewBotForm({
                   onChange={(event) => refreshCharter({ purpose: event.target.value })}
                 />
               </label>
-              <label className="automation-field">
-                <span className="field-label">Repo (optional)</span>
+              <label className="automation-check new-bot-git-toggle">
                 <input
-                  aria-label="Repo"
-                  placeholder="example/examplebot"
-                  value={draft.repo}
-                  onChange={(event) => refreshCharter({ repo: event.target.value })}
+                  type="checkbox"
+                  aria-label="Uses a git repository or forge"
+                  checked={showGit}
+                  onChange={(event) => toggleGitIntegration(event.target.checked)}
                 />
-              </label>
-              <label className="automation-field">
-                <span className="field-label">Forge (optional)</span>
-                <input
-                  aria-label="Forge"
-                  list="new-bot-forge-options"
-                  placeholder="github, forgejo, git…"
-                  value={draft.forge}
-                  onChange={(event) => refreshCharter({ forge: event.target.value })}
-                />
-                <datalist id="new-bot-forge-options">
-                  <option value="github" />
-                  <option value="forgejo" />
-                  <option value="git" />
-                </datalist>
-              </label>
-              <label className="automation-field">
-                <span className="field-label">Git host (optional)</span>
-                <input
-                  aria-label="Git host"
-                  placeholder="git.example.invalid"
-                  value={draft.gitHost}
-                  onChange={(event) => refreshCharter({ gitHost: event.target.value })}
-                />
-              </label>
-              <label className="automation-field">
-                <span className="field-label">Identity (optional)</span>
-                <input
-                  aria-label="Identity"
-                  placeholder="examplebot"
-                  value={draft.identity}
-                  onChange={(event) => refreshCharter({ identity: event.target.value })}
-                />
+                <span>Uses a git repository or forge (optional)</span>
               </label>
             </div>
+
+            {showGit && (
+              <div className="automation-grid">
+                <label className="automation-field">
+                  <span className="field-label">Repo (optional)</span>
+                  <input
+                    aria-label="Repo"
+                    placeholder="example/examplebot"
+                    value={draft.repo}
+                    onChange={(event) => refreshCharter({ repo: event.target.value })}
+                  />
+                </label>
+                <label className="automation-field">
+                  <span className="field-label">Forge (optional)</span>
+                  <input
+                    aria-label="Forge"
+                    list="new-bot-forge-options"
+                    placeholder="github, forgejo, git…"
+                    value={draft.forge}
+                    onChange={(event) => refreshCharter({ forge: event.target.value })}
+                  />
+                  <datalist id="new-bot-forge-options">
+                    <option value="github" />
+                    <option value="forgejo" />
+                    <option value="git" />
+                  </datalist>
+                </label>
+                <label className="automation-field">
+                  <span className="field-label">Git host (optional)</span>
+                  <input
+                    aria-label="Git host"
+                    placeholder="git.example.invalid"
+                    value={draft.gitHost}
+                    onChange={(event) => refreshCharter({ gitHost: event.target.value })}
+                  />
+                </label>
+                <label className="automation-field">
+                  <span className="field-label">Identity (optional)</span>
+                  <input
+                    aria-label="Identity"
+                    placeholder="examplebot"
+                    value={draft.identity}
+                    onChange={(event) => refreshCharter({ identity: event.target.value })}
+                  />
+                </label>
+              </div>
+            )}
 
             <label className="automation-field">
               <span className="field-label">Charter path</span>
