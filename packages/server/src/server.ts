@@ -469,6 +469,11 @@ function provisionInputFromBody(body: Record<string, unknown>): ProvisionBotInpu
   if (typeof body.githubIdentity === "string" && body.githubIdentity.length > 0) {
     input.githubIdentity = body.githubIdentity;
   }
+  if (typeof body.forge === "string" && body.forge.length > 0) input.forge = body.forge;
+  if (typeof body.gitHost === "string" && body.gitHost.length > 0) input.gitHost = body.gitHost;
+  if (typeof body.identity === "string" && body.identity.length > 0) {
+    input.identity = body.identity;
+  }
   if (body.secrets !== undefined) {
     if (!Array.isArray(body.secrets)) {
       throw new RequestError(400, "secrets must be a list");

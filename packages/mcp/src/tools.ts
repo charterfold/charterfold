@@ -51,8 +51,14 @@ function jobPatchProperties(): Record<string, unknown> {
 function provisionInputProperties(): Record<string, unknown> {
   return {
     name: { type: "string", minLength: 1, description: "New bot name (lowercase DNS label)" },
-    repo: { type: "string", description: "Repository the bot works on" },
-    githubIdentity: { type: "string", description: "GitHub identity for the bot" },
+    repo: { type: "string", description: "Repository the bot works on (optional)" },
+    githubIdentity: {
+      type: "string",
+      description: "Legacy GitHub-specific identity (prefer identity)",
+    },
+    forge: { type: "string", description: "Optional forge kind, e.g. github or forgejo" },
+    gitHost: { type: "string", description: "Optional git/forge host or URL" },
+    identity: { type: "string", description: "Generic git/forge identity (optional)" },
     modelPolicy: {
       description: '"shared" or { model, effort? }',
       oneOf: [
@@ -714,6 +720,15 @@ function parseProvisionInput(args: Record<string, unknown>): ProvisionBotInput {
     ...(optionalString(args, "repo") !== undefined ? { repo: optionalString(args, "repo") } : {}),
     ...(optionalString(args, "githubIdentity") !== undefined
       ? { githubIdentity: optionalString(args, "githubIdentity") }
+      : {}),
+    ...(optionalString(args, "forge") !== undefined
+      ? { forge: optionalString(args, "forge") }
+      : {}),
+    ...(optionalString(args, "gitHost") !== undefined
+      ? { gitHost: optionalString(args, "gitHost") }
+      : {}),
+    ...(optionalString(args, "identity") !== undefined
+      ? { identity: optionalString(args, "identity") }
       : {}),
   };
   if (Array.isArray(args.secrets)) {

@@ -133,6 +133,48 @@ test("provisionBot writes isolated bot spec, charter, 0600 secrets and hash-only
   );
 });
 
+test("provisionBot supports forge-neutral metadata without requiring GitHub", () => {
+  const { root, state, secrets } = tempFold();
+  const result = provisionBot(
+    root,
+    input({
+      name: "forgebot",
+      repo: "example/forgebot",
+      githubIdentity: undefined,
+      forge: "forgejo",
+      gitHost: "git.example.invalid",
+      identity: "forgebot",
+      charter: { content: "# forgebot\n" },
+      secrets: [],
+    }),
+    { stateRoot: state, secretsDir: secrets },
+  );
+  assert.equal(result.created, true);
+  const specText = readFileSync(path.join(root, "bots/forgebot.yaml"), "utf8");
+  assert.match(specText, /forge: forgejo/);
+  assert.match(specText, /gitHost: git\.example\.invalid/);
+  assert.match(specText, /identity: forgebot/);
+  assert.equal(specText.includes("githubIdentity"), false);
+
+  const noForge = provisionBot(
+    root,
+    input({
+      name: "noforgebot",
+      repo: undefined,
+      githubIdentity: undefined,
+      charter: { content: "# noforgebot\n" },
+      secrets: [],
+    }),
+    { stateRoot: state, secretsDir: secrets },
+  );
+  assert.equal(noForge.created, true);
+  const fold = loadFold(root);
+  assert.equal(fold.ok, true);
+  const bot = fold.bots.find((entry) => entry.name === "forgebot");
+  assert.equal(bot?.spec.metadata.identity, "forgebot");
+  assert.equal(bot?.spec.metadata.githubIdentity, undefined);
+});
+
 test("previewProvision rejects duplicate/conflicting keys, path escapes and missing sources", () => {
   const { root, state, secrets } = tempFold();
   provisionBot(root, input(), { stateRoot: state, secretsDir: secrets });

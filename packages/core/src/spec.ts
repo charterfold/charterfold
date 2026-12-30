@@ -61,6 +61,9 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
   let name = "";
   let repo: string | undefined;
   let githubIdentity: string | undefined;
+  let forge: string | undefined;
+  let gitHost: string | undefined;
+  let identity: string | undefined;
   if (!isRecord(raw.metadata)) {
     error("spec.metadata", "metadata", "metadata mapping is required");
   } else {
@@ -99,6 +102,57 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
       } else {
         githubIdentity = metadata.githubIdentity.trim();
       }
+    }
+    if (metadata.forge !== undefined) {
+      if (
+        typeof metadata.forge !== "string" ||
+        !/^[a-z0-9][a-z0-9._-]*$/.test(metadata.forge.trim())
+      ) {
+        error(
+          "spec.metadata.forge",
+          "metadata.forge",
+          "metadata.forge must be a lowercase identifier ([a-z0-9][a-z0-9._-]*)",
+        );
+      } else {
+        forge = metadata.forge.trim();
+      }
+    }
+    if (metadata.gitHost !== undefined) {
+      if (
+        typeof metadata.gitHost !== "string" ||
+        metadata.gitHost.trim() === "" ||
+        !/^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/.test(metadata.gitHost.trim())
+      ) {
+        error(
+          "spec.metadata.gitHost",
+          "metadata.gitHost",
+          "metadata.gitHost must be a safe host or URL without whitespace",
+        );
+      } else {
+        gitHost = metadata.gitHost.trim();
+      }
+    }
+    if (metadata.identity !== undefined) {
+      if (!nonEmptyString(metadata.identity)) {
+        error(
+          "spec.metadata.identity",
+          "metadata.identity",
+          "metadata.identity must be a non-empty string",
+        );
+      } else {
+        identity = metadata.identity.trim();
+      }
+    }
+    if (
+      identity !== undefined &&
+      githubIdentity !== undefined &&
+      identity !== githubIdentity
+    ) {
+      error(
+        "spec.metadata.identity-conflict",
+        "metadata.identity",
+        "metadata.identity and metadata.githubIdentity must match when both are set",
+      );
     }
   }
 
@@ -445,6 +499,9 @@ export function parseBotSpec(raw: unknown, expectedName: string): ParsedBotSpec 
   const metadata: BotSpec["metadata"] = { name };
   if (repo !== undefined) metadata.repo = repo;
   if (githubIdentity !== undefined) metadata.githubIdentity = githubIdentity;
+  if (forge !== undefined) metadata.forge = forge;
+  if (gitHost !== undefined) metadata.gitHost = gitHost;
+  if (identity !== undefined) metadata.identity = identity;
 
   const runtime: BotSpec["runtime"] = { adapter };
   if (placement !== undefined) runtime.placement = placement;

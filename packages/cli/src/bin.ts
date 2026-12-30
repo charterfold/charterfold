@@ -117,7 +117,10 @@ Options:
   --shared-effort <id>           Shared effort override for adoption (defaults to snapshot shared effort)
   --name <name>                  New bot name for provision
   --repo <owner/repo>            Repository for the new bot
-  --github-identity <id>         GitHub identity for the new bot
+  --github-identity <id>         Legacy GitHub identity for the new bot
+  --identity <id>                Generic git/forge identity for the new bot
+  --forge <kind>                 Forge kind for the new bot (e.g. github, forgejo)
+  --git-host <host>              Git/forge host or URL for the new bot
   --purpose <text>               Purpose text seeded into the charter
   --charter-file <path>          Charter content file (default: generated template)
   --charter-path <path>          Charter prompt path (default: prompts/<bot>/SOUL.md)
@@ -1211,6 +1214,9 @@ async function run(argv: string[]): Promise<number> {
         name: { type: "string" },
         repo: { type: "string" },
         "github-identity": { type: "string" },
+        identity: { type: "string" },
+        forge: { type: "string" },
+        "git-host": { type: "string" },
         purpose: { type: "string" },
         "charter-file": { type: "string" },
         "charter-path": { type: "string" },
@@ -1329,6 +1335,9 @@ async function run(argv: string[]): Promise<number> {
       ...(values["github-identity"] !== undefined
         ? { githubIdentity: values["github-identity"] }
         : {}),
+      ...(values.identity !== undefined ? { identity: values.identity } : {}),
+      ...(values.forge !== undefined ? { forge: values.forge } : {}),
+      ...(values["git-host"] !== undefined ? { gitHost: values["git-host"] } : {}),
       modelPolicy:
         values.model !== undefined
           ? {

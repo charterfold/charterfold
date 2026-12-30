@@ -135,7 +135,13 @@ export interface BotSpec {
   metadata: {
     name: string;
     repo?: string;
+    /** Legacy GitHub-specific identity; generic `identity` is preferred. */
     githubIdentity?: string;
+    /** Optional forge kind/host for git-backed bots (e.g. github, forgejo). */
+    forge?: string;
+    gitHost?: string;
+    /** Generic git/forge identity; `githubIdentity` remains a compatibility alias. */
+    identity?: string;
   };
   runtime: {
     adapter: string;

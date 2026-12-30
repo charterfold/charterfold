@@ -344,6 +344,85 @@ test("rejects a prompt path that is not a regular file", () => {
   );
 });
 
+test("accepts forge-neutral metadata and legacy GitHub identity aliases", () => {
+  const spec = (metadata: string) => `apiVersion: bots/v1alpha1
+kind: Bot
+metadata:
+${metadata}
+runtime:
+  adapter: docker
+modelPolicy: shared
+prompts:
+  charter: prompts/SOUL.md
+`;
+  withFold(
+    {
+      "bots/forgebot.yaml": spec(`  name: forgebot
+  repo: example/forgebot
+  forge: forgejo
+  gitHost: git.example.invalid
+  identity: forgebot`),
+      "bots/noforgebot.yaml": spec(`  name: noforgebot`),
+      "prompts/SOUL.md": SOUL,
+    },
+    (root) => {
+      const fold = loadFold(root);
+      assert.equal(fold.ok, true);
+      const forgeBot = fold.bots.find((bot) => bot.name === "forgebot");
+      assert.equal(forgeBot?.spec.metadata.forge, "forgejo");
+      assert.equal(forgeBot?.spec.metadata.gitHost, "git.example.invalid");
+      assert.equal(forgeBot?.spec.metadata.identity, "forgebot");
+      assert.equal(forgeBot?.spec.metadata.githubIdentity, undefined);
+      const noForge = fold.bots.find((bot) => bot.name === "noforgebot");
+      assert.equal(noForge?.spec.metadata.repo, undefined);
+      assert.equal(noForge?.spec.metadata.identity, undefined);
+    },
+  );
+  withFold(
+    {
+      "bots/examplebot.yaml": validSpec("examplebot"),
+      "prompts/SOUL.md": SOUL,
+      "prompts/daily-review.md": JOB_PROMPT,
+    },
+    (root) => {
+      const fold = loadFold(root);
+      assert.equal(fold.ok, true);
+      assert.equal(fold.bots[0].spec.metadata.githubIdentity, "examplebot");
+    },
+  );
+});
+
+test("rejects malformed forge-neutral metadata and conflicting identities", () => {
+  const spec = (metadata: string) => `apiVersion: bots/v1alpha1
+kind: Bot
+metadata:
+  name: examplebot
+${metadata}
+runtime:
+  adapter: docker
+modelPolicy: shared
+prompts:
+  charter: prompts/SOUL.md
+`;
+  withFold(
+    {
+      "bots/examplebot.yaml": spec(`  forge: "Bad Forge"
+  gitHost: "bad host"
+  githubIdentity: one
+  identity: two`),
+      "prompts/SOUL.md": SOUL,
+    },
+    (root) => {
+      const fold = loadFold(root);
+      assert.equal(fold.ok, false);
+      const codes = fold.findings.map((finding) => finding.code);
+      assert.ok(codes.includes("spec.metadata.forge"));
+      assert.ok(codes.includes("spec.metadata.gitHost"));
+      assert.ok(codes.includes("spec.metadata.identity-conflict"));
+    },
+  );
+});
+
 test("reports missing bots directory, empty bots directory, and bad YAML", () => {
   withFold({"prompts/SOUL.md": SOUL}, (root) => {
     const fold = loadFold(root);

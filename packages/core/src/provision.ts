@@ -63,7 +63,11 @@ export interface ProvisionRuntimeInput {
 export interface ProvisionBotInput {
   name: string;
   repo?: string;
+  /** Legacy alias; use `identity` for non-GitHub forges. */
   githubIdentity?: string;
+  forge?: string;
+  gitHost?: string;
+  identity?: string;
   modelPolicy: ModelPolicy;
   charter: {
     content: string;
@@ -240,6 +244,15 @@ function buildSpec(
   if (input.repo !== undefined && input.repo.trim() !== "") metadata.repo = input.repo.trim();
   if (input.githubIdentity !== undefined && input.githubIdentity.trim() !== "") {
     metadata.githubIdentity = input.githubIdentity.trim();
+  }
+  if (input.forge !== undefined && input.forge.trim() !== "") {
+    metadata.forge = input.forge.trim();
+  }
+  if (input.gitHost !== undefined && input.gitHost.trim() !== "") {
+    metadata.gitHost = input.gitHost.trim();
+  }
+  if (input.identity !== undefined && input.identity.trim() !== "") {
+    metadata.identity = input.identity.trim();
   }
 
   const raw: Record<string, unknown> = {

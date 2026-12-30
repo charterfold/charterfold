@@ -54,7 +54,14 @@ monitoring:
 - `apiVersion` must be `bots/v1alpha1`; `kind` must be `Bot`.
 - `metadata.name` is a lowercase DNS-style label (`[a-z0-9][a-z0-9-]*`) and must
   match the file stem (`bots/<name>.yaml`). Names are unique across the fold.
-- `metadata.repo` and `metadata.githubIdentity` are optional non-empty strings.
+- `metadata.repo`, `metadata.githubIdentity`, `metadata.forge`,
+  `metadata.gitHost`, and `metadata.identity` are optional. `metadata.forge` is
+  a lowercase identifier (e.g. `github`, `forgejo`), `metadata.gitHost` is a
+  safe host/URL without whitespace, and `metadata.identity` is the generic
+  git/forge identity. `metadata.githubIdentity` remains a legacy GitHub-specific
+  alias; when both `identity` and `githubIdentity` are set they must match
+  (`spec.metadata.identity-conflict`). Bots with no repo, forge, or identity at
+  all are valid.
 - `runtime.adapter` is a required non-empty identifier (`orca`, `docker`, `ssh`,
   `local`, …). `runtime.placement` is an optional non-empty string such as
   `host:worker-1`; `runtime.botName` is an optional lowercase runtime bot-folder

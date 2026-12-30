@@ -25,7 +25,7 @@ land without forcing another GitHub-shaped assumption into the next one.
 
 ## Order
 
-### 1. Identity schema (forge-neutral, backwards compatible)
+### 1. Identity schema (forge-neutral, backwards compatible) — implemented
 
 - Decide how a bot declares its git/forge context: optional generic
   forge/host/identity fields alongside the existing `metadata.repo` and
