@@ -1,0 +1,38 @@
+{
+  "name": "@charterfold/mcp",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Charterfold MCP server — inspect and operate a fold over MCP",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/charterfold/charterfold.git",
+    "directory": "packages/mcp"
+  },
+  "homepage": "https://charterfold.dev",
+  "bugs": {
+    "url": "https://github.com/charterfold/charterfold/issues"
+  },
+  "bin": {
+    "charterfold-mcp": "./src/bin.ts"
+  },
+  "main": "./src/server.ts",
+  "types": "./src/server.ts",
+  "exports": {
+    ".": "./src/server.ts"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@charterfold/core": "0.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -40,10 +40,12 @@ import type {
   Adapter,
   CommandRunner,
   Fold,
+  HistoryEntry,
   JobMutationRequest,
   JobPatch,
   ModelCatalogInfo,
   PromptSelector,
+  RestoreResult,
   RewriteApplyProposal,
   RewriteProvider,
   RewriteRequest,
@@ -547,6 +549,24 @@ function adapterSecretStatus(
   return candidate.secretStatus(fold);
 }
 
+function adapterHistory(adapter: Adapter): HistoryEntry[] | null {
+  const candidate = adapter as Adapter & { listHistory?: () => HistoryEntry[] };
+  if (typeof candidate.listHistory !== "function") return null;
+  return candidate.listHistory();
+}
+
+function adapterRestore(
+  adapter: Adapter,
+  bot: string,
+  backup?: string,
+): Promise<RestoreResult> | null {
+  const candidate = adapter as Adapter & {
+    restoreBackup?: (botName: string, backupRelative?: string) => Promise<RestoreResult>;
+  };
+  if (typeof candidate.restoreBackup !== "function") return null;
+  return candidate.restoreBackup(bot, backup);
+}
+
 async function serveConsole(
   req: IncomingMessage,
   res: ServerResponse,
@@ -638,6 +658,36 @@ async function handleRequest(
     }
     const fold = loadFold(options.foldRoot);
     sendJson(res, 200, foldPayload(fold));
+    return;
+  }
+
+  if (pathname === "/api/history") {
+    if (method !== "GET") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const fold = tryLoadFold(options.foldRoot);
+    const adapter = createAdapterForFold(fold, options);
+    if (typeof adapter === "string") {
+      sendJson(res, 400, { ok: false, error: adapter });
+      return;
+    }
+    const history = adapterHistory(adapter);
+    if (history === null) {
+      sendJson(res, 200, {
+        ok: true,
+        supported: false,
+        history: [],
+        summary: { total: 0 },
+      });
+      return;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      supported: true,
+      history,
+      summary: { total: history.length },
+    });
     return;
   }
 
@@ -777,6 +827,49 @@ async function handleRequest(
     return;
   }
 
+  if (pathname === "/api/prompt/restore") {
+    if (method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!isRecord(body)) throw new RequestError(400, "JSON object body is required");
+    if (body.confirm !== true) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Restoring a prompt requires explicit confirmation: send {"confirm": true}',
+      });
+      return;
+    }
+    if (typeof body.bot !== "string" || body.bot.length === 0) {
+      throw new RequestError(400, "bot is required");
+    }
+    if (body.backup !== undefined && typeof body.backup !== "string") {
+      throw new RequestError(400, "backup must be a string");
+    }
+    const fold = tryLoadFold(options.foldRoot);
+    const adapter = createAdapterForFold(fold, options);
+    if (typeof adapter === "string") {
+      sendJson(res, 400, { ok: false, error: adapter });
+      return;
+    }
+    const restoring = adapterRestore(
+      adapter,
+      body.bot,
+      typeof body.backup === "string" ? body.backup : undefined,
+    );
+    if (restoring === null) {
+      sendJson(res, 400, {
+        ok: false,
+        error: `adapter "${adapter.id}" does not support prompt restore`,
+      });
+      return;
+    }
+    const result = await restoring;
+    sendJson(res, 200, { ok: true, ...result });
+    return;
+  }
+
   if (
     pathname === "/api/prompt/rewrite" ||
     pathname === "/api/prompt/rewrite/stream" ||
@@ -872,7 +965,12 @@ async function handleRequest(
       return;
     }
     if (method === "GET") {
-      const report = await previewAdoptionFromAdapter(options.foldRoot, adapter);
+      const sharedModel = url.searchParams.get("sharedModel") ?? undefined;
+      const sharedEffort = url.searchParams.get("sharedEffort") ?? undefined;
+      const report = await previewAdoptionFromAdapter(options.foldRoot, adapter, {
+        ...(sharedModel !== undefined && sharedModel !== "" ? { sharedModel } : {}),
+        ...(sharedEffort !== undefined && sharedEffort !== "" ? { sharedEffort } : {}),
+      });
       sendJson(res, 200, { ok: true, preview: true, report });
       return;
     }
@@ -892,11 +990,15 @@ async function handleRequest(
     if (body.sharedModel !== undefined && typeof body.sharedModel !== "string") {
       throw new RequestError(400, "sharedModel must be a string");
     }
+    if (body.sharedEffort !== undefined && typeof body.sharedEffort !== "string") {
+      throw new RequestError(400, "sharedEffort must be a string");
+    }
     const result = await adoptFromAdapter(options.foldRoot, adapter, {
       stateRoot: options.stateRoot,
       confirm: true,
       override: body.override === true,
       ...(typeof body.sharedModel === "string" ? { sharedModel: body.sharedModel } : {}),
+      ...(typeof body.sharedEffort === "string" ? { sharedEffort: body.sharedEffort } : {}),
     });
     sendJson(res, 200, { ...result, ok: true, preview: false });
     return;

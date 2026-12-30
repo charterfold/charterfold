@@ -1,0 +1,742 @@
+import type {
+  JobCreateInput,
+  JobMutationRequest,
+  JobPatch,
+  PromptSelector,
+  RewriteApplyProposal,
+  RewriteRequest,
+} from "@charterfold/core";
+import type { CharterfoldBackend } from "./backend.ts";
+
+export class ToolError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ToolError";
+  }
+}
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  mutating: boolean;
+}
+
+const BOT_PROPERTY = { type: "string", minLength: 1, description: "Bot name" };
+const JOB_PROPERTY = { type: "string", minLength: 1, description: "Stable job name on the bot" };
+const CONFIRM_PROPERTY = {
+  type: "boolean",
+  description: "Must be true to confirm this mutation; the call is refused otherwise.",
+};
+
+function jobPatchProperties(): Record<string, unknown> {
+  return {
+    schedule: { type: ["string", "null"], description: "Cron schedule" },
+    prompt: { type: ["string", "null"], description: "Prompt path inside the fold" },
+    timezone: { type: ["string", "null"], description: "IANA timezone" },
+    agent: { type: ["string", "null"], description: "Agent id" },
+    model: { type: ["string", "null"], description: "Job model override" },
+    effort: { type: ["string", "null"], description: "Job effort override" },
+    runsIn: { type: ["string", "null"], enum: ["new", "existing", null], description: "Run mode" },
+    enabled: { type: ["boolean", "null"], description: "Enable or disable the job" },
+    precheck: {
+      type: ["object", "null"],
+      description: "Shell-free precheck { command, args?, timeoutSeconds? } or null",
+    },
+    promptContent: { type: "string", description: "Prompt file content to write" },
+  };
+}
+
+const PROMPT_TARGET_PROPERTY = {
+  type: "string",
+  enum: ["charter", "job"],
+  description: 'Prompt kind: "charter" or "job"',
+};
+
+const READ_TOOLS: ToolDefinition[] = [
+  {
+    name: "charterfold_fold",
+    description:
+      "Read the fold summary: bots, validation findings, effective model policies, jobs, MCP servers, runtime metadata and secret names (never secret values).",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    mutating: false,
+  },
+  {
+    name: "charterfold_validate",
+    description: "Validate the fold and return findings plus the error/warning/bot summary.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    mutating: false,
+  },
+  {
+    name: "charterfold_list",
+    description: "List bots with adapter, effective model policy, job names, secret names and MCP server names.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    mutating: false,
+  },
+  {
+    name: "charterfold_effective",
+    description:
+      "Read effective model, MCP, runtime, secrets-by-name and agent-config metadata for all bots or one bot.",
+    inputSchema: {
+      type: "object",
+      properties: { bot: BOT_PROPERTY },
+      additionalProperties: false,
+    },
+    mutating: false,
+  },
+  {
+    name: "charterfold_plan",
+    description: "Compute the read-only deterministic plan: what apply would change and current no-ops.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    mutating: false,
+  },
+  {
+    name: "charterfold_models",
+    description: "Read the sanitized live model catalog with supported efforts when the adapter provides one.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    mutating: false,
+  },
+  {
+    name: "charterfold_prompt_read",
+    description: "Read one desired prompt (charter or job) with its declared path and SHA-256.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: BOT_PROPERTY,
+        target: PROMPT_TARGET_PROPERTY,
+        job: JOB_PROPERTY,
+      },
+      required: ["bot", "target"],
+      additionalProperties: false,
+    },
+    mutating: false,
+  },
+  {
+    name: "charterfold_prompt_diff",
+    description: "Diff desired prompts against live runtime prompts, optionally for one bot.",
+    inputSchema: {
+      type: "object",
+      properties: { bot: BOT_PROPERTY },
+      additionalProperties: false,
+    },
+    mutating: false,
+  },
+  {
+    name: "charterfold_prompt_rewrite_preview",
+    description:
+      "Run the review-gated prompt agent in inspect or rewrite mode and return proposals/diffs without writing any prompt. Uses the configured OpenRouter provider.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        instruction: { type: "string", minLength: 1, description: "Operator instruction" },
+        mode: { type: "string", enum: ["inspect", "rewrite"], description: "Agent mode" },
+        target: { type: "string", enum: ["charter", "job", "both"], description: "Prompt scope" },
+        bots: { type: "array", items: { type: "string" }, description: "Bot names to include" },
+        jobs: { type: "array", items: { type: "string" }, description: "Job name filter" },
+        model: { type: "string", minLength: 1, description: "Explicit model policy override" },
+        effort: { type: ["string", "null"], description: "Explicit effort override or null" },
+        maxTokens: {
+          type: ["integer", "null"],
+          minimum: 1,
+          maximum: 1000000,
+          description: "Optional max output tokens",
+        },
+      },
+      required: ["instruction"],
+      additionalProperties: false,
+    },
+    mutating: false,
+  },
+  {
+    name: "charterfold_jobs_list",
+    description: "List job automations across bots, optionally filtered to one bot.",
+    inputSchema: {
+      type: "object",
+      properties: { bot: BOT_PROPERTY },
+      additionalProperties: false,
+    },
+    mutating: false,
+  },
+  {
+    name: "charterfold_job_get",
+    description: "Read one job automation by bot and stable job name.",
+    inputSchema: {
+      type: "object",
+      properties: { bot: BOT_PROPERTY, job: JOB_PROPERTY },
+      required: ["bot", "job"],
+      additionalProperties: false,
+    },
+    mutating: false,
+  },
+  {
+    name: "charterfold_job_preview",
+    description:
+      "Preview a create, update or delete job mutation without writing: returns spec/prompt diffs and hashes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["create", "update", "delete"] },
+        bot: BOT_PROPERTY,
+        job: JOB_PROPERTY,
+        ...jobPatchProperties(),
+      },
+      required: ["action", "bot", "job"],
+      additionalProperties: false,
+    },
+    mutating: false,
+  },
+  {
+    name: "charterfold_history",
+    description: "Read the secret-free change history from the adapter state (apply/restore/edit/adopt entries).",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    mutating: false,
+  },
+  {
+    name: "charterfold_secrets",
+    description:
+      "Read redacted per-bot/shared secret metadata, status and SHA-256 fingerprints only; never secret values.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    mutating: false,
+  },
+  {
+    name: "charterfold_status",
+    description: "Run deterministic watch checks and return findings plus a summary without dispatching alerts.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    mutating: false,
+  },
+  {
+    name: "charterfold_watch",
+    description:
+      "Run deterministic watch checks and include dry-run alert dispatch results (no webhook is sent).",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    mutating: false,
+  },
+  {
+    name: "charterfold_adopt_preview",
+    description:
+      "Preview adoption of the configured runtime snapshot into the fold without writing any files; returns report and proposed diffs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sharedModel: { type: "string", description: "Shared model override when absent from snapshot" },
+        sharedEffort: { type: "string", description: "Shared effort override" },
+      },
+      additionalProperties: false,
+    },
+    mutating: false,
+  },
+];
+
+const MUTATION_TOOLS: ToolDefinition[] = [
+  {
+    name: "charterfold_apply",
+    description:
+      "Apply the computed plan to the configured runtime. Requires explicit confirmation (confirm: true). Backs up old state and records history.",
+    inputSchema: {
+      type: "object",
+      properties: { confirm: CONFIRM_PROPERTY },
+      required: ["confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
+    name: "charterfold_policy_edit",
+    description:
+      "Edit model-policy.yaml shared model/effort in the fold. Requires confirm: true; backs up and records edit-model history hashes only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        model: { type: "string", minLength: 1, description: "Shared provider/model" },
+        effort: { type: ["string", "null"], description: "Shared effort, or null to clear" },
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["model", "confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
+    name: "charterfold_prompt_edit",
+    description:
+      "Edit one desired prompt selected by bot/target/job in the fold. Requires confirm: true; backs up and records edit-prompt history hashes only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: BOT_PROPERTY,
+        target: PROMPT_TARGET_PROPERTY,
+        job: JOB_PROPERTY,
+        content: { type: "string", description: "New prompt content" },
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["bot", "target", "content", "confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
+    name: "charterfold_prompt_restore",
+    description:
+      "Restore a bot's state and prompts from its backup (latest by default). Requires confirm: true; never touches secrets.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: BOT_PROPERTY,
+        backup: { type: "string", description: "Backup path relative to the adapter state root" },
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["bot", "confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
+    name: "charterfold_prompt_rewrite_apply",
+    description:
+      "Apply reviewed prompt rewrite proposals with stale-hash protection. Requires confirm: true; backs up and records edit-prompt history hashes only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        proposals: {
+          type: "array",
+          minItems: 1,
+          items: {
+            type: "object",
+            properties: {
+              bot: BOT_PROPERTY,
+              target: PROMPT_TARGET_PROPERTY,
+              job: JOB_PROPERTY,
+              proposedContent: { type: "string" },
+              oldSha256: { type: "string" },
+            },
+            required: ["bot", "target", "proposedContent"],
+            additionalProperties: false,
+          },
+        },
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["proposals", "confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
+    name: "charterfold_adopt",
+    description:
+      "Write adopted fold files from the configured runtime snapshot. Requires confirm: true; use override: true only to replace differing files or claim owner-managed resources.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        override: { type: "boolean", description: "Allow overwriting differing fold files" },
+        sharedModel: { type: "string", description: "Shared model when absent from snapshot" },
+        sharedEffort: { type: "string", description: "Shared effort override" },
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
+    name: "charterfold_job_create",
+    description:
+      "Create a job automation on a bot. Requires confirm: true; backs up and records edit-job history hashes only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...jobPatchProperties(),
+        bot: BOT_PROPERTY,
+        job: JOB_PROPERTY,
+        schedule: { type: "string", minLength: 1, description: "Cron schedule" },
+        prompt: { type: "string", minLength: 1, description: "Prompt path inside the fold" },
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["bot", "job", "schedule", "prompt", "confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
+    name: "charterfold_job_update",
+    description:
+      "Update fields of an existing job automation. Requires confirm: true; backs up and records edit-job history hashes only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: BOT_PROPERTY,
+        job: JOB_PROPERTY,
+        ...jobPatchProperties(),
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["bot", "job", "confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
+    name: "charterfold_job_delete",
+    description:
+      "Delete a job automation from a bot. Requires confirm: true; backs up and records edit-job history hashes only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: BOT_PROPERTY,
+        job: JOB_PROPERTY,
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["bot", "job", "confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+];
+
+export function listTools(enableMutations: boolean): ToolDefinition[] {
+  const tools = enableMutations ? [...READ_TOOLS, ...MUTATION_TOOLS] : [...READ_TOOLS];
+  return tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema,
+  })) as ToolDefinition[];
+}
+
+function allTools(): ToolDefinition[] {
+  return [...READ_TOOLS, ...MUTATION_TOOLS];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function argsObject(value: unknown): Record<string, unknown> {
+  if (value === undefined) return {};
+  if (!isRecord(value)) throw new ToolError("tool arguments must be an object");
+  return value;
+}
+
+function requiredString(args: Record<string, unknown>, key: string): string {
+  const value = args[key];
+  if (typeof value !== "string" || value.length === 0) {
+    throw new ToolError(`${key} must be a non-empty string`);
+  }
+  return value;
+}
+
+function optionalString(args: Record<string, unknown>, key: string): string | undefined {
+  if (!Object.prototype.hasOwnProperty.call(args, key) || args[key] === undefined) return undefined;
+  const value = args[key];
+  if (typeof value !== "string") throw new ToolError(`${key} must be a string`);
+  return value;
+}
+
+function optionalNullableString(
+  args: Record<string, unknown>,
+  key: string,
+): string | null | undefined {
+  if (!Object.prototype.hasOwnProperty.call(args, key) || args[key] === undefined) return undefined;
+  const value = args[key];
+  if (value === null || typeof value === "string") return value;
+  throw new ToolError(`${key} must be a string or null`);
+}
+
+function optionalStringArray(args: Record<string, unknown>, key: string): string[] | undefined {
+  if (!Object.prototype.hasOwnProperty.call(args, key) || args[key] === undefined) return undefined;
+  const value = args[key];
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+    throw new ToolError(`${key} must be a list of strings`);
+  }
+  return value as string[];
+}
+
+function optionalBoolean(args: Record<string, unknown>, key: string): boolean | undefined {
+  if (!Object.prototype.hasOwnProperty.call(args, key) || args[key] === undefined) return undefined;
+  const value = args[key];
+  if (typeof value !== "boolean") throw new ToolError(`${key} must be a boolean`);
+  return value;
+}
+
+function parseSelector(args: Record<string, unknown>): PromptSelector {
+  const bot = requiredString(args, "bot");
+  const target = requiredString(args, "target");
+  if (target !== "charter" && target !== "job") {
+    throw new ToolError('target must be "charter" or "job"');
+  }
+  const selector: PromptSelector = { bot, target };
+  if (target === "job") selector.job = requiredString(args, "job");
+  return selector;
+}
+
+function parseRewriteRequest(args: Record<string, unknown>): RewriteRequest {
+  const instruction = requiredString(args, "instruction");
+  if (instruction.trim().length === 0) throw new ToolError("instruction must not be blank");
+  const mode = optionalString(args, "mode");
+  if (mode !== undefined && mode !== "inspect" && mode !== "rewrite") {
+    throw new ToolError('mode must be "inspect" or "rewrite"');
+  }
+  const target = optionalString(args, "target");
+  if (target !== undefined && target !== "charter" && target !== "job" && target !== "both") {
+    throw new ToolError('target must be "charter", "job", or "both"');
+  }
+  const model = optionalString(args, "model");
+  if (model !== undefined && model.trim().length === 0) {
+    throw new ToolError("model must be a non-empty string");
+  }
+  const effort = optionalNullableString(args, "effort");
+  let maxTokens: number | null | undefined;
+  if (Object.prototype.hasOwnProperty.call(args, "maxTokens") && args.maxTokens !== undefined) {
+    const value = args.maxTokens;
+    if (value === null) {
+      maxTokens = null;
+    } else if (
+      typeof value !== "number" ||
+      !Number.isInteger(value) ||
+      value < 1 ||
+      value > 1_000_000
+    ) {
+      throw new ToolError("maxTokens must be an integer between 1 and 1000000");
+    } else {
+      maxTokens = value;
+    }
+  }
+  const bots = optionalStringArray(args, "bots");
+  const jobs = optionalStringArray(args, "jobs");
+  return {
+    instruction,
+    ...(mode !== undefined ? { mode } : {}),
+    ...(target !== undefined ? { target } : {}),
+    ...(bots !== undefined ? { bots } : {}),
+    ...(jobs !== undefined ? { jobs } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(effort !== undefined ? { effort } : {}),
+    ...(maxTokens !== undefined ? { maxTokens } : {}),
+  };
+}
+
+const JOB_PATCH_FIELDS = [
+  "schedule",
+  "prompt",
+  "timezone",
+  "agent",
+  "model",
+  "effort",
+  "runsIn",
+  "precheck",
+  "enabled",
+  "promptContent",
+] as const;
+
+function parseJobPatch(args: Record<string, unknown>): JobPatch {
+  const patch: JobPatch = {};
+  for (const field of JOB_PATCH_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(args, field)) continue;
+    const value = args[field];
+    if (field === "promptContent") {
+      if (typeof value !== "string") throw new ToolError("promptContent must be a string");
+      patch.promptContent = value;
+      continue;
+    }
+    if (field === "precheck") {
+      if (value !== null && !isRecord(value)) {
+        throw new ToolError("precheck must be an object or null");
+      }
+      (patch as Record<string, unknown>).precheck = value;
+      continue;
+    }
+    if (field === "enabled" && value !== null && typeof value !== "boolean") {
+      throw new ToolError("enabled must be a boolean or null");
+    }
+    if (field === "runsIn" && value !== null && value !== "new" && value !== "existing") {
+      throw new ToolError('runsIn must be "new", "existing", or null');
+    }
+    if (field !== "enabled" && field !== "runsIn" && value !== null && typeof value !== "string") {
+      throw new ToolError(`${field} must be a string or null`);
+    }
+    (patch as Record<string, unknown>)[field] = value;
+  }
+  return patch;
+}
+
+function parseJobRequest(
+  args: Record<string, unknown>,
+  actionInput: unknown,
+): JobMutationRequest {
+  const bot = requiredString(args, "bot");
+  const job = requiredString(args, "job");
+  if (actionInput !== "create" && actionInput !== "update" && actionInput !== "delete") {
+    throw new ToolError('action must be "create", "update", or "delete"');
+  }
+  if (actionInput === "delete") {
+    for (const field of JOB_PATCH_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(args, field)) {
+        throw new ToolError(`delete does not accept ${field}`);
+      }
+    }
+    return { action: "delete", bot, job };
+  }
+  const patch = parseJobPatch(args);
+  if (actionInput === "create") {
+    if (typeof args.schedule !== "string" || typeof args.prompt !== "string") {
+      throw new ToolError("schedule and prompt are required when creating a job");
+    }
+    return {
+      action: "create",
+      bot,
+      job,
+      ...patch,
+      schedule: args.schedule,
+      prompt: args.prompt,
+    };
+  }
+  if (Object.keys(patch).length === 0) {
+    throw new ToolError("update requires at least one job field or promptContent");
+  }
+  return { action: "update", bot, job, ...patch };
+}
+
+function parseProposals(args: Record<string, unknown>): RewriteApplyProposal[] {
+  if (!Array.isArray(args.proposals) || args.proposals.length === 0) {
+    throw new ToolError("proposals must be a non-empty list");
+  }
+  return args.proposals.map((entry) => {
+    if (!isRecord(entry)) throw new ToolError("each proposal must be an object");
+    if (typeof entry.bot !== "string" || entry.bot.length === 0) {
+      throw new ToolError("proposal bot is required");
+    }
+    if (entry.target !== "charter" && entry.target !== "job") {
+      throw new ToolError('proposal target must be "charter" or "job"');
+    }
+    if (entry.target === "job" && (typeof entry.job !== "string" || entry.job.length === 0)) {
+      throw new ToolError('proposal job is required for target "job"');
+    }
+    if (typeof entry.proposedContent !== "string") {
+      throw new ToolError("proposal proposedContent must be a string");
+    }
+    if (entry.oldSha256 !== undefined && typeof entry.oldSha256 !== "string") {
+      throw new ToolError("proposal oldSha256 must be a string");
+    }
+    return {
+      bot: entry.bot,
+      target: entry.target,
+      ...(entry.target === "job" ? { job: entry.job as string } : {}),
+      proposedContent: entry.proposedContent,
+      ...(entry.oldSha256 !== undefined ? { oldSha256: entry.oldSha256 } : {}),
+    };
+  });
+}
+
+function parseAdoptPreview(args: Record<string, unknown>): {
+  sharedModel?: string;
+  sharedEffort?: string;
+} {
+  const sharedModel = optionalString(args, "sharedModel");
+  const sharedEffort = optionalString(args, "sharedEffort");
+  return {
+    ...(sharedModel !== undefined ? { sharedModel } : {}),
+    ...(sharedEffort !== undefined ? { sharedEffort } : {}),
+  };
+}
+
+export async function executeTool(
+  name: string,
+  rawArgs: unknown,
+  backend: CharterfoldBackend,
+  options: { enableMutations: boolean },
+): Promise<unknown> {
+  const definition = allTools().find((tool) => tool.name === name);
+  if (definition === undefined) {
+    throw new ToolError(`Unknown tool: ${name}`);
+  }
+  const args = argsObject(rawArgs);
+  if (definition.mutating) {
+    if (!options.enableMutations) {
+      throw new ToolError(
+        "Mutating tools are disabled by default; start charterfold-mcp with --enable-mutations or CHARTERFOLD_MCP_ENABLE_MUTATIONS=1",
+      );
+    }
+    if (args.confirm !== true) {
+      throw new ToolError(`${name} requires explicit confirmation: pass confirm: true`);
+    }
+  }
+
+  switch (name) {
+    case "charterfold_fold":
+      return backend.fold();
+    case "charterfold_validate":
+      return backend.validate();
+    case "charterfold_list":
+      return backend.list();
+    case "charterfold_effective":
+      return backend.effective(optionalString(args, "bot"));
+    case "charterfold_plan":
+      return backend.plan();
+    case "charterfold_models":
+      return backend.models();
+    case "charterfold_prompt_read":
+      return backend.promptRead(parseSelector(args));
+    case "charterfold_prompt_diff":
+      return backend.promptDiff(optionalString(args, "bot"));
+    case "charterfold_prompt_rewrite_preview":
+      return backend.promptRewritePreview(parseRewriteRequest(args));
+    case "charterfold_jobs_list":
+      return backend.jobsList(optionalString(args, "bot"));
+    case "charterfold_job_get":
+      return backend.jobGet(requiredString(args, "bot"), requiredString(args, "job"));
+    case "charterfold_job_preview":
+      return backend.jobPreview(parseJobRequest(args, args.action));
+    case "charterfold_history":
+      return backend.history();
+    case "charterfold_secrets":
+      return backend.secrets();
+    case "charterfold_status":
+      return backend.status();
+    case "charterfold_watch":
+      return backend.watch();
+    case "charterfold_adopt_preview":
+      return backend.adoptPreview(parseAdoptPreview(args));
+    case "charterfold_apply":
+      return backend.apply();
+    case "charterfold_policy_edit": {
+      const model = requiredString(args, "model");
+      const effort = optionalNullableString(args, "effort");
+      return backend.policyEdit(model, effort);
+    }
+    case "charterfold_prompt_edit":
+      return backend.promptEdit(parseSelector(args), requiredString(args, "content"));
+    case "charterfold_prompt_restore": {
+      const bot = requiredString(args, "bot");
+      const backup = optionalString(args, "backup");
+      return backend.promptRestore(bot, backup);
+    }
+    case "charterfold_prompt_rewrite_apply":
+      return backend.rewriteApply(parseProposals(args));
+    case "charterfold_adopt": {
+      const override = optionalBoolean(args, "override");
+      return backend.adopt({
+        ...(override !== undefined ? { override } : {}),
+        ...parseAdoptPreview(args),
+      });
+    }
+    case "charterfold_job_create": {
+      const bot = requiredString(args, "bot");
+      const job = requiredString(args, "job");
+      const schedule = requiredString(args, "schedule");
+      const prompt = requiredString(args, "prompt");
+      const patch = parseJobPatch(args);
+      const input: JobCreateInput = { bot, job, schedule, prompt, ...patch };
+      return backend.jobCreate(input);
+    }
+    case "charterfold_job_update": {
+      const bot = requiredString(args, "bot");
+      const job = requiredString(args, "job");
+      const patch = parseJobPatch(args);
+      if (Object.keys(patch).length === 0) {
+        throw new ToolError("update requires at least one job field or promptContent");
+      }
+      return backend.jobUpdate(bot, job, patch);
+    }
+    case "charterfold_job_delete":
+      return backend.jobDelete(requiredString(args, "bot"), requiredString(args, "job"));
+    default:
+      throw new ToolError(`Unknown tool: ${name}`);
+  }
+}

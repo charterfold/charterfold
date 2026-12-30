@@ -22,6 +22,14 @@ message here.
 - **A public repo starts with an issue.** File or extend a GitHub issue before a
   feature or bug fix; reference it in commits/PRs (`Closes #N`). Use
   `issue-repo-check.sh charterfold charterfold --public-context` first.
+- **Every new feature includes its MCP server addition.** A new capability, API
+  route, CLI command, console workflow or adapter feature is not done until the
+  official Charterfold MCP server (`packages/mcp`, `@charterfold/mcp`) exposes it
+  with deterministic schemas derived from `@charterfold/core` — read-only tools
+  by default, and mutating tools opt-in per call with confirmation, backups,
+  history, path confinement and secret redaction matching the CLI/API. Tests and
+  docs cover the new MCP tools. If a feature genuinely cannot or should not be
+  exposed over MCP, record that decision and the reason in `docs/SPEC.md`.
 - **Secrets never enter the repo and are never printed.** Secret files stay on
   the host as `0600` files (directories `0700`). Specs reference secret paths,
   never values. Never read, log, echo or serialize a secret's contents — plan
@@ -195,12 +203,14 @@ scripts/dev.ts           Parallel API + console dev runner (`npm run dev`)
 packages/core/src/       @charterfold/core — spec schema, fold loader, validation, adapters, watch
 packages/cli/src/        charterfold CLI (Node util.parseArgs, --json output)
 packages/server/src/     @charterfold/server — Node 26 node:http JSON API + static console serving
+packages/mcp/src/        @charterfold/mcp — official MCP server (stdio + optional HTTP, core-backed)
 packages/console/src/    @charterfold/console — React + Vite console (brand tokens, responsive)
 site/                    React + Vite landing/docs site (deployed to charterfold.dev)
 examples/                Fictional sample folds used in docs and tests
 brand/                   Penpot-exported mark, social card, README banner
 Dockerfile               Node 26 runtime image (non-root node user, /state default)
-.github/workflows/       CI, GHCR publish (main/v* tags), GitHub Pages deploy
+Dockerfile.mcp           Node 26 MCP server image (non-root, stdio default, /fold + /state)
+.github/workflows/       CI, GHCR publish (main/v*: main + MCP), npm publish (v*), Pages deploy
 ```
 
 ## Decisions that bite
@@ -214,6 +224,18 @@ Dockerfile               Node 26 runtime image (non-root node user, /state defau
 - **The CLI and console speak the same domain model** from `@charterfold/core`;
   keep policy and parsing out of UI/CLI/API adapters. Console favicon is copied
   unchanged from the Penpot mark (`site/public/favicon.svg`).
+- **The MCP server is the third surface over core, alongside CLI/API/console.**
+  `packages/mcp` (`@charterfold/mcp`, `charterfold-mcp`) serves stdio by default
+  and optional Streamable HTTP (`--http-port`, loopback-first, optional bearer
+  token), with local fold mode (`--fold`/`--state`/`--secrets-dir`/adapter) and
+  remote API mode (`--api-url` + token env/`--token-file`, never argv values).
+  Read-only tools are always available; mutating tools are omitted from
+  `tools/list` unless `--enable-mutations`/`CHARTERFOLD_MCP_ENABLE_MUTATIONS=1`
+  and every call requires `confirm: true`. Mutations keep the core backups,
+  hash-only history, path confinement and secret redaction. `Dockerfile.mcp`
+  and the `ghcr-publish.yml` matrix publish `ghcr.io/charterfold/charterfold-mcp`
+  (non-root, stdio default, `/fold` + `/state`); tests use fixtures and fake
+  providers only.
 - **API is loopback-first, secret-free, and optionally token-gated.**
   `@charterfold/server` binds `127.0.0.1` by default; no
   multi-user RBAC/OAuth in v0 (non-goal). Optional bearer token comes from

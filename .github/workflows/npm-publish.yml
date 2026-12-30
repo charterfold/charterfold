@@ -1,0 +1,107 @@
+# Publish @charterfold/core and @charterfold/mcp to npm with trusted publishing
+# (OIDC) and automatic provenance. Trigger: pushing a v* tag whose version
+# matches both workspace package.json files.
+#
+# Shape: two jobs, so the OIDC token never coexists with dependency code.
+#   build   - installs deps, runs typecheck/tests, packs both tarballs. No id-token.
+#   publish - downloads the tarballs and publishes core then mcp. Has id-token,
+#             runs no install and no lifecycle scripts.
+#
+# npmjs.com trusted publishers must name THIS file (npm-publish.yml, filename
+# only), the repo, and the environment below if kept. The author must first
+# bootstrap both package names on npm and run `npm trust github` for each;
+# trusted publishing cannot create a brand-new package.
+name: npm-publish
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+# Never cancel a release half way.
+concurrency:
+  group: npm-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: latest
+          check-latest: true
+          package-manager-cache: false # never restore caches into a release build
+
+      - name: Tag must match both package.json versions
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          for pkg in packages/core packages/mcp; do
+            v="v$(node -p "require('./$pkg/package.json').version")"
+            if [ "$v" != "$REF_NAME" ]; then
+              echo "::error::tag $REF_NAME does not match $pkg version $v"
+              exit 1
+            fi
+          done
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test -w @charterfold/core
+      - run: npm test -w @charterfold/mcp
+
+      - name: Pack
+        run: |
+          mkdir -p dist-pack
+          npm pack --workspace @charterfold/core --workspace @charterfold/mcp --pack-destination dist-pack
+          ls -l dist-pack
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: npm-tarballs
+          path: dist-pack/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest # trusted publishing requires GitHub-hosted runners
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # the OIDC token npm exchanges for a one-shot publish token
+    steps:
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: latest
+          check-latest: true
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: npm must support trusted publishing (>= 11.5.1)
+        run: |
+          node -e '
+            const [a,b,c] = process.argv[1].split(".").map(Number);
+            const ok = a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1)));
+            if (!ok) { console.error(`::error::npm ${process.argv[1]} is too old for trusted publishing`); process.exit(1); }
+          ' "$(npm --version)"
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: npm-tarballs
+          path: dist-pack
+
+      - name: Publish @charterfold/core
+        run: npm publish ./dist-pack/charterfold-core-*.tgz --ignore-scripts
+
+      - name: Publish @charterfold/mcp
+        run: npm publish ./dist-pack/charterfold-mcp-*.tgz --ignore-scripts
