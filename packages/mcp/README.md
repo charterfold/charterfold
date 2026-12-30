@@ -5,6 +5,9 @@ It lets an MCP client inspect a fold and, when explicitly enabled, run
 confirm-gated mutations using the same `@charterfold/core` rules, backups,
 history and secret redaction as the CLI and HTTP API.
 
+Published packages ship compiled JavaScript under `dist/` (built by
+`npm run pack:release`); the workspace runs TypeScript sources directly.
+
 ## Run it
 
 Local fold mode (default; reads the fold and adapter state directly):

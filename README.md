@@ -368,6 +368,8 @@ uses the workspace package once published to npm via
 bootstraps and trusts both `@charterfold/core` and `@charterfold/mcp` first).
 The Docker image is published from `main`/`v*` tags alongside the main image,
 and new GHCR packages start private until the author flips visibility.
+`npm run pack:release` compiles `@charterfold/core` and `@charterfold/mcp` to
+JavaScript (`dist/`) and packs publish-ready tarballs for the release workflow.
 
 ## Site
 
