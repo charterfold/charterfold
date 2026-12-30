@@ -271,9 +271,9 @@ contents or secrets). The prompt agent (`/api/prompt/rewrite*`) supports
 inspect and rewrite modes, one provider call per bot across selected targets,
 streaming NDJSON progress/cancellation, optional `maxTokens`, and secret-free
 run logs under `<state>/rewrite-runs/` (`0600`, latest 50). Configure its
-OpenRouter key with `CHARTERFOLD_OPENROUTER_API_KEY` or
-`OPENROUTER_API_KEY` (and optional `CHARTERFOLD_OPENROUTER_ENDPOINT`), never in
-argv/fold files.
+OpenRouter key with `CHARTERFOLD_OPENROUTER_KEY_FILE` (a `0600` key file path,
+read per request) or `CHARTERFOLD_OPENROUTER_API_KEY` / `OPENROUTER_API_KEY`
+(and optional `CHARTERFOLD_OPENROUTER_ENDPOINT`), never in argv/fold files.
 The console is a focused three-view workspace: **Fleet** (compact rows, shared
 model/effort policy strip, and an on-demand detail drawer/sheet), **Prompts**
 (searchable prompt tree with a focused Edit/Diff editor and review-gated save,

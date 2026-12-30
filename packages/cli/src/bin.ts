@@ -942,10 +942,20 @@ function splitCsv(value: string | undefined): string[] | undefined {
 }
 
 function createCliRewriteProvider(): RewriteProvider | string {
-  const apiKey =
-    process.env.CHARTERFOLD_OPENROUTER_API_KEY ?? process.env.OPENROUTER_API_KEY;
+  const keyFile = process.env.CHARTERFOLD_OPENROUTER_KEY_FILE;
+  let apiKey: string | undefined;
+  if (keyFile !== undefined && keyFile.trim() !== "") {
+    try {
+      apiKey = readFileSync(keyFile, "utf8").trim();
+    } catch {
+      return "OpenRouter key file is not readable";
+    }
+    if (apiKey.length === 0) return "OpenRouter key file is empty";
+  } else {
+    apiKey = process.env.CHARTERFOLD_OPENROUTER_API_KEY ?? process.env.OPENROUTER_API_KEY;
+  }
   if (apiKey === undefined || apiKey.trim() === "") {
-    return "prompt rewrite requires CHARTERFOLD_OPENROUTER_API_KEY or OPENROUTER_API_KEY for the OpenRouter provider";
+    return "prompt rewrite requires CHARTERFOLD_OPENROUTER_KEY_FILE, CHARTERFOLD_OPENROUTER_API_KEY, or OPENROUTER_API_KEY for the OpenRouter provider";
   }
   const endpoint = process.env.CHARTERFOLD_OPENROUTER_ENDPOINT;
   return createOpenRouterRewriteProvider({

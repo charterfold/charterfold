@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import path from "node:path";
@@ -342,10 +342,20 @@ function rewriteApplyProposalsFromBody(body: Record<string, unknown>): RewriteAp
 
 function rewriteProviderForServer(options: ServerOptions): RewriteProvider | string {
   if (options.rewriteProvider !== undefined) return options.rewriteProvider;
-  const apiKey =
-    process.env.CHARTERFOLD_OPENROUTER_API_KEY ?? process.env.OPENROUTER_API_KEY;
+  const keyFile = process.env.CHARTERFOLD_OPENROUTER_KEY_FILE;
+  let apiKey: string | undefined;
+  if (keyFile !== undefined && keyFile.trim() !== "") {
+    try {
+      apiKey = readFileSync(keyFile, "utf8").trim();
+    } catch {
+      return "OpenRouter key file is not readable";
+    }
+    if (apiKey.length === 0) return "OpenRouter key file is empty";
+  } else {
+    apiKey = process.env.CHARTERFOLD_OPENROUTER_API_KEY ?? process.env.OPENROUTER_API_KEY;
+  }
   if (apiKey === undefined || apiKey.trim() === "") {
-    return "rewrite provider is not configured; set CHARTERFOLD_OPENROUTER_API_KEY (or OPENROUTER_API_KEY)";
+    return "rewrite provider is not configured; set CHARTERFOLD_OPENROUTER_KEY_FILE, CHARTERFOLD_OPENROUTER_API_KEY, or OPENROUTER_API_KEY";
   }
   const endpoint =
     options.openRouterEndpoint ?? process.env.CHARTERFOLD_OPENROUTER_ENDPOINT;

@@ -1070,12 +1070,14 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
   enter the provider context — never secrets or unrelated files.
   Providers implement `RewriteProvider.complete(input, { onDelta?, signal? })`
   and return structured `{ summary, items, usage? }`; the OpenRouter provider
-  reads `CHARTERFOLD_OPENROUTER_API_KEY` (or `OPENROUTER_API_KEY`) and optional
-  `CHARTERFOLD_OPENROUTER_ENDPOINT` from the environment, never
+  reads `CHARTERFOLD_OPENROUTER_KEY_FILE` (a `0600` path read per request; takes
+  precedence) or `CHARTERFOLD_OPENROUTER_API_KEY` / `OPENROUTER_API_KEY`, plus
+  optional `CHARTERFOLD_OPENROUTER_ENDPOINT` from the environment, never
   argv/specs/logs/errors, strips an `openrouter/` model prefix for the API
   call, parses the model's JSON response (targets `charter`/`job` with job
   names echoed), streams deltas when requested, and fails clearly on
-  `finish_reason=length` truncation ("Raise Max output tokens…").
+  `finish_reason=length` truncation ("Raise Max output tokens…"). Up to three
+  bot requests run concurrently by default.
   `inspect` returns summary/issues/suggestions per target with no proposed
   content and no writes. `rewrite` returns per-target unified diffs, old/new
   SHA-256 hashes, proposed editable content, changes/summary/usage; per-bot

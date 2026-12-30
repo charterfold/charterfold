@@ -108,10 +108,12 @@ message here.
   never secrets or unrelated files. Providers implement
   `RewriteProvider.complete(input, { onDelta?, signal? })` and return structured
   `{ summary, items, usage? }`; the OpenRouter adapter reads
+  `CHARTERFOLD_OPENROUTER_KEY_FILE` (a `0600` path read per request) or
   `CHARTERFOLD_OPENROUTER_API_KEY`/`OPENROUTER_API_KEY` (and optional
   `CHARTERFOLD_OPENROUTER_ENDPOINT`) from env only — never argv/specs/logs/
   errors, strips an `openrouter/` prefix, reports `finish_reason=length`
-  truncation, and supports cancellation. Proposals are unified diffs with
+  truncation, supports cancellation, and runs up to three bot requests
+  concurrently. Proposals are unified diffs with
   old/new SHA-256; nothing writes until explicit confirm. Apply rejects stale
   `oldSha256` before writing any prompt, backs up under `fold-backups/`, and
   records `edit-prompt` history with hashes only. Run logs under

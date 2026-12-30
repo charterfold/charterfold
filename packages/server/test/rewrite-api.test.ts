@@ -9,6 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -327,6 +328,82 @@ test("rewrite API validates mode, maxTokens, provider configuration, and bearer 
     assert.equal(inspectConfirm.status, 400);
   } finally {
     await authed.close();
+    fixture.cleanup();
+  }
+});
+
+test("rewrite API reads the OpenRouter key from CHARTERFOLD_OPENROUTER_KEY_FILE per request", async () => {
+  const fixture = makeFixture();
+  const keyFile = path.join(fixture.root, "openrouter.key");
+  writeFile(fixture.root, "openrouter.key", "key-file-secret-value\n");
+  const requests: string[] = [];
+  const fakeOpenRouter = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    req.on("end", () => {
+      requests.push(String(req.headers.authorization ?? ""));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        messages?: Array<{ content?: string }>;
+      };
+      const user = body.messages?.[1]?.content ?? "";
+      const isCharter = user.includes("target: charter");
+      const content = JSON.stringify({
+        summary: "key-file run",
+        items: [
+          {
+            target: "charter",
+            summary: "ok",
+            changes: [],
+            content: isCharter ? "# Charter\nfrom key file\n" : "# Charter\n",
+          },
+        ],
+      });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => fakeOpenRouter.listen(0, "127.0.0.1", resolve));
+  const address = fakeOpenRouter.address();
+  if (address === null || typeof address === "string") throw new Error("fake provider did not bind");
+  const previousKeyFile = process.env.CHARTERFOLD_OPENROUTER_KEY_FILE;
+  const previousKey = process.env.CHARTERFOLD_OPENROUTER_API_KEY;
+  const previousOpenRouterKey = process.env.OPENROUTER_API_KEY;
+  process.env.CHARTERFOLD_OPENROUTER_KEY_FILE = keyFile;
+  delete process.env.CHARTERFOLD_OPENROUTER_API_KEY;
+  delete process.env.OPENROUTER_API_KEY;
+  const handle = await startServer({
+    foldRoot: fixture.foldRoot,
+    stateRoot: fixture.stateRoot,
+    secretsDir: fixture.secretsDir,
+    openRouterEndpoint: `http://127.0.0.1:${address.port}/chat`,
+  });
+  try {
+    const response = await postJson(handle.base, "/api/prompt/rewrite", {
+      bots: ["examplebot"],
+      target: "charter",
+      instruction: "Use the key file",
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.text.includes("key-file-secret-value"), false);
+    assert.equal(requests[0], "Bearer key-file-secret-value");
+    const bots = response.body.bots as Array<{
+      items: Array<{ changed: boolean; proposedContent: string }>;
+    }>;
+    assert.equal(bots[0].items[0].changed, true);
+  } finally {
+    await handle.close();
+    await new Promise<void>((resolve) => fakeOpenRouter.close(() => resolve()));
+    if (previousKeyFile === undefined) delete process.env.CHARTERFOLD_OPENROUTER_KEY_FILE;
+    else process.env.CHARTERFOLD_OPENROUTER_KEY_FILE = previousKeyFile;
+    if (previousKey === undefined) delete process.env.CHARTERFOLD_OPENROUTER_API_KEY;
+    else process.env.CHARTERFOLD_OPENROUTER_API_KEY = previousKey;
+    if (previousOpenRouterKey === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = previousOpenRouterKey;
     fixture.cleanup();
   }
 });

@@ -203,6 +203,8 @@ export type RewriteProgressEvent =
 export interface RewriteProposeOptions {
   onProgress?: (event: RewriteProgressEvent) => void | Promise<void>;
   signal?: AbortSignal;
+  /** Maximum bot requests in flight at once (default 3). */
+  concurrency?: number;
 }
 
 interface PlannedBot {
@@ -629,8 +631,19 @@ export async function proposeRewrites(
     instruction,
     maxTokens,
   });
-  const botResults: RewriteBotResult[] = [];
-  for (const [offset, entry] of planned.entries()) {
+  const botResults: Array<RewriteBotResult | undefined> = new Array(planned.length);
+  const requestedConcurrency = options.concurrency ?? 3;
+  const concurrency = Math.max(
+    1,
+    Math.min(
+      Number.isInteger(requestedConcurrency) && requestedConcurrency > 0
+        ? requestedConcurrency
+        : 3,
+      planned.length,
+    ),
+  );
+  let nextIndex = 0;
+  const processOne = async (offset: number, entry: PlannedBot): Promise<void> => {
     const index = offset + 1;
     if (options.signal?.aborted) throw new PlanError("Rewrite cancelled");
     await emit({
@@ -691,11 +704,25 @@ export async function proposeRewrites(
       const items = entry.items.map((item) => failedItem(item, message));
       botResult = { bot: entry.bot, ok: false, error: message, summary: "", items };
     }
-    botResults.push(botResult);
+    botResults[offset] = botResult;
     await emit({ type: "bot-complete", index, totalBots, result: botResult });
-  }
+  };
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const offset = nextIndex;
+      nextIndex += 1;
+      if (offset >= planned.length) return;
+      const entry = planned[offset];
+      if (entry === undefined) return;
+      await processOne(offset, entry);
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
   if (options.signal?.aborted) throw new PlanError("Rewrite cancelled");
-  const allItems = botResults.flatMap((entry) => entry.items);
+  const completedBots = botResults.filter(
+    (entry): entry is RewriteBotResult => entry !== undefined,
+  );
+  const allItems = completedBots.flatMap((entry) => entry.items);
   const changed = allItems.filter((item) => item.changed).length;
   const unchanged = allItems.filter((item) => item.unchanged).length;
   const ok = allItems.filter((item) => item.ok).length;
@@ -705,7 +732,7 @@ export async function proposeRewrites(
     modelPolicy,
     instruction,
     maxTokens,
-    bots: botResults,
+    bots: completedBots,
     summary: {
       totalBots,
       totalTargets,
