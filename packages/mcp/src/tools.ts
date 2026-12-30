@@ -3,6 +3,7 @@ import type {
   JobMutationRequest,
   JobPatch,
   PromptSelector,
+  ProvisionBotInput,
   RewriteApplyProposal,
   RewriteRequest,
 } from "@charterfold/core";
@@ -44,6 +45,69 @@ function jobPatchProperties(): Record<string, unknown> {
       description: "Shell-free precheck { command, args?, timeoutSeconds? } or null",
     },
     promptContent: { type: "string", description: "Prompt file content to write" },
+  };
+}
+
+function provisionInputProperties(): Record<string, unknown> {
+  return {
+    name: { type: "string", minLength: 1, description: "New bot name (lowercase DNS label)" },
+    repo: { type: "string", description: "Repository the bot works on" },
+    githubIdentity: { type: "string", description: "GitHub identity for the bot" },
+    modelPolicy: {
+      description: '"shared" or { model, effort? }',
+      oneOf: [
+        { type: "string", enum: ["shared"] },
+        {
+          type: "object",
+          properties: {
+            model: { type: "string", minLength: 1 },
+            effort: { type: "string" },
+          },
+          required: ["model"],
+          additionalProperties: false,
+        },
+      ],
+    },
+    charter: {
+      type: "object",
+      description: "Charter prompt path/content",
+      properties: {
+        content: { type: "string", minLength: 1 },
+        path: { type: "string", description: "Relative prompt path; defaults to prompts/<bot>/SOUL.md" },
+      },
+      required: ["content"],
+      additionalProperties: false,
+    },
+    runtime: {
+      type: "object",
+      description: "Runtime provisioning fields (adapter, placement, image, container, ports, volumes, env)",
+      properties: {
+        adapter: { type: "string", minLength: 1 },
+        placement: { type: "string" },
+        botName: { type: "string" },
+        image: {},
+        container: { type: "object" },
+        ports: { type: "array", items: { type: "object" } },
+        volumes: { type: "array", items: { type: "object" } },
+        env: { type: "object" },
+      },
+      required: ["adapter"],
+      additionalProperties: false,
+    },
+    secrets: {
+      type: "array",
+      description: "Per-bot secret declarations with optional values and bindings; values are never returned or logged",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string", minLength: 1 },
+          value: { type: "string" },
+          binding: { type: "object" },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+    },
   };
 }
 
@@ -212,6 +276,18 @@ const READ_TOOLS: ToolDefinition[] = [
     mutating: false,
   },
   {
+    name: "charterfold_provision_preview",
+    description:
+      "Preview creating a new isolated bot (spec, charter prompt, per-bot secret sources) without writing files; returns validation findings and hashes, never secret values.",
+    inputSchema: {
+      type: "object",
+      properties: provisionInputProperties(),
+      required: ["name", "modelPolicy", "charter", "runtime"],
+      additionalProperties: false,
+    },
+    mutating: false,
+  },
+  {
     name: "charterfold_adopt_preview",
     description:
       "Preview adoption of the configured runtime snapshot into the fold without writing any files; returns report and proposed diffs.",
@@ -316,6 +392,21 @@ const MUTATION_TOOLS: ToolDefinition[] = [
         confirm: CONFIRM_PROPERTY,
       },
       required: ["proposals", "confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
+    name: "charterfold_provision_bot",
+    description:
+      "Create a new isolated bot's desired state, charter prompt and per-bot secret source files. Requires confirm: true; records provision history with paths and hashes only, never secret values.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...provisionInputProperties(),
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["name", "modelPolicy", "charter", "runtime", "confirm"],
       additionalProperties: false,
     },
     mutating: true,
@@ -593,6 +684,64 @@ function parseJobRequest(
   return { action: "update", bot, job, ...patch };
 }
 
+function parseProvisionInput(args: Record<string, unknown>): ProvisionBotInput {
+  const name = requiredString(args, "name");
+  if (!isRecord(args.charter) || typeof args.charter.content !== "string") {
+    throw new ToolError("charter.content must be a string");
+  }
+  if (!isRecord(args.runtime) || typeof args.runtime.adapter !== "string") {
+    throw new ToolError("runtime.adapter must be a string");
+  }
+  if (
+    args.modelPolicy !== "shared" &&
+    !(isRecord(args.modelPolicy) && typeof args.modelPolicy.model === "string")
+  ) {
+    throw new ToolError('modelPolicy must be "shared" or { model, effort? }');
+  }
+  if (args.secrets !== undefined && !Array.isArray(args.secrets)) {
+    throw new ToolError("secrets must be a list");
+  }
+  const input: ProvisionBotInput = {
+    name,
+    modelPolicy: args.modelPolicy as ProvisionBotInput["modelPolicy"],
+    charter: {
+      content: args.charter.content,
+      ...(typeof args.charter.path === "string" && args.charter.path.length > 0
+        ? { path: args.charter.path }
+        : {}),
+    },
+    runtime: args.runtime as unknown as ProvisionBotInput["runtime"],
+    ...(optionalString(args, "repo") !== undefined ? { repo: optionalString(args, "repo") } : {}),
+    ...(optionalString(args, "githubIdentity") !== undefined
+      ? { githubIdentity: optionalString(args, "githubIdentity") }
+      : {}),
+  };
+  if (Array.isArray(args.secrets)) {
+    input.secrets = args.secrets.map((entry) => {
+      if (!isRecord(entry) || typeof entry.name !== "string") {
+        throw new ToolError("each secret needs a name");
+      }
+      if (entry.value !== undefined && typeof entry.value !== "string") {
+        throw new ToolError("secret value must be a string");
+      }
+      if (entry.binding !== undefined && !isRecord(entry.binding)) {
+        throw new ToolError("secret binding must be an object");
+      }
+      return {
+        name: entry.name,
+        ...(typeof entry.value === "string" ? { value: entry.value } : {}),
+        ...(isRecord(entry.binding)
+          ? {
+              binding:
+                entry.binding as unknown as NonNullable<ProvisionBotInput["secrets"]>[number]["binding"],
+            }
+          : {}),
+      };
+    });
+  }
+  return input;
+}
+
 function parseProposals(args: Record<string, unknown>): RewriteApplyProposal[] {
   if (!Array.isArray(args.proposals) || args.proposals.length === 0) {
     throw new ToolError("proposals must be a non-empty list");
@@ -691,6 +840,8 @@ export async function executeTool(
       return backend.status();
     case "charterfold_watch":
       return backend.watch();
+    case "charterfold_provision_preview":
+      return backend.provisionPreview(parseProvisionInput(args));
     case "charterfold_adopt_preview":
       return backend.adoptPreview(parseAdoptPreview(args));
     case "charterfold_apply":
@@ -709,6 +860,8 @@ export async function executeTool(
     }
     case "charterfold_prompt_rewrite_apply":
       return backend.rewriteApply(parseProposals(args));
+    case "charterfold_provision_bot":
+      return backend.provision(parseProvisionInput(args));
     case "charterfold_adopt": {
       const override = optionalBoolean(args, "override");
       return backend.adopt({

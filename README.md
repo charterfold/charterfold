@@ -12,7 +12,8 @@ built for long-running bots rather than one-off agents.
 CLI, `plan`/`apply` with the `local` reference adapter, per-bot/shared secrets
 with hash-only rotation, default/per-bot MCP server config (`npx`/`uvx` in bot
 containers, secret env refs), model policy resolution, prompt diff/restore/history
-and manual model/prompt editing with review, backups, and history, the
+and manual model/prompt editing with review, backups, and history, console/API/CLI/MCP
+new-bot provisioning with charter and per-bot `0600` key files, the
 review-gated prompt agent (inspect/rewrite per bot with streaming progress,
 editable proposals, cancel/max tokens and secret-free run logs; CLI/API/console),
 watch checks with live Orca signals and dry-run/optional webhook alerts, the HTTP

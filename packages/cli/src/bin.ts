@@ -20,9 +20,12 @@ import {
   LocalAdapter,
   OrcaAdapter,
   PlanError,
+  defaultCharterTemplate,
   previewAdoptionFromAdapter,
   previewJobMutation,
+  previewProvision,
   proposeRewrites,
+  provisionBot,
   resolveJobModelPolicies,
   resolveMcpConfig,
   resolveModelPolicies,
@@ -33,6 +36,7 @@ import {
 import type {
   AdoptionReport,
   AdoptionResult,
+  ProvisionBotInput,
   AlertDispatchResult,
   Finding,
   Fold,
@@ -73,6 +77,7 @@ Commands:
   jobs create|update|delete [fold]
                                  Preview/confirm per-job desired-state CRUD
   adopt [fold]                   Preview/confirm adoption of a live runtime snapshot into a fold
+  provision [fold]               Preview/confirm creating a new isolated bot, charter and keys
   history                        Show the local change history
   status [fold]                  Summarize liveness, model/key, run, and drift checks
   watch [fold]                   Run watch checks and dispatch alerts (dry-run by default)
@@ -110,6 +115,19 @@ Options:
   --override                     Allow adoption to overwrite differing fold files/owner resources
   --shared-model <model>         Shared model override for adoption when absent from snapshot
   --shared-effort <id>           Shared effort override for adoption (defaults to snapshot shared effort)
+  --name <name>                  New bot name for provision
+  --repo <owner/repo>            Repository for the new bot
+  --github-identity <id>         GitHub identity for the new bot
+  --purpose <text>               Purpose text seeded into the charter
+  --charter-file <path>          Charter content file (default: generated template)
+  --charter-path <path>          Charter prompt path (default: prompts/<bot>/SOUL.md)
+  --placement <host:name>        Runtime placement for the new bot
+  --container <name>             Dedicated container name (default: <bot>-orca)
+  --image-recipe <name>          Runtime image recipe (default: example-runtime)
+  --port <n>                     Published container port (host = container parity)
+  --bind <address>               Bind address for the published port (e.g. 127.0.0.1)
+  --data-dir <path>              Host path mounted at /home/node/.orca
+  --secret <name>                Declare a per-bot secret (repeatable; value from secrets dir)
   --backup <path>                Backup path for prompt restore (default: latest)
   --now <iso>                    Check time for deterministic watch/status runs
   --send-alerts                  Actually send webhook alerts (default: dry-run)
@@ -1190,6 +1208,19 @@ async function run(argv: string[]): Promise<number> {
         jobs: { type: "string" },
         "max-tokens": { type: "string" },
         stream: { type: "boolean", default: false },
+        name: { type: "string" },
+        repo: { type: "string" },
+        "github-identity": { type: "string" },
+        purpose: { type: "string" },
+        "charter-file": { type: "string" },
+        "charter-path": { type: "string" },
+        placement: { type: "string" },
+        container: { type: "string" },
+        "image-recipe": { type: "string" },
+        port: { type: "string" },
+        bind: { type: "string" },
+        "data-dir": { type: "string" },
+        secret: { type: "string", multiple: true },
       },
     });
   } catch (error) {
@@ -1212,6 +1243,153 @@ async function run(argv: string[]): Promise<number> {
 
   if (command === "jobs") {
     return runJobsCommand(args, values as JobsValues, values);
+  }
+
+  if (command === "provision") {
+    if (args.length > 1) {
+      process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
+      return 2;
+    }
+    if (values.preview && values.confirm) {
+      process.stderr.write("charterfold: use either --preview or --confirm, not both\n");
+      return 2;
+    }
+    if (!values.confirm && !values.preview) {
+      process.stderr.write(
+        "charterfold: provision requires --confirm to write (or --preview for read-only)\n",
+      );
+      return 2;
+    }
+    if (values.name === undefined || values.name.trim() === "") {
+      process.stderr.write("charterfold: provision requires --name <bot>\n");
+      return 2;
+    }
+    const foldRoot = path.resolve(args[0] ?? ".");
+    const purpose = values.purpose;
+    let charterContent: string;
+    if (values["charter-file"] !== undefined) {
+      try {
+        charterContent = readFileSync(values["charter-file"], "utf8");
+      } catch (error) {
+        process.stderr.write(
+          `charterfold: cannot read --charter-file: ${error instanceof Error ? error.message : String(error)}\n`,
+        );
+        return 2;
+      }
+    } else {
+      charterContent = defaultCharterTemplate({
+        name: values.name.trim(),
+        ...(purpose !== undefined ? { purpose } : {}),
+        ...(values.repo !== undefined ? { repo: values.repo } : {}),
+        ...(values["github-identity"] !== undefined
+          ? { githubIdentity: values["github-identity"] }
+          : {}),
+        ...(values.container !== undefined
+          ? { container: values.container }
+          : { container: `${values.name.trim()}-orca` }),
+      });
+    }
+    const existingFold = loadFold(foldRoot);
+    const adapter =
+      values.adapter ??
+      (existingFold.bots.length > 0 ? existingFold.bots[0].spec.runtime.adapter : "docker");
+    const containerName = values.container ?? `${values.name.trim()}-orca`;
+    const runtime: ProvisionBotInput["runtime"] = {
+      adapter,
+      container: {
+        name: containerName,
+        hostname: containerName,
+        instanceId: containerName,
+        user: "node",
+        restart: "unless-stopped",
+        shmSize: "1gb",
+      },
+    };
+    if (values.placement !== undefined) runtime.placement = values.placement;
+    if (values["image-recipe"] !== undefined) runtime.image = { recipe: values["image-recipe"] };
+    if (values.port !== undefined) {
+      const port = Number(values.port);
+      runtime.ports = [
+        {
+          ...(values.bind !== undefined ? { bind: values.bind } : {}),
+          publish: port,
+          target: port,
+          protocol: "tcp",
+        },
+      ];
+    }
+    if (values["data-dir"] !== undefined) {
+      runtime.volumes = [
+        { type: "bind", source: values["data-dir"], target: "/home/node/.orca" },
+      ];
+    }
+    const input: ProvisionBotInput = {
+      name: values.name.trim(),
+      ...(values.repo !== undefined ? { repo: values.repo } : {}),
+      ...(values["github-identity"] !== undefined
+        ? { githubIdentity: values["github-identity"] }
+        : {}),
+      modelPolicy:
+        values.model !== undefined
+          ? {
+              model: values.model,
+              ...(values.effort !== undefined ? { effort: values.effort } : {}),
+            }
+          : "shared",
+      charter: {
+        content: charterContent,
+        ...(values["charter-path"] !== undefined ? { path: values["charter-path"] } : {}),
+      },
+      runtime,
+      ...(values.secret !== undefined && values.secret.length > 0
+        ? { secrets: values.secret.map((secretName) => ({ name: secretName })) }
+        : {}),
+    };
+    const provisionOptions = {
+      stateRoot: values.state ?? path.resolve(foldRoot, ".charterfold/state"),
+      ...(values["secrets-dir"] !== undefined ? { secretsDir: values["secrets-dir"] } : {}),
+    };
+    try {
+      if (values.preview) {
+        const preview = previewProvision(foldRoot, input, provisionOptions);
+        if (values.json) {
+          process.stdout.write(`${JSON.stringify(preview, null, 2)}\n`);
+        } else {
+          for (const file of preview.files) {
+            process.stdout.write(`FILE ${file.path} sha256:${file.sha256.slice(0, 12)}\n`);
+          }
+          for (const secret of preview.secrets) {
+            process.stdout.write(
+              `SECRET ${secret.name} source=${secret.source} write=${secret.willWrite}\n`,
+            );
+          }
+          process.stdout.write(
+            `PROVISION preview ${preview.bot} files=${preview.summary.files} secrets=${preview.summary.secretsToWrite} warnings=${preview.summary.warnings}\n`,
+          );
+        }
+        return 0;
+      }
+      if (values.state === undefined) {
+        process.stderr.write("charterfold: provision --confirm requires --state <dir>\n");
+        return 2;
+      }
+      const result = provisionBot(foldRoot, input, {
+        stateRoot: values.state,
+        ...(values["secrets-dir"] !== undefined ? { secretsDir: values["secrets-dir"] } : {}),
+      });
+      if (values.json) {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        process.stdout.write(
+          `PROVISION ${result.bot} files=${result.files.join(",")} secretsWritten=${result.summary.secretsWritten}\n`,
+        );
+      }
+      return 0;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`charterfold: ${message}\n`);
+      return 2;
+    }
   }
 
   if (command === "adopt") {

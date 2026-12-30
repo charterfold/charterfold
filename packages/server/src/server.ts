@@ -12,7 +12,9 @@ import {
   createOpenRouterRewriteProvider,
   DockerAdapter,
   previewAdoptionFromAdapter,
+  previewProvision,
   proposeRewrites,
+  provisionBot,
   deleteJob,
   diffPrompts,
   dispatchAlerts,
@@ -27,6 +29,7 @@ import {
   OrcaAdapter,
   PlanError,
   previewJobMutation,
+  type ProvisionBotInput,
   previewPromptEdit,
   readPromptContent,
   resolveJobModelPolicies,
@@ -436,6 +439,60 @@ function jobRequestFromBody(body: Record<string, unknown>, actionInput: unknown)
     throw new RequestError(400, "update requires at least one job field or promptContent");
   }
   return { action: "update", bot: body.bot, job: body.job, ...patch };
+}
+
+function provisionInputFromBody(body: Record<string, unknown>): ProvisionBotInput {
+  if (typeof body.name !== "string" || body.name.length === 0) {
+    throw new RequestError(400, "name is required");
+  }
+  if (body.modelPolicy === undefined) {
+    throw new RequestError(400, "modelPolicy is required");
+  }
+  if (!isRecord(body.charter) || typeof body.charter.content !== "string") {
+    throw new RequestError(400, "charter.content is required");
+  }
+  if (!isRecord(body.runtime) || typeof body.runtime.adapter !== "string") {
+    throw new RequestError(400, "runtime.adapter is required");
+  }
+  const input: ProvisionBotInput = {
+    name: body.name,
+    modelPolicy: body.modelPolicy as ProvisionBotInput["modelPolicy"],
+    charter: {
+      content: body.charter.content,
+      ...(typeof body.charter.path === "string" && body.charter.path.length > 0
+        ? { path: body.charter.path }
+        : {}),
+    },
+    runtime: body.runtime as unknown as ProvisionBotInput["runtime"],
+  };
+  if (typeof body.repo === "string" && body.repo.length > 0) input.repo = body.repo;
+  if (typeof body.githubIdentity === "string" && body.githubIdentity.length > 0) {
+    input.githubIdentity = body.githubIdentity;
+  }
+  if (body.secrets !== undefined) {
+    if (!Array.isArray(body.secrets)) {
+      throw new RequestError(400, "secrets must be a list");
+    }
+    input.secrets = body.secrets.map((entry) => {
+      if (!isRecord(entry) || typeof entry.name !== "string") {
+        throw new RequestError(400, "each secret needs a name");
+      }
+      if (entry.value !== undefined && typeof entry.value !== "string") {
+        throw new RequestError(400, "secret value must be a string");
+      }
+      if (entry.binding !== undefined && !isRecord(entry.binding)) {
+        throw new RequestError(400, "secret binding must be an object");
+      }
+      return {
+        name: entry.name,
+        ...(typeof entry.value === "string" ? { value: entry.value } : {}),
+        ...(isRecord(entry.binding)
+          ? { binding: entry.binding as unknown as NonNullable<ProvisionBotInput["secrets"]>[number]["binding"] }
+          : {}),
+      };
+    });
+  }
+  return input;
 }
 
 function tryLoadFold(foldRoot: string): Fold | null {
@@ -954,6 +1011,35 @@ async function handleRequest(
     } finally {
       if (!res.writableEnded) res.end();
     }
+    return;
+  }
+
+  if (pathname === "/api/provision/preview" || pathname === "/api/provision") {
+    if (method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!isRecord(body)) throw new RequestError(400, "JSON object body is required");
+    const input = provisionInputFromBody(body);
+    const provisionOptions = {
+      stateRoot: options.stateRoot,
+      ...(options.secretsDir !== undefined ? { secretsDir: options.secretsDir } : {}),
+    };
+    if (pathname === "/api/provision/preview") {
+      const preview = previewProvision(options.foldRoot, input, provisionOptions);
+      sendJson(res, 200, preview);
+      return;
+    }
+    if (body.confirm !== true) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Provisioning a bot requires explicit confirmation: send {"confirm": true}',
+      });
+      return;
+    }
+    const result = provisionBot(options.foldRoot, input, provisionOptions);
+    sendJson(res, 200, result);
     return;
   }
 

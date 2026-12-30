@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { createCharterfoldServer } from "../src/server.ts";
+
+async function startServer(options: Parameters<typeof createCharterfoldServer>[0]) {
+  const server = createCharterfoldServer(options);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("server did not bind");
+  return {
+    base: `http://127.0.0.1:${address.port}`,
+    close: async () => {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+async function post(base: string, pathname: string, body: unknown) {
+  const response = await fetch(`${base}${pathname}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  return { status: response.status, text, body: JSON.parse(text) as Record<string, unknown> };
+}
+
+function fixture() {
+  const base = mkdtempSync(path.join(os.tmpdir(), "charterfold-provision-api-"));
+  const foldRoot = path.join(base, "fold");
+  const stateRoot = path.join(base, "state");
+  const secretsDir = path.join(base, "secrets");
+  mkdirSync(path.join(foldRoot, "bots"), { recursive: true });
+  mkdirSync(stateRoot, { recursive: true });
+  mkdirSync(secretsDir, { recursive: true });
+  writeFileSync(
+    path.join(foldRoot, "model-policy.yaml"),
+    "apiVersion: policy/v1alpha1\nkind: ModelPolicy\nshared:\n  model: provider/example-model\n",
+  );
+  return { base, foldRoot, stateRoot, secretsDir };
+}
+
+test("provision API previews without writing, requires confirm, and never returns secret values", async () => {
+  const { foldRoot, stateRoot, secretsDir } = fixture();
+  const server = await startServer({ foldRoot, stateRoot, secretsDir, adapter: "docker" });
+  try {
+    const payload = {
+      name: "newbot",
+      repo: "example/newbot",
+      githubIdentity: "newbot",
+      modelPolicy: { model: "provider/example-model" },
+      charter: { content: "# newbot\n\nCharter.\n" },
+      runtime: {
+        adapter: "docker",
+        container: { name: "newbot-orca", hostname: "newbot-orca", user: "node" },
+      },
+      secrets: [
+        {
+          name: "newbot-model-key",
+          value: "api-canary-model-key",
+          binding: { consumer: "env-at-startup", envName: "OPENROUTER_API_KEY" },
+        },
+      ],
+    };
+    const preview = await post(server.base, "/api/provision/preview", payload);
+    assert.equal(preview.status, 200);
+    assert.equal(preview.body.preview, true);
+    assert.equal(preview.text.includes("api-canary-model-key"), false);
+    assert.equal(existsSync(path.join(foldRoot, "bots/newbot.yaml")), false);
+
+    const unconfirmed = await post(server.base, "/api/provision", payload);
+    assert.equal(unconfirmed.status, 400);
+    assert.match(String(unconfirmed.body.error), /confirm/);
+    assert.equal(existsSync(path.join(foldRoot, "bots/newbot.yaml")), false);
+
+    const confirmed = await post(server.base, "/api/provision", { confirm: true, ...payload });
+    assert.equal(confirmed.status, 200);
+    assert.equal(confirmed.body.created, true);
+    assert.equal(confirmed.text.includes("api-canary-model-key"), false);
+    assert.equal(existsSync(path.join(foldRoot, "bots/newbot.yaml")), true);
+    const keyPath = path.join(secretsDir, "bots/newbot/newbot-model-key");
+    assert.equal(readFileSync(keyPath, "utf8"), "api-canary-model-key");
+    assert.equal(statSync(keyPath).mode & 0o777, 0o600);
+    const history = readFileSync(path.join(stateRoot, "history.jsonl"), "utf8");
+    assert.equal(history.includes("api-canary-model-key"), false);
+    assert.match(history, /"action":"provision"/);
+  } finally {
+    await server.close();
+  }
+});

@@ -3,6 +3,7 @@ import BrandMark from "./BrandMark.tsx";
 import BulkRewritePanel from "./BulkRewritePanel.tsx";
 import DiffView from "./DiffView.tsx";
 import NewAutomationForm from "./NewAutomationForm.tsx";
+import NewBotForm from "./NewBotForm.tsx";
 import {
   apiFetch,
   forgetApiToken,
@@ -414,6 +415,8 @@ export default function App() {
   const [editMessage, setEditMessage] = useState<string | null>(null);
   const [rewriteOpen, setRewriteOpen] = useState(false);
   const [newAutomationOpen, setNewAutomationOpen] = useState(false);
+  const [newBotOpen, setNewBotOpen] = useState(false);
+  const [newBotMessage, setNewBotMessage] = useState<string | null>(null);
   const [automationMessage, setAutomationMessage] = useState<string | null>(null);
   const [reviewTab, setReviewTab] = useState<"plan" | "watch">("plan");
   const [activeAdapter, setActiveAdapter] = useState("local");
@@ -649,6 +652,20 @@ export default function App() {
     }
   }
 
+  async function botProvisioned(
+    botName: string,
+    result: { files: string[]; summary: { secretsWritten: number } },
+  ) {
+    setNewBotOpen(false);
+    setSelectedBot(botName);
+    setExpandedBot(botName);
+    setEditBot(botName);
+    setNewBotMessage(
+      `Provisioned ${botName} · ${result.files.length} files · ${result.summary.secretsWritten} key file${result.summary.secretsWritten === 1 ? "" : "s"} staged · review the plan and apply to launch its container`,
+    );
+    await loadAll();
+  }
+
   async function automationCreated(jobName: string, backup: string | null) {
     setNewAutomationOpen(false);
     setAutomationMessage(
@@ -865,6 +882,17 @@ export default function App() {
             <button type="button" className="stat-pill" onClick={() => setView("review")}>
               {watchErrors} watch error{watchErrors === 1 ? "" : "s"}
             </button>
+            <button
+              className="btn primary small"
+              type="button"
+              onClick={() => {
+                setNewBotMessage(null);
+                setNewBotOpen(true);
+              }}
+              disabled={fold === null || !fold.ok}
+            >
+              New bot
+            </button>
             {token !== "" && <span className="pill">token set</span>}
             {token !== "" && (
               <button
@@ -943,6 +971,11 @@ export default function App() {
           {error !== null && (
             <div className="alert error" role="alert">
               {error}
+            </div>
+          )}
+          {newBotMessage !== null && (
+            <div className="alert success" role="status">
+              {newBotMessage}
             </div>
           )}
           {loading && fold === null && <p className="muted">Loading fold…</p>}
@@ -1926,6 +1959,18 @@ export default function App() {
             </div>
           )}
         </main>
+
+        {newBotOpen && (
+          <NewBotForm
+            defaultAdapter={activeAdapter}
+            hasSharedModel={(fold?.sharedModel ?? "").trim() !== ""}
+            sharedModel={fold?.sharedModel ?? null}
+            modelIds={automationModelIds}
+            effortIds={automationEffortIds}
+            onClose={() => setNewBotOpen(false)}
+            onCreated={botProvisioned}
+          />
+        )}
 
         {newAutomationOpen && selectedBotObj !== undefined && (
           <NewAutomationForm

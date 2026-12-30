@@ -1,0 +1,224 @@
+import assert from "node:assert/strict";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  loadFold,
+  previewProvision,
+  provisionBot,
+  type ProvisionBotInput,
+} from "../src/index.ts";
+
+function tempFold(withSharedPolicy = true): { root: string; state: string; secrets: string } {
+  const base = mkdtempSync(path.join(os.tmpdir(), "charterfold-provision-"));
+  const root = path.join(base, "fold");
+  const state = path.join(base, "state");
+  const secrets = path.join(base, "secrets");
+  mkdirSync(path.join(root, "bots"), { recursive: true });
+  mkdirSync(state, { recursive: true });
+  mkdirSync(secrets, { recursive: true });
+  if (withSharedPolicy) {
+    writeFileSync(
+      path.join(root, "model-policy.yaml"),
+      "apiVersion: policy/v1alpha1\nkind: ModelPolicy\nshared:\n  model: provider/example-model\n",
+    );
+  }
+  return { root, state, secrets };
+}
+
+function input(overrides: Partial<ProvisionBotInput> = {}): ProvisionBotInput {
+  return {
+    name: "newbot",
+    repo: "example/newbot",
+    githubIdentity: "newbot",
+    modelPolicy: "shared",
+    charter: { content: "# newbot\n\nBe a courteous maintainer.\n" },
+    runtime: {
+      adapter: "docker",
+      placement: "host:worker-1",
+      image: { recipe: "example-runtime" },
+      container: {
+        name: "newbot-orca",
+        hostname: "newbot-orca",
+        user: "node",
+        restart: "unless-stopped",
+        shmSize: "1gb",
+      },
+      ports: [{ bind: "127.0.0.1", publish: 6769, target: 6769, protocol: "tcp" }],
+      volumes: [{ type: "bind", source: "/srv/charterfold/newbot/orca-home", target: "/home/node/.orca" }],
+    },
+    secrets: [
+      {
+        name: "newbot-model-key",
+        value: "canary-model-key-value",
+        binding: { consumer: "env-at-startup", envName: "OPENROUTER_API_KEY" },
+      },
+      {
+        name: "newbot-github-token",
+        value: "canary-github-token-value",
+        binding: { consumer: "wrapper", wrapperKind: "gh-git" },
+      },
+    ],
+    ...overrides,
+  };
+}
+
+test("previewProvision validates and renders files without writing or leaking values", () => {
+  const { root, state, secrets } = tempFold();
+  const preview = previewProvision(root, input(), { stateRoot: state, secretsDir: secrets });
+  assert.equal(preview.preview, true);
+  assert.equal(preview.bot, "newbot");
+  assert.equal(preview.files.length, 2);
+  assert.equal(preview.files[0].path, "bots/newbot.yaml");
+  assert.equal(preview.files[1].path, "prompts/newbot/SOUL.md");
+  assert.match(preview.files[0].content, /adapter: docker/);
+  assert.match(preview.files[0].content, /name: newbot-orca/);
+  assert.match(preview.files[0].content, /OPENROUTER_API_KEY/);
+  assert.equal(preview.summary.secretsToWrite, 2);
+  const serialized = JSON.stringify(preview);
+  assert.equal(serialized.includes("canary-model-key-value"), false);
+  assert.equal(serialized.includes("canary-github-token-value"), false);
+  assert.equal(existsSync(path.join(root, "bots/newbot.yaml")), false);
+  assert.equal(existsSync(path.join(root, "prompts/newbot/SOUL.md")), false);
+  assert.equal(existsSync(path.join(secrets, "bots/newbot/newbot-model-key")), false);
+});
+
+test("provisionBot writes isolated bot spec, charter, 0600 secrets and hash-only history", () => {
+  const { root, state, secrets } = tempFold();
+  const when = new Date("2026-12-29T12:00:00.000Z");
+  const result = provisionBot(root, input(), {
+    stateRoot: state,
+    secretsDir: secrets,
+    actor: "tester",
+    now: when,
+  });
+  assert.equal(result.created, true);
+  assert.equal(result.summary.secretsWritten, 2);
+  const serialized = JSON.stringify(result);
+  assert.equal(serialized.includes("canary-model-key-value"), false);
+  assert.equal(serialized.includes("canary-github-token-value"), false);
+
+  const modelKey = path.join(secrets, "bots/newbot/newbot-model-key");
+  assert.equal(readFileSync(modelKey, "utf8"), "canary-model-key-value");
+  assert.equal(statSync(modelKey).mode & 0o777, 0o600);
+  assert.equal(statSync(path.dirname(modelKey)).mode & 0o777, 0o700);
+
+  const fold = loadFold(root);
+  assert.equal(fold.ok, true);
+  const bot = fold.bots.find((entry) => entry.name === "newbot");
+  assert.ok(bot);
+  assert.equal(bot.spec.runtime.container?.name, "newbot-orca");
+  assert.deepEqual(bot.spec.runtime.secrets, ["newbot-model-key", "newbot-github-token"]);
+  assert.equal(bot.spec.runtime.secretBindings?.length, 2);
+
+  const historyText = readFileSync(path.join(state, "history.jsonl"), "utf8");
+  const entry = JSON.parse(historyText.trim()) as Record<string, unknown>;
+  assert.equal(entry.action, "provision");
+  assert.deepEqual(entry.changedBots, ["newbot"]);
+  assert.deepEqual(entry.files, ["bots/newbot.yaml", "prompts/newbot/SOUL.md"]);
+  assert.equal(historyText.includes("canary-model-key-value"), false);
+  assert.equal(historyText.includes("canary-github-token-value"), false);
+
+  assert.throws(
+    () => provisionBot(root, input(), { stateRoot: state, secretsDir: secrets }),
+    /already exists/,
+  );
+});
+
+test("previewProvision rejects duplicate/conflicting keys, path escapes and missing sources", () => {
+  const { root, state, secrets } = tempFold();
+  provisionBot(root, input(), { stateRoot: state, secretsDir: secrets });
+
+  assert.throws(
+    () =>
+      previewProvision(
+        root,
+        input({ name: "otherbot", secrets: [{ name: "newbot-model-key", value: "x" }] }),
+        { stateRoot: state, secretsDir: secrets },
+      ),
+    /already declared/,
+  );
+  assert.throws(
+    () =>
+      previewProvision(root, input({ name: "badbot", charter: { content: "x", path: "../SOUL.md" } }), {
+        stateRoot: state,
+        secretsDir: secrets,
+      }),
+    /escapes its root/,
+  );
+  assert.throws(
+    () =>
+      previewProvision(
+        root,
+        input({
+          name: "otherbot",
+          secrets: [{ name: "otherbot-key", value: "x" }],
+        }),
+        { stateRoot: state },
+      ),
+    /secretsDir is required/,
+  );
+  const preview = previewProvision(
+    root,
+    input({
+      name: "otherbot",
+      secrets: [{ name: "otherbot-key" }],
+    }),
+    { stateRoot: state, secretsDir: secrets },
+  );
+  assert.equal(preview.secrets[0].willWrite, false);
+  assert.match(
+    preview.findings.map((finding) => finding.code).join(","),
+    /provision\.secret-source-missing/,
+  );
+});
+
+test("previewProvision enforces shared model availability and shared key reuse", () => {
+  const noPolicy = tempFold(false);
+  assert.throws(
+    () =>
+      previewProvision(noPolicy.root, input(), {
+        stateRoot: noPolicy.state,
+        secretsDir: noPolicy.secrets,
+      }),
+    /model-policy\.yaml/,
+  );
+  const policy = tempFold();
+  writeFileSync(
+    path.join(policy.root, "bots/otherbot.yaml"),
+    `apiVersion: bots/v1alpha1
+kind: Bot
+metadata:
+  name: otherbot
+runtime:
+  adapter: docker
+  secrets: [org-token]
+modelPolicy: shared
+prompts:
+  charter: prompts/otherbot/SOUL.md
+`,
+  );
+  mkdirSync(path.join(policy.root, "prompts/otherbot"), { recursive: true });
+  writeFileSync(path.join(policy.root, "prompts/otherbot/SOUL.md"), "# otherbot\n");
+  writeFileSync(
+    path.join(policy.root, "secrets.yaml"),
+    "apiVersion: secrets/v1alpha1\nkind: SecretsPolicy\nshared:\n  - name: org-token\n    allowBots: [otherbot]\n",
+  );
+  assert.throws(
+    () =>
+      previewProvision(
+        policy.root,
+        input({ secrets: [{ name: "org-token", value: "x" }] }),
+        { stateRoot: policy.state, secretsDir: policy.secrets },
+      ),
+    /shared/,
+  );
+});

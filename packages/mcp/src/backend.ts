@@ -20,7 +20,9 @@ import {
   PlanError,
   previewAdoptionFromAdapter,
   previewJobMutation,
+  previewProvision,
   proposeRewrites,
+  provisionBot,
   readPromptContent,
   resolveJobModelPolicies,
   resolveMcpConfig,
@@ -40,6 +42,7 @@ import type {
   ModelCatalogInfo,
   PromptDiff,
   PromptSelector,
+  ProvisionBotInput,
   RestoreResult,
   RewriteApplyProposal,
   RewriteProvider,
@@ -97,6 +100,8 @@ export interface CharterfoldBackend {
   status(): Promise<unknown>;
   watch(): Promise<unknown>;
   adoptPreview(options: AdoptPreviewOptions): Promise<unknown>;
+  provisionPreview(input: ProvisionBotInput): Promise<unknown>;
+  provision(input: ProvisionBotInput): Promise<unknown>;
   apply(): Promise<unknown>;
   policyEdit(model: string, effort?: string | null): Promise<unknown>;
   promptEdit(selector: PromptSelector, content: string): Promise<unknown>;
@@ -526,6 +531,20 @@ export class LocalBackend implements CharterfoldBackend {
     return { ok: true, preview: true, report };
   }
 
+  async provisionPreview(input: ProvisionBotInput): Promise<unknown> {
+    return previewProvision(this.options.foldRoot, input, {
+      stateRoot: this.options.stateRoot,
+      ...(this.options.secretsDir !== undefined ? { secretsDir: this.options.secretsDir } : {}),
+    });
+  }
+
+  async provision(input: ProvisionBotInput): Promise<unknown> {
+    return provisionBot(this.options.foldRoot, input, {
+      stateRoot: this.options.stateRoot,
+      ...(this.options.secretsDir !== undefined ? { secretsDir: this.options.secretsDir } : {}),
+    });
+  }
+
   async apply(): Promise<unknown> {
     const fold = this.validFold();
     const adapter = this.adapterFor(fold);
@@ -794,6 +813,14 @@ export class HttpApiBackend implements CharterfoldBackend {
         sharedEffort: options.sharedEffort,
       })}`,
     );
+  }
+
+  async provisionPreview(input: ProvisionBotInput): Promise<unknown> {
+    return this.request("POST", "/api/provision/preview", { ...input });
+  }
+
+  async provision(input: ProvisionBotInput): Promise<unknown> {
+    return this.request("POST", "/api/provision", { confirm: true, ...input });
   }
 
   async apply(): Promise<unknown> {

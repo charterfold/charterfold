@@ -194,7 +194,14 @@ export interface DriftFinding {
   message: string;
 }
 
-export type HistoryAction = "apply" | "restore" | "edit-model" | "edit-prompt" | "edit-job" | "adopt";
+export type HistoryAction =
+  | "apply"
+  | "restore"
+  | "edit-model"
+  | "edit-prompt"
+  | "edit-job"
+  | "adopt"
+  | "provision";
 export type JobMutationAction = "create" | "update" | "delete";
 
 export interface HistoryEntry {
@@ -218,6 +225,7 @@ export interface HistoryEntry {
   promptOldSha256?: string;
   promptNewSha256?: string;
   files?: string[];
+  secrets?: Array<{ name: string; sha256: string | null; written: boolean }>;
 }
 
 export interface RestoreResult {

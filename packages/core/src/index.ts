@@ -104,6 +104,22 @@ export {
 } from "./policy.ts";
 export { diffPrompts } from "./prompt.ts";
 export {
+  defaultCharterTemplate,
+  previewProvision,
+  provisionBot,
+} from "./provision.ts";
+export type {
+  ProvisionBotInput,
+  ProvisionFilePreview,
+  ProvisionOptions,
+  ProvisionPreviewResult,
+  ProvisionResult,
+  ProvisionRuntimeInput,
+  ProvisionSecretBindingInput,
+  ProvisionSecretFilePreview,
+  ProvisionSecretInput,
+} from "./provision.ts";
+export {
   applyRewriteProposals,
   buildRewriteMessages,
   createOpenRouterRewriteProvider,

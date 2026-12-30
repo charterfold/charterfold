@@ -719,6 +719,54 @@ Fictional preview excerpt:
 }
 ```
 
+### New bot provisioning
+
+`previewProvision` / `provisionBot` and `defaultCharterTemplate`
+(`packages/core/src/provision.ts`, issue
+[#50](https://github.com/charterfold/charterfold/issues/50)) provide a
+review-before-write way to create a new isolated bot from the console, API, CLI
+and MCP server:
+
+- Inputs: bot name/metadata, `"shared"` or explicit model policy, charter
+  content and confined prompt path (default `prompts/<name>/SOUL.md`), runtime
+  provisioning fields (adapter, placement, image recipe, container policy,
+  ports with host/container parity, volumes, env) and optional per-bot secrets
+  with optional bindings (`env-at-startup`, `wrapper`, `ssh-deploy-key`).
+- Preview is pure/read-only: validates through `parseBotSpec`, rejects existing
+  bots/specs/charter files, mixed adapters, `shared` without
+  `model-policy.yaml`, duplicate or already-declared secret names, shared
+  secret reuse for a new bot, missing `secretsDir` for values, and escaping
+  paths/symlinks. It returns rendered spec/charter previews with hashes, planned
+  secret source writes (names, relative paths, SHA-256 only) and warnings for
+  declared-but-unstaged sources.
+- Confirmed create writes `bots/<name>.yaml`, the charter prompt file, and
+  `<secretsDir>/bots/<name>/<secret>` sources (`0600` files in `0700`
+  directories, atomic rename) without backing up secret values. It appends a
+  `provision` history entry with paths and SHA-256 fingerprints only — secret
+  values are never echoed in preview/result/errors/history/console.
+- New bots default in the console to their own container (`<name>-orca`),
+  non-root `node` user, own persistent `~/.orca` data directory, private
+  loopback/LAN reachability without public exposure, and per-bot key rows
+  (model key env-at-startup, GitHub token wrapper). Applying the new bot to a
+  runtime stays the existing explicit confirm-gated `apply`; owner-only Orca UI
+  steps (bot card, home chat, avatar) and inventory/console registration remain
+  owner actions. Shared-secret creation/rotation and job creation in the same
+  step are non-goals.
+
+Surfaces:
+
+```
+charterfold provision [fold] --name <bot> --preview|--confirm [--state <dir>] [--secrets-dir <dir>] [--model <provider/model>] ... [--json]
+POST /api/provision/preview  -> { ok, preview: true, bot, files, secrets, findings, summary }
+POST /api/provision          -> requires {"confirm": true} + same body -> { ok, created: true, bot, files, secrets, summary }
+MCP: charterfold_provision_preview (read-only) / charterfold_provision_bot (confirm-gated, opt-in)
+```
+
+The console adds a **New bot** dialog from the fleet view with identity,
+charter, runtime/reachability/container fields, per-bot key rows, model policy,
+and a review step showing the spec/charter diffs and secret source plan before
+confirming.
+
 ### Fold loading
 
 `loadFold(root)` discovers `bots/*.yaml` and `bots/*.yml` sorted by filename,
@@ -746,6 +794,7 @@ charterfold prompt rewrite [fold] --instruction <text> [--mode inspect|rewrite] 
 charterfold prompt restore --state <dir> --bot <name> [--backup <path>] [--json]
 charterfold jobs list|get|create|update|delete [fold] ... [--preview] [--confirm] [--state <dir>] [--json]
 charterfold adopt [fold] --state <dir> [--adapter <id>] [--shared-model <model>] [--shared-effort <id>] [--preview|--confirm] [--override] [--json]
+charterfold provision [fold] --name <bot> --state <dir> [--adapter <id>] [--secrets-dir <dir>] [--preview|--confirm] [--json]
 charterfold history --state <dir> [--json]
 charterfold status [fold] --state <dir> [--now <iso>] [--json]
 charterfold watch [fold] --state <dir> [--now <iso>] [--send-alerts] [--json]

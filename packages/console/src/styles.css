@@ -2919,7 +2919,65 @@ p {
   gap: 6px;
 }
 
+.new-bot-modal {
+  width: min(760px, 100%);
+}
+
+.new-bot-form {
+  max-height: min(72vh, 760px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.new-bot-keys {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.04));
+}
+
+.new-bot-keys-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.new-bot-keys-head p {
+  margin: 2px 0 0;
+}
+
+.new-bot-key-row {
+  display: grid;
+  grid-template-columns: 1.1fr 1.2fr 1fr 0.9fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.new-bot-key-row input,
+.new-bot-key-row select {
+  min-width: 0;
+  font-size: 12px;
+}
+
+.new-bot-secret-preview ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+
+.new-bot-secret-preview li {
+  margin-bottom: 4px;
+}
+
 @media (max-width: 700px) {
+  .new-bot-key-row {
+    grid-template-columns: 1fr;
+  }
+
   .automation-overlay {
     align-items: flex-end;
     padding: 12px;
