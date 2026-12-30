@@ -6,7 +6,12 @@ const pillars = [
     n: "01",
     title: "Provision",
     body: "Declare a bot once. Charterfold plans and applies an isolated runtime: its container, port, state, schedules and mode-0600 secret files. No hand-built Dockerfiles per bot, no copied keys.",
-    points: ["Declarative Bot specs", "Isolated containers + file secrets", "plan → apply → verify"],
+    points: [
+      "Declarative Bot specs + workload templates",
+      "Isolated containers + file secrets",
+      "Library: CLI tools, MCP presets, shared skills",
+      "plan → apply → verify",
+    ],
   },
   {
     n: "02",
@@ -23,17 +28,42 @@ const pillars = [
 ];
 
 const concepts = [
-  ["Bot", "A named, always-on agent identity: purpose, repo, GitHub identity, runtime and prompts."],
+  ["Bot", "A named, always-on agent identity: purpose, optional repo/forge identity, runtime and prompts."],
   ["Charter", "The bot's SOUL.md — its behavioural charter and guardrails."],
   ["Jobs", "Scheduled prompts that run inside the bot's container, each with its own cadence and checks."],
   ["Fold", "A managed group of bots on one or more hosts — the flock you tend."],
+  ["Library", "Shared, opt-in CLI capabilities, MCP presets and skills that bots inherit or override."],
   ["Adapter", "How Charterfold talks to a runtime: local, Orca, Docker/SSH and more."],
   ["Drift", "The difference between what you declared and what is actually running."],
 ];
 
 const roadmap = [
-  { phase: "Now", items: ["Name, org, domain", "Public landing + docs scaffold", "Design brief", "Core spec + fold validation", "Adapter contract + local plan/apply", "Per-bot secrets + injection bindings", "Runtime provisioning schema", "Job automation schema", "MCP config (default + per-bot)", "Model policy + prompt diff/restore", "Console model/prompt editing", "Prompt agent inspect + rewrite per bot", "Docker/SSH + Orca adapters", "Live Orca watch signals + alerts", "HTTP API + React console", "Optional API token auth + persistence", "Official Docker image (GHCR)"] },
-  { phase: "MVP", items: ["Provision templates", "Prompt evals + smoke runs", "Browser UI tests", "Opt-in shared todo/memory MCP servers"] },
+  {
+    phase: "Now",
+    items: [
+      "Public landing + docs scaffold",
+      "Core spec + fold validation",
+      "Local, Orca, Docker and SSH adapters",
+      "Per-bot secrets + injection bindings + runtime schema",
+      "Job automation schema + per-job CRUD",
+      "MCP config + presets + agent config",
+      "Model policy + prompt diff/restore + prompt agent",
+      "New-bot provisioning + workload templates",
+      "Library: CLI capabilities, MCP presets, shared skills",
+      "Opt-in tools: git, node (versioned), curl, playwright-cli",
+      "Console Fleet/Library/Prompts/Review + Library access",
+      "Watch checks + alerts + token auth + Docker image",
+      "Official MCP server on npm/GHCR",
+    ],
+  },
+  {
+    phase: "MVP",
+    items: [
+      "Prompt evals + smoke runs",
+      "Browser UI tests",
+      "Opt-in shared todo/memory MCP servers",
+    ],
+  },
   { phase: "Later", items: ["GitOps reconciliation", "Kubernetes adapter", "Cost & budget alerts"] },
 ];
 
@@ -42,7 +72,8 @@ kind: Bot
 metadata:
   name: examplebot
   repo: example/examplebot
-  githubIdentity: examplebot
+  forge: github
+  identity: examplebot
 runtime:
   adapter: orca
   placement: host:worker-1
@@ -97,7 +128,7 @@ export default function App() {
             </div>
             <div className="status-row">
               <span className="badge">Pre-alpha</span>
-              <span>Folds, live Orca/Docker/SSH adapters, prompt agent, watch + token-gated console live · MIT</span>
+              <span>Folds, adapters, Library + shared skills, templates, prompt agent, watch + token-gated console live · MIT</span>
             </div>
           </div>
           <aside className="hero-panel" aria-label="Charterfold at a glance">
@@ -110,6 +141,10 @@ export default function App() {
               <li>
                 <span>secrets</span>
                 <strong>0600 files on your host</strong>
+              </li>
+              <li>
+                <span>library</span>
+                <strong>opt-in CLI tools, MCP presets, shared skills</strong>
               </li>
               <li>
                 <span>prompts</span>
@@ -177,7 +212,8 @@ export default function App() {
               Charterfold keeps desired state in{" "}
               <code>bots/&lt;name&gt;.yaml</code>, a shared <code>model-policy.yaml</code>{" "}
               (<code>shared.model</code> and optional <code>shared.effort</code>, with per-bot and
-              job overrides), optional <code>secrets.yaml</code> / <code>mcp.yaml</code>, and plain
+              job overrides), optional <code>secrets.yaml</code>, <code>mcp.yaml</code>,
+              <code>capabilities.yaml</code>, <code>skills.yaml</code>, workload templates, and plain
               Markdown prompts, then reconciles it against live runtimes through a small adapter interface.
               The console and CLI speak the same API, so an agent can drive it too.
             </p>

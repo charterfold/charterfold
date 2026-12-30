@@ -5,16 +5,19 @@ provisioning, versioned prompt and model governance, and operations monitoring
 built for long-running bots rather than one-off agents.
 
 **Status:** pre-alpha implementation. Fold validation, local/Orca/Docker/SSH
-adapters and apply, secrets/MCP/provisioning schema, prompt/model governance and
-the review-gated prompt agent, watch checks with live Orca signals, the HTTP
-API + React console, and the official Docker image are implemented; see
-[Roadmap](#roadmap) and the GitHub issues for remaining work.
+adapters and apply, secrets/MCP/provisioning schema, forge-neutral bot
+provisioning and workload templates, the Library (CLI capabilities, MCP presets,
+shared skills with per-bot grants and adapter mounting), prompt/model governance
+and the review-gated prompt agent, watch checks with live Orca signals, the HTTP
+API + React console, the official Docker image, and the official MCP server
+(`@charterfold/mcp`) are implemented; see [Roadmap](#roadmap) and the GitHub
+issues for remaining work.
 
 ## Vocabulary
 
 | Term | Meaning |
 |---|---|
-| **Bot** | A named, always-on agent identity: purpose, repo, GitHub identity, runtime and prompts. |
+| **Bot** | A named, always-on agent identity: purpose, optional repo/forge identity, runtime and prompts. |
 | **Fold** | A managed group of bots on one or more hosts — the flock you tend. A fold is a directory on disk; its ordered `bots/*.yaml` files are the desired state. |
 | **Charter** | The bot's `SOUL.md` — its behavioural charter and guardrails. |
 | **Job** | A scheduled prompt that runs inside the bot's container, with its own cadence and checks. |
@@ -1032,8 +1035,8 @@ A plan never mutates. An apply backs up state/prompt files before replacing
 them and never emits a secret value in plan/apply output, logs, errors, or
 backups. The Orca (#8) and Docker/SSH (#9) adapters implement this contract as
 described above. See [`PROVISIONING-GAP.md`](PROVISIONING-GAP.md) for the
-provisioning coverage record and remaining gaps (workload templates, live
-Docker signals, bundled MCP servers, evals and browser UI tests).
+provisioning coverage record and remaining gaps (live Docker signals, shared
+todo/memory MCP servers, evals and browser UI tests).
 
 ## Watch checks
 
@@ -1178,7 +1181,7 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
   attached as `Authorization: Bearer` on API fetches by the console API client,
   which triggers the token prompt on `401`; no token values appear in logs,
   responses or DOM outside the password input.
-- The console is a three-view app shell (desktop sidebar, mobile bottom nav):
+- The console is a four-view app shell (desktop sidebar, mobile bottom nav):
   **Fleet** shows the shared model/effort policy strip above a compact fleet
   table with an on-demand detail drawer on desktop / bottom sheet on mobile;
   bot detail also offers an **Add automation** dialog for that bot: it collects
@@ -1187,11 +1190,16 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
   `POST /api/job/preview` to show the bot-spec and prompt diffs, and only writes
   through `POST /api/job/create` with `confirm: true` after explicit review
   (backups/history follow the job CRUD contract; invalid input keeps the draft
-  and shows the error); **Prompts** pairs a searchable bot/prompt tree with one
-  focused editor with Edit/Diff modes and a sticky review-gated save footer;
-  **Review** combines plan changes (per-action cards, collapsed no-op bots,
-  explicit review → confirm apply footer) with watch health/findings, redacted
-  secret metadata and safety notes. The shared model control uses `/api/models` catalog selects
+  and shows the error); Fleet also offers the **New bot** wizard (templates,
+  forge-neutral identity, charter, runtime capabilities, shared skills, keys,
+  MCP servers, preview/confirm) and a **Library access** tab in bot detail;
+  **Library** manages CLI capabilities, MCP presets, and shared skills with
+  add/edit/grant/remove modals and empty/loading/error/success states;
+  **Prompts** pairs a searchable bot/prompt tree with one focused editor with
+  Edit/Diff modes and a sticky review-gated save footer; **Review** combines
+  plan changes (per-action cards, collapsed no-op bots, explicit review →
+  confirm apply footer) with watch health/findings, redacted secret metadata
+  and safety notes. The shared model control uses `/api/models` catalog selects
   when available and falls back to text inputs with a clear warning when the
   catalog is unavailable. The UI never reimplements validation.
 - **Manual fold edits** (`editSharedModel`, `editPrompt`, `previewPromptEdit`,
@@ -1423,12 +1431,18 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    are left undone. The official MCP server (`@charterfold/mcp`, stdio +
    optional bearer-gated HTTP, read-only tools by default with opt-in
    confirm-gated mutations and multi-arch GHCR image) is implemented
-   ([#31](https://github.com/charterfold/charterfold/issues/31)).
+   ([#31](https://github.com/charterfold/charterfold/issues/31)). The console
+   also includes the Library page for CLI capabilities, MCP presets and shared
+   skills, the New bot provisioning wizard, bot Library access tab, and
+   workload templates ([#12](https://github.com/charterfold/charterfold/issues/12),
+   [#32](https://github.com/charterfold/charterfold/issues/32),
+   [#50](https://github.com/charterfold/charterfold/issues/50),
+   [#51](https://github.com/charterfold/charterfold/issues/51),
+   [#52](https://github.com/charterfold/charterfold/issues/52)).
 6. **Later** — GitOps reconciliation, prompt evals + smoke runs, cost/budget
-   alerts, Kubernetes adapter, provision templates for common bot workloads
-   ([#12](https://github.com/charterfold/charterfold/issues/12)), and opt-in
-   shared todo/memory MCP servers with configurable boundaries built on the MCP
-   config layer ([#17](https://github.com/charterfold/charterfold/issues/17),
+   alerts, Kubernetes adapter, and opt-in shared todo/memory MCP servers with
+   configurable boundaries built on the MCP config layer
+   ([#17](https://github.com/charterfold/charterfold/issues/17),
    [#18](https://github.com/charterfold/charterfold/issues/18)). Independent
    per-job automation CRUD API/CLI is implemented in
    ([#30](https://github.com/charterfold/charterfold/issues/30)).

@@ -102,6 +102,9 @@ Read-only tools are always available:
 - `charterfold_jobs_list`, `charterfold_job_get`, `charterfold_job_preview`
 - `charterfold_history`, `charterfold_secrets`, `charterfold_status`,
   `charterfold_watch`, `charterfold_adopt_preview`
+- `charterfold_capabilities_list`, `charterfold_mcp_presets_list`,
+  `charterfold_skills_list`, `charterfold_templates_list`
+- `charterfold_provision_preview`
 
 Mutating tools are omitted from `tools/list` unless mutations are explicitly
 enabled, and every call also requires `confirm: true`:
@@ -111,6 +114,8 @@ enabled, and every call also requires `confirm: true`:
   `charterfold_prompt_restore`, `charterfold_prompt_rewrite_apply`
 - `charterfold_adopt`
 - `charterfold_job_create`, `charterfold_job_update`, `charterfold_job_delete`
+- `charterfold_capabilities_save`, `charterfold_mcp_presets_save`,
+  `charterfold_skills_save`, `charterfold_provision_bot`
 
 Every mutation keeps the core contract: preview is read-only, writes back up
 old fold files under `<state>/fold-backups/`, append hash-only history entries,

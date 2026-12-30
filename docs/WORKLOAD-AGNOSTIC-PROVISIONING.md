@@ -41,9 +41,10 @@ for GitHub, Forgejo, and no-forge bots.
 
 - Split the runtime recipe/base image into independently selectable
   capabilities: forge CLIs (GitHub CLI, generic git credential wrapper),
-  scraping/headless browser, document tools, Python tooling, and skills.
-- Remove the assumption that every bot inherits `gh` and scraping libraries by
-  default; a capability a bot does not request is not installed or mounted.
+  browser automation (`playwright-cli`), git/node/curl, document tools, Python
+  tooling, and skills.
+- Remove the assumption that every bot inherits `gh`, git, curl, or browser
+  libraries by default; a capability a bot does not request is not installed or mounted.
 - Keep capability names in desired state (through the existing tool-profile /
   `runtime.image.override.tools` model, or a documented successor) so plan,
   apply, list, and drift can report them.

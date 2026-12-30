@@ -8,20 +8,23 @@ Charterfold is a self-hosted control plane for always-on agent bots: declarative
 provisioning, versioned prompt and model governance, and operations monitoring
 built for long-running bots rather than one-off agents.
 
-**Status: pre-alpha.** The site, [design brief](docs/SPEC.md), v0 fold validation
+**Status: pre-alpha.** The site, [design brief](docs/SPEC.md), fold validation
 CLI, `plan`/`apply` with the `local` reference adapter, per-bot/shared secrets
 with hash-only rotation, default/per-bot MCP server config (`npx`/`uvx` in bot
 containers, secret env refs), model policy resolution, prompt diff/restore/history
 and manual model/prompt editing with review, backups, and history, console/API/CLI/MCP
-new-bot provisioning with charter and per-bot `0600` key files, workload-agnostic identity/capabilities/per-bot MCP selection with templates (`open-source-contributor`, `forgejo-contributor`, `daily-digest-emailer`, `generic-scheduled-bot`), the
-review-gated prompt agent (inspect/rewrite per bot with streaming progress,
-editable proposals, cancel/max tokens and secret-free run logs; CLI/API/console),
-watch checks with live Orca signals and dry-run/optional webhook alerts, the HTTP
-API + React console, live Orca/Docker/SSH adapters, the official Docker image,
-and the official Charterfold MCP server (`@charterfold/mcp` / Docker, read-only
-tools by default with opt-in confirm-gated mutations) are live; provision
-templates, prompt evals, browser UI tests, and opt-in shared todo/memory MCP
-servers are next. Watch the repo or open an issue.
+new-bot provisioning with charter and per-bot `0600` key files, workload-agnostic
+identity/capabilities/per-bot MCP selection, the **Library** page (CLI capability
+catalog, MCP presets, and shared skills with per-bot read-only/read-write grants),
+workload templates (`open-source-contributor`, `forgejo-contributor`,
+`daily-digest-emailer`, `generic-scheduled-bot`), the review-gated prompt agent
+(inspect/rewrite per bot with streaming progress, editable proposals, cancel/max
+tokens and secret-free run logs; CLI/API/console), watch checks with live Orca
+signals and dry-run/optional webhook alerts, the HTTP API + React console, live
+Orca/Docker/SSH adapters, the official Docker image, and the official Charterfold
+MCP server (`@charterfold/mcp` / Docker, read-only tools by default with opt-in
+confirm-gated mutations) are live; prompt evals, browser UI tests, and opt-in
+shared todo/memory MCP servers are next. Watch the repo or open an issue.
 
 - Site: <https://charterfold.dev>
 - Issues: <https://github.com/charterfold/charterfold/issues>
@@ -133,6 +136,24 @@ run inside each bot's container at runtime and are never executed by
 `{secret: <name>}` (declared in that bot's `runtime.secrets`) or `{value: ...}`;
 effective config is visible in `charterfold list`, `/api/fold`, the console,
 and `plan` renders changes as `update-mcp` actions.
+
+The console **Library** page manages three shared resource types, all opt-in per
+bot:
+
+- **CLI tools** — built-in capability profiles (`github-cli`, `git`,
+  `node` with `node@<major>` version selection, `curl`, `playwright-cli`,
+  `document-tools`, `python-tools`, `skills`) plus custom
+  `capabilities.yaml` entries with declarative apt/npm/pip package lists.
+- **MCP presets** — `mcp.yaml` servers with command/args/env and usage counts;
+  secret references show as “fill on bot” placeholders, never secret values.
+- **Skills** — `skills.yaml` + `skills/<name>/SKILL.md` bundles with per-bot
+  read-only/read-write grants. New-bot provisioning and the bot detail
+  **Library access** tab edit the same grants. Docker/SSH mounts granted skills
+  at `/home/node/.agents/skills/<skill>`; Orca copies them into the container.
+  Plan/apply emit `update-skills` and verify reports skill drift.
+
+Library edits are confirm-gated, back up under `<state>/fold-backups/`, and
+record hash-only `edit-capabilities`, `edit-mcp`, and `edit-skills` history.
 
 `validate` exits `0` when valid (warnings allowed), `1` on validation errors,
 and `2` on usage or unreadable-input errors. `plan` is read-only; `apply` backs
@@ -271,7 +292,9 @@ API endpoints: `GET /api/health`, `/api/models`, `/api/fold`, `/api/validate`,
 `/api/jobs`, `/api/job`, `GET /api/prompt`, `POST /api/prompt/preview`,
 `POST /api/prompt/edit`, `POST /api/prompt/restore`, `POST /api/prompt/rewrite`,
 `POST /api/prompt/rewrite/stream`, `POST /api/prompt/rewrite/apply`,
-`GET/POST /api/adopt`, `POST /api/job/*`, `POST /api/policy`, and
+`GET/POST /api/adopt`, `POST /api/job/*`, `POST /api/policy`,
+`GET/POST /api/capabilities`, `GET/POST /api/mcp-presets`, `GET/POST /api/skills`,
+`GET /api/templates`, `POST /api/provision/preview`, `POST /api/provision`, and
 `POST /api/apply` (explicit confirmation). `/api/models` returns the live
 sanitized model catalog with supported efforts and defaults (or `models: []`
 plus a clear `error` when unavailable); the console uses it for shared
@@ -287,8 +310,11 @@ run logs under `<state>/rewrite-runs/` (`0600`, latest 50). Configure its
 OpenRouter key with `CHARTERFOLD_OPENROUTER_KEY_FILE` (a `0600` key file path,
 read per request) or `CHARTERFOLD_OPENROUTER_API_KEY` / `OPENROUTER_API_KEY`
 (and optional `CHARTERFOLD_OPENROUTER_ENDPOINT`), never in argv/fold files.
-The console is a focused three-view workspace: **Fleet** (compact rows, shared
-model/effort policy strip, and an on-demand detail drawer/sheet), **Prompts**
+The console is a focused four-view workspace: **Fleet** (compact rows, shared
+model/effort policy strip, an on-demand detail drawer/sheet with Summary,
+Config, and Library access tabs, plus the New bot provisioning wizard),
+**Library** (CLI tools, MCP presets, and shared skills with grants and states),
+**Prompts**
 (searchable prompt tree with a focused Edit/Diff editor and review-gated save,
 plus the review-gated prompt-agent panel for inspect/rewrite runs with per-bot
 cards, target tabs, starter presets, editable proposals/diffs, cancel and
@@ -307,9 +333,11 @@ core domain model over the Model Context Protocol, with a published multi-arch
 Docker image `ghcr.io/charterfold/charterfold-mcp` (stdio by default, non-root,
 no secrets baked). Read-only tools cover validate/fold summary/list, effective
 model/MCP/runtime/secrets metadata, plan, models, prompt read/diff/rewrite
-preview, job list/get/preview, history, watch/status, secrets metadata and
-adoption preview. Mutating tools (apply, shared model edit, prompt edit/restore,
-rewrite apply, adopt, job create/update/delete) are omitted from `tools/list`
+preview, job list/get/preview, history, watch/status, secrets metadata,
+capability catalog, MCP presets, workload templates, shared skills, provisioning
+preview and adoption preview. Mutating tools (apply, shared model edit, prompt
+edit/restore, rewrite apply, adopt, job create/update/delete, capability save,
+MCP preset save, skill save, and bot provisioning) are omitted from `tools/list`
 unless explicitly opted in, and every call also requires `confirm: true`;
 mutations keep backups, hash-only history and secret redaction.
 
@@ -387,7 +415,9 @@ packages/mcp/            @charterfold/mcp — official MCP server (stdio + optio
 packages/console/        @charterfold/console — React + Vite console (brand tokens, responsive)
 examples/examplebot/     Fictional example fold (orca adapter spec)
 examples/localbot/       Fictional example fold for the local reference adapter
-templates/runtime/       Generic secret-free wrapper/entrypoint templates
+templates/runtime/       Generic secret-free wrapper/entrypoint templates and opt-in capability profiles
+templates/workloads/     Workload templates (GitHub/Forgejo contributor, digest emailer, generic)
+scripts/                 Dev runner, release script, runtime-template checks
 Dockerfile               Node 26 runtime image (non-root, /state volume default)
 Dockerfile.mcp           Node 26 MCP server image (non-root, stdio default, /fold + /state)
 .github/workflows/       CI, GHCR publish (main + MCP), and GitHub Pages deploy
