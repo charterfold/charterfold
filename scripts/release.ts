@@ -1,10 +1,15 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 
 const USAGE = `Usage: npm run release -- <version>
 
 Cut a Charterfold package release:
-  1. npm version <version> for @charterfold/core and @charterfold/mcp
+  1. bump @charterfold/core and @charterfold/mcp package versions
   2. sync workspace @charterfold/core dependency versions and package-lock
   3. commit, tag v<version>, and push main + the tag
 
@@ -58,25 +63,34 @@ if (existingTag !== "") {
   process.exit(2);
 }
 
-run("npm", [
-  "version",
-  version,
-  "--workspace",
-  "@charterfold/core",
-  "--workspace",
-  "@charterfold/mcp",
-  "--no-git-tag-version",
-]);
-
-for (const workspace of ["charterfold", "@charterfold/server", "@charterfold/mcp"]) {
-  run("npm", [
-    "pkg",
-    "set",
-    `dependencies.@charterfold/core=${version}`,
-    "--workspace",
-    workspace,
-  ]);
+function updateJson(relative: string, mutate: (data: Record<string, unknown>) => void): void {
+  const file = path.join(ROOT, relative);
+  const data = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  mutate(data);
+  writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
 }
+
+function setCoreDependency(relative: string): void {
+  updateJson(relative, (data) => {
+    const dependencies = data.dependencies;
+    if (typeof dependencies !== "object" || dependencies === null || Array.isArray(dependencies)) {
+      throw new Error(`${relative} has no dependencies mapping`);
+    }
+    (dependencies as Record<string, string>)["@charterfold/core"] = version;
+  });
+}
+
+function setPackageVersion(relative: string): void {
+  updateJson(relative, (data) => {
+    data.version = version;
+  });
+}
+
+setPackageVersion("packages/core/package.json");
+setPackageVersion("packages/mcp/package.json");
+setCoreDependency("packages/mcp/package.json");
+setCoreDependency("packages/cli/package.json");
+setCoreDependency("packages/server/package.json");
 
 run("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]);
 
