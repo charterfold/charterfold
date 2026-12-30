@@ -4,6 +4,18 @@
   "type": "module",
   "description": "Charterfold domain model, fold loader, and validation",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/charterfold/charterfold.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://charterfold.dev",
+  "bugs": {
+    "url": "https://github.com/charterfold/charterfold/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
