@@ -28,6 +28,7 @@ import {
   resolveModelPolicies,
   runWatchChecks,
   updateJob,
+  writeRewriteRunLog,
 } from "@charterfold/core";
 import type {
   AdoptionReport,
@@ -98,9 +99,11 @@ Options:
   --content <text>               New job prompt content (or --content-file <path>)
   --content-file <path>          Read new job prompt content from a file
   --instruction <text>           Operator instruction for prompt rewrite
+  --mode <inspect|rewrite>       Prompt agent mode (default: rewrite)
   --target <charter|job|both>    Rewrite target scope (default: both)
   --bots <a,b>                   Comma-separated bot names for prompt rewrite
   --jobs <a,b>                   Comma-separated job names for prompt rewrite
+  --max-tokens <n>               Max output tokens for prompt rewrite (optional)
   --stream                       Stream rewrite progress to stderr
   --preview                      Print a read-only preview/diff (jobs, adopt)
   --confirm                      Explicitly confirm a jobs create/update/delete or adopt write
@@ -954,16 +957,18 @@ function createCliRewriteProvider(): RewriteProvider | string {
 function printRewriteProgress(event: RewriteProgressEvent): void {
   if (event.type === "start") {
     process.stderr.write(
-      `REWRITE start prompts=${event.total} model=${event.modelPolicy.model} effort=${event.modelPolicy.effort ?? "-"} source=${event.modelPolicy.source}\n`,
+      `REWRITE start mode=${event.mode} bots=${event.totalBots} prompts=${event.totalTargets} model=${event.modelPolicy.model} effort=${event.modelPolicy.effort ?? "-"} source=${event.modelPolicy.source}${event.maxTokens !== null ? ` maxTokens=${event.maxTokens}` : ""}\n`,
     );
-  } else if (event.type === "target-start") {
+  } else if (event.type === "bot-start") {
     process.stderr.write(
-      `REWRITE target ${event.index}/${event.total} ${event.bot}/${event.job ?? "charter"}\n`,
+      `REWRITE bot ${event.index}/${event.totalBots} ${event.bot} targets=${event.targets.map((target) => target.job ?? "charter").join(",")}\n`,
     );
   } else if (event.type === "delta") {
     process.stderr.write(event.delta);
-  } else if (event.type === "target-complete") {
-    process.stderr.write(`\nREWRITE done ${event.bot}/${event.job ?? "charter"} changed=${event.changed}\n`);
+  } else if (event.type === "bot-complete") {
+    process.stderr.write(
+      `\nREWRITE done ${event.result.bot} ok=${event.result.ok} targets=${event.result.items.length}\n`,
+    );
   }
 }
 
@@ -973,17 +978,27 @@ function printRewriteResult(result: RewriteResult, json: boolean): void {
     return;
   }
   const lines = [
-    `REWRITE model=${result.modelPolicy.model} effort=${result.modelPolicy.effort ?? "-"} source=${result.modelPolicy.source} prompts=${result.summary.total} changed=${result.summary.changed}`,
+    `REWRITE mode=${result.mode} model=${result.modelPolicy.model} effort=${result.modelPolicy.effort ?? "-"} source=${result.modelPolicy.source} bots=${result.summary.totalBots} prompts=${result.summary.totalTargets} ok=${result.summary.ok} failed=${result.summary.failed} changed=${result.summary.changed} unchanged=${result.summary.unchanged}`,
   ];
-  for (const proposal of result.proposals) {
-    lines.push(
-      `PROMPT ${proposal.bot} ${proposal.job ?? "charter"} ${proposal.declared} changed=${proposal.changed}`,
-    );
-    if (proposal.patch !== null) {
-      for (const line of proposal.patch.trimEnd().split("\n")) lines.push(`  ${line}`);
+  for (const bot of result.bots) {
+    lines.push(`BOT ${bot.bot} ok=${bot.ok}${bot.error ? ` error=${bot.error}` : ""}${bot.summary ? ` summary=${bot.summary}` : ""}`);
+    for (const item of bot.items) {
+      const label = `${item.bot}/${item.job ?? "charter"}`;
+      lines.push(
+        `PROMPT ${label} ${item.declared} ok=${item.ok} changed=${item.changed} unchanged=${item.unchanged}${item.error ? ` error=${item.error}` : ""}`,
+      );
+      if (item.summary) lines.push(`  summary: ${item.summary}`);
+      for (const issue of item.issues) lines.push(`  issue: ${issue}`);
+      for (const suggestion of item.suggestions) lines.push(`  suggestion: ${suggestion}`);
+      for (const change of item.changes) lines.push(`  change: ${change}`);
+      if (item.patch !== null) {
+        for (const line of item.patch.trimEnd().split("\n")) lines.push(`  ${line}`);
+      }
     }
   }
-  if (result.summary.changed === 0) lines.push("No prompt changes proposed.");
+  if (result.mode === "rewrite" && result.summary.changed === 0) {
+    lines.push("No prompt changes proposed.");
+  }
   process.stdout.write(`${lines.join("\n")}\n`);
 }
 
@@ -1159,9 +1174,11 @@ async function run(argv: string[]): Promise<number> {
         content: { type: "string" },
         "content-file": { type: "string" },
         instruction: { type: "string" },
+        mode: { type: "string" },
         target: { type: "string" },
         bots: { type: "string" },
         jobs: { type: "string" },
+        "max-tokens": { type: "string" },
         stream: { type: "boolean", default: false },
       },
     });
@@ -1394,6 +1411,24 @@ async function run(argv: string[]): Promise<number> {
         process.stderr.write(`charterfold: --target must be "charter", "job", or "both"\n`);
         return 2;
       }
+      const mode = values.mode ?? "rewrite";
+      if (mode !== "inspect" && mode !== "rewrite") {
+        process.stderr.write(`charterfold: --mode must be "inspect" or "rewrite"\n`);
+        return 2;
+      }
+      let maxTokens: number | undefined;
+      if (values["max-tokens"] !== undefined) {
+        const parsed = Number(values["max-tokens"]);
+        if (!Number.isInteger(parsed)) {
+          process.stderr.write(`charterfold: --max-tokens must be an integer\n`);
+          return 2;
+        }
+        maxTokens = parsed;
+      }
+      if (values.confirm && mode === "inspect") {
+        process.stderr.write("charterfold: --confirm is only valid in rewrite mode\n");
+        return 2;
+      }
       const fold = loadFoldOrExit(promptArgs[0]);
       if (typeof fold === "number") return fold;
       if (!fold.ok) {
@@ -1404,11 +1439,13 @@ async function run(argv: string[]): Promise<number> {
       const jobs = splitCsv(values.jobs);
       const request: RewriteRequest = {
         instruction: values.instruction,
+        mode,
         target,
         ...(bots !== undefined ? { bots } : {}),
         ...(jobs !== undefined ? { jobs } : {}),
         ...(values.model !== undefined ? { model: values.model } : {}),
         ...(values.effort !== undefined ? { effort: values.effort } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
       };
       const provider = createCliRewriteProvider();
       if (typeof provider === "string") {
@@ -1416,9 +1453,17 @@ async function run(argv: string[]): Promise<number> {
         return 2;
       }
       try {
+        const started = Date.now();
         const result = await proposeRewrites(fold.root, request, provider, {
           ...(values.stream ? { onProgress: printRewriteProgress } : {}),
         });
+        if (values.state !== undefined && values.state.trim() !== "") {
+          try {
+            writeRewriteRunLog(values.state, result, Date.now() - started);
+          } catch {
+            // Best-effort run log; never fail the operator's rewrite on log I/O.
+          }
+        }
         if (!values.confirm) {
           printRewriteResult(result, values.json);
           return 0;
@@ -1429,14 +1474,15 @@ async function run(argv: string[]): Promise<number> {
           );
           return 2;
         }
-        const selected: RewriteApplyProposal[] = result.proposals
-          .filter((proposal) => proposal.changed)
-          .map((proposal) => ({
-            bot: proposal.bot,
-            target: proposal.target,
-            ...(proposal.job !== undefined ? { job: proposal.job } : {}),
-            proposedContent: proposal.proposedContent,
-            oldSha256: proposal.oldSha256,
+        const selected: RewriteApplyProposal[] = result.bots
+          .flatMap((bot) => bot.items)
+          .filter((item) => item.changed && item.proposedContent !== null)
+          .map((item) => ({
+            bot: item.bot,
+            target: item.target,
+            ...(item.job !== undefined ? { job: item.job } : {}),
+            proposedContent: item.proposedContent as string,
+            oldSha256: item.oldSha256,
           }));
         const applied =
           selected.length === 0

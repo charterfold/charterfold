@@ -34,6 +34,7 @@ import {
   resolveModelPolicies,
   runWatchChecks,
   updateJob,
+  writeRewriteRunLog,
 } from "@charterfold/core";
 import type {
   Adapter,
@@ -256,6 +257,13 @@ function rewriteRequestFromBody(body: Record<string, unknown>): RewriteRequest {
     throw new RequestError(400, "instruction is required");
   }
   if (
+    body.mode !== undefined &&
+    body.mode !== "inspect" &&
+    body.mode !== "rewrite"
+  ) {
+    throw new RequestError(400, 'mode must be "inspect" or "rewrite"');
+  }
+  if (
     body.target !== undefined &&
     body.target !== "charter" &&
     body.target !== "job" &&
@@ -276,15 +284,28 @@ function rewriteRequestFromBody(body: Record<string, unknown>): RewriteRequest {
   ) {
     throw new RequestError(400, "effort must be a string or null");
   }
+  let maxTokens: number | null | undefined;
+  if (body.maxTokens !== undefined && body.maxTokens !== null && body.maxTokens !== "") {
+    const value =
+      typeof body.maxTokens === "number" ? body.maxTokens : Number(body.maxTokens);
+    if (!Number.isInteger(value) || value < 1 || value > 1_000_000) {
+      throw new RequestError(400, "maxTokens must be an integer between 1 and 1000000");
+    }
+    maxTokens = value;
+  } else if (body.maxTokens === null) {
+    maxTokens = null;
+  }
   const bots = stringListFromBody(body.bots, "bots");
   const jobs = stringListFromBody(body.jobs, "jobs");
   return {
     instruction: body.instruction,
+    ...(body.mode !== undefined ? { mode: body.mode } : {}),
     ...(body.target !== undefined ? { target: body.target } : {}),
     ...(bots !== undefined ? { bots } : {}),
     ...(jobs !== undefined ? { jobs } : {}),
     ...(body.model !== undefined ? { model: body.model as string } : {}),
     ...(body.effort !== undefined ? { effort: body.effort as string | null } : {}),
+    ...(maxTokens !== undefined ? { maxTokens } : {}),
   };
 }
 
@@ -779,7 +800,17 @@ async function handleRequest(
       return;
     }
     if (pathname === "/api/prompt/rewrite") {
+      if (request.mode === "inspect" && body.confirm === true) {
+        sendJson(res, 400, { ok: false, error: "confirm is only valid in rewrite mode" });
+        return;
+      }
+      const started = Date.now();
       const result = await proposeRewrites(options.foldRoot, request, provider);
+      try {
+        writeRewriteRunLog(options.stateRoot, result, Date.now() - started);
+      } catch {
+        // Best-effort run log; never fail the request on log I/O.
+      }
       sendJson(res, 200, { ok: true, preview: true, ...result });
       return;
     }
@@ -798,15 +829,25 @@ async function handleRequest(
       res.write(`${JSON.stringify(event)}\n`);
     };
     try {
-      await proposeRewrites(options.foldRoot, request, provider, {
+      const started = Date.now();
+      const result = await proposeRewrites(options.foldRoot, request, provider, {
         signal: controller.signal,
         onProgress: (event) => {
           writeEvent(event);
         },
       });
+      try {
+        writeRewriteRunLog(options.stateRoot, result, Date.now() - started);
+      } catch {
+        // Best-effort run log; never fail the stream on log I/O.
+      }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      writeEvent({ type: "error", error: message });
+      if (controller.signal.aborted) {
+        writeEvent({ type: "cancelled" });
+      } else {
+        const message = error instanceof Error ? error.message : String(error);
+        writeEvent({ type: "error", error: message });
+      }
     } finally {
       if (!res.writableEnded) res.end();
     }

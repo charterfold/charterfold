@@ -536,8 +536,13 @@ the `orca-ide` container CLI observed at Orca `1.4.293`:
 - **CLI**: `plan`/`apply`/`status`/`watch` infer `orca` when the fold's bots use
   `spec.runtime.adapter: orca` (or accept `--adapter orca`); `--state` supplies
   the local history/backups/state root. `secrets` remains deployment-managed for
-  Orca. `signals()` reads an optional `<state>/signals.json` fixture sanitized
-  to known fields (contract extended in #27).
+  Orca. `signals()` derives per-bot watch signals from live inspection
+  (liveness, container running/isolation/mounts, owner artifacts, automations
+  with IDs/enabled/owner-override, agent-config model, model catalog) and merges
+  optional `<state>/signals.json` fixture overrides on top; values are sanitized
+  to known fields/statuses only, never secret values or prompt content.
+  Inspection/provider failures degrade to `watch.signal-error` warnings instead
+  of crashing or blocking.
 
 ### Docker/SSH runtime adapter
 
@@ -734,7 +739,7 @@ charterfold list [fold] [--json]
 charterfold plan  [fold] [--adapter local] --state <dir> [--secrets-dir <dir>] [--json]
 charterfold apply [fold] [--adapter local] --state <dir> [--secrets-dir <dir>] [--json]
 charterfold prompt diff [fold] --state <dir> [--bot <name>] [--json]
-charterfold prompt rewrite [fold] --instruction <text> [--bot <name> | --bots <a,b>] [--target charter|job|both] [--jobs <a,b>] [--model <id>] [--effort <id>] [--stream] [--confirm --state <dir>] [--json]
+charterfold prompt rewrite [fold] --instruction <text> [--mode inspect|rewrite] [--bot <name> | --bots <a,b>] [--target charter|job|both] [--jobs <a,b>] [--model <id>] [--effort <id>] [--max-tokens <n>] [--stream] [--confirm --state <dir>] [--json]
 charterfold prompt restore --state <dir> --bot <name> [--backup <path>] [--json]
 charterfold jobs list|get|create|update|delete [fold] ... [--preview] [--confirm] [--state <dir>] [--json]
 charterfold adopt [fold] --state <dir> [--adapter <id>] [--shared-model <model>] [--shared-effort <id>] [--preview|--confirm] [--override] [--json]
@@ -836,7 +841,8 @@ atomically replaces the scoped file preserving `0600`/`0700`. Missing sources
 are errors at plan/apply time (reported separately by `secrets` status).
 
 `signals()` reads an optional `<state>/watch.json` fixture for the local
-reference adapter; Docker (`signals.json`) and Orca (`signals.json` fixture or
+reference adapter; Docker (`signals.json`) and Orca (live inspection-derived
+signals merged with optional `<state>/signals.json` fixture overrides via an
 injected runner) sanitize the same live signal contract:
 
 ```json
@@ -1045,41 +1051,63 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
   never under the fold, never secret files). Each change appends `edit-model` /
   `edit-prompt` / `edit-job` to `<stateRoot>/history.jsonl` with actor/time/
   target/file and SHA-256 old/new hashes — no prompt contents or secret values.
-  Live-Orca watch signals are derived separately; fixture-only `signals.json`
-  behavior is tracked in [#43](https://github.com/charterfold/charterfold/issues/43).
   `charterfold history` renders these entries. Policy/prompt/job writes from
   the API require `{"confirm": true}`; preview is read-only. After editing
   desired state, `plan`/`apply` still carry it to runtime with runtime
   backups/history.
-- **Review-gated bulk prompt rewrites** (`proposeRewrites`,
-  `applyRewriteProposals`, and `createOpenRouterRewriteProvider` in
-  `rewrite.ts`): a request names bot scope (`bots`, default all), prompt scope
-  (`target: "charter" | "job" | "both"`, optional `jobs` filter), instruction,
-  and the model/effort policy (request override or fold shared policy, reported
-  as `request`/`shared`). Only selected resolved prompt contents plus the
-  instruction enter the provider context — never secrets or unrelated files.
-  Providers are injectable (`RewriteProvider.rewrite(input, { onDelta?, signal? })`);
-  the OpenRouter provider reads `CHARTERFOLD_OPENROUTER_API_KEY` (or
-  `OPENROUTER_API_KEY`) and optional `CHARTERFOLD_OPENROUTER_ENDPOINT` from the
-  environment, never argv/specs/logs/errors. Proposals include per-prompt
-  unified diffs, old/new SHA-256 hashes and proposed content; nothing writes
-  until explicit confirm. Applying validates every proposal, rejects stale
-  `oldSha256` before writing any prompt, backs up old prompt files under
-  `fold-backups/`, writes atomically preserving mode, and records `edit-prompt`
-  history entries with hashes only. Tests use fake providers/fetch only — no
-  network or real credentials.
-  CLI `charterfold prompt rewrite [fold] --instruction <text> [--bot <name> |
-  --bots <a,b>] [--target charter|job|both] [--jobs <a,b>] [--model <id>]
-  [--effort <id>] [--stream] [--confirm --state <dir>] [--json]` previews
-  diffs and writes nothing without `--confirm`; `--stream` writes progress to
-  stderr. HTTP API: `POST /api/prompt/rewrite` returns proposals read-only;
-  `POST /api/prompt/rewrite/stream` returns `application/x-ndjson` progress
-  events (`start`, `target-start`, `delta`, `target-complete`, `complete`);
-  `POST /api/prompt/rewrite/apply` requires `{"confirm": true, "proposals":
-  [...]}`. The console Prompts view exposes a bulk rewrite panel with bot/target
-  scope, model/effort selection, instruction, streaming progress, per-prompt
-  diffs and review → confirm apply; apply never touches live runtime (Review
-  apply remains explicit).
+- **Review-gated prompt agent (`inspect` + `rewrite`)** (`proposeRewrites`,
+  `applyRewriteProposals`, `buildRewriteMessages`, `writeRewriteRunLog`, and
+  `createOpenRouterRewriteProvider` in `rewrite.ts`): a request names `mode`
+  (`inspect` or `rewrite`, default `rewrite`), bot scope (`bots`, default all),
+  prompt scope (`target: "charter" | "job" | "both"`, optional `jobs` filter),
+  instruction, optional `maxTokens` (1–1,000,000; omitted uses provider/model
+  default), and the model/effort policy (request override or fold shared policy,
+  reported as `request`/`shared`). **One provider call covers one bot across all
+  its selected targets** (charter + jobs together); job-only runs include the
+  current charter as reference context (not a requested target). Only selected
+  resolved prompt contents, metadata repo, instruction and reference charter
+  enter the provider context — never secrets or unrelated files.
+  Providers implement `RewriteProvider.complete(input, { onDelta?, signal? })`
+  and return structured `{ summary, items, usage? }`; the OpenRouter provider
+  reads `CHARTERFOLD_OPENROUTER_API_KEY` (or `OPENROUTER_API_KEY`) and optional
+  `CHARTERFOLD_OPENROUTER_ENDPOINT` from the environment, never
+  argv/specs/logs/errors, strips an `openrouter/` model prefix for the API
+  call, parses the model's JSON response (targets `charter`/`job` with job
+  names echoed), streams deltas when requested, and fails clearly on
+  `finish_reason=length` truncation ("Raise Max output tokens…").
+  `inspect` returns summary/issues/suggestions per target with no proposed
+  content and no writes. `rewrite` returns per-target unified diffs, old/new
+  SHA-256 hashes, proposed editable content, changes/summary/usage; per-bot
+  provider errors or omitted targets are reported on that bot/target without
+  aborting other bots, and requests can be cancelled via the abort signal.
+  Nothing writes until explicit confirm. Applying validates every proposal,
+  rejects stale `oldSha256` before writing any prompt, backs up old prompt files
+  under `fold-backups/`, writes atomically preserving mode, and records
+  `edit-prompt` history entries with hashes only. Each run writes a secret-free
+  audit log to `<stateRoot>/rewrite-runs/<timestamp>-<mode>.json` (mode `0600`,
+  keeping the latest 50; names/hashes/status/summary/usage only — never prompt
+  content, instruction, secret values or credentials). Tests use fake
+  providers/fetch only — no network or real credentials.
+  CLI `charterfold prompt rewrite [fold] --instruction <text> [--mode
+  inspect|rewrite] [--bot <name> | --bots <a,b>] [--target charter|job|both]
+  [--jobs <a,b>] [--model <id>] [--effort <id>] [--max-tokens <n>] [--stream]
+  [--confirm --state <dir>] [--json]` previews diffs/findings and writes
+  nothing without `--confirm` (only valid in rewrite mode); `--stream` writes
+  per-bot progress to stderr. HTTP API: `POST /api/prompt/rewrite` runs a
+  preview/inspect read-only; `POST /api/prompt/rewrite/stream` returns
+  `application/x-ndjson` progress events (`start`, `bot-start`, `delta`,
+  `bot-complete`, `complete`, `cancelled`, `error`); aborting the request
+  cancels in-flight provider calls; `POST /api/prompt/rewrite/apply` requires
+  `{"confirm": true, "proposals": [...]}`. The console Prompts view exposes a
+  prompt-agent panel: bot checkboxes, Inspect only / Propose rewrites mode,
+  target scope, model/effort select, optional max output tokens, instruction
+  with starter presets (Audit all prompts / Tighten & clarify / Align shared
+  rules / Fix charter drift), one streaming card per selected bot with target
+  tabs (SOUL.md + each job) showing summaries/issues/suggestions or an editable
+  proposed prompt + live line diff, per-target review→confirm Apply, Apply all
+  proposed, and Cancel run that aborts pending requests while keeping completed
+  bot cards. Apply saves desired-state rewrites only; live apply stays explicit
+  in Review.
 - Run locally: `npm run build` then
   `npm run server -- --fold <fold> --state <dir> [--secrets-dir <dir>] [--adapter local|orca|docker|ssh] [--remote-runtime-root <dir>] --port 8787`;
   for console development run the server and `npm run dev:console` (Vite proxies
@@ -1185,5 +1213,4 @@ and not lost in PR prose:
 
 - [#14](https://github.com/charterfold/charterfold/issues/14) — prompt evaluation and smoke-run harness
 - [#16](https://github.com/charterfold/charterfold/issues/16) — browser-level console UI tests and screenshots
-- [#42](https://github.com/charterfold/charterfold/issues/42) — bulk rewrite agent parity refinements (inspect mode, per-bot batching, editable proposals, cancel/max tokens)
-- [#43](https://github.com/charterfold/charterfold/issues/43) — derive live Orca watch signals from adapter inspection instead of fixture-only `signals.json`
+

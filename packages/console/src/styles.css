@@ -2601,3 +2601,139 @@ p {
 .remember-token input {
   margin: 0;
 }
+
+.rewrite-starters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rewrite-max-tokens {
+  max-width: 200px;
+}
+
+.rewrite-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rewrite-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+}
+
+.rewrite-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rewrite-card-head strong {
+  color: var(--ink);
+}
+
+.rewrite-card-error {
+  margin: 0;
+}
+
+.rewrite-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+
+.rewrite-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  font-size: 11px;
+}
+
+.rewrite-tab.active {
+  border-color: var(--moss);
+  background: var(--moss-soft);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.tab-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--rust);
+}
+
+.rewrite-target {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rewrite-summary {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.rewrite-findings ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 11px;
+  color: var(--text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.rewrite-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rewrite-proposal-text {
+  width: 100%;
+  min-height: 160px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.rewrite-target-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 700px) {
+  .rewrite-max-tokens {
+    max-width: none;
+  }
+
+  .rewrite-proposal-text {
+    min-height: 140px;
+  }
+
+  .rewrite-target-actions .btn,
+  .rewrite-actions .btn {
+    min-height: 42px;
+  }
+}

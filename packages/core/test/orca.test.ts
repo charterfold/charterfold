@@ -18,6 +18,7 @@ import {
   loadFold,
   PlanError,
   previewAdoptionFromAdapter,
+  runWatchChecks,
 } from "../src/index.ts";
 import type { CommandResult, CommandRunner } from "../src/index.ts";
 
@@ -1114,6 +1115,106 @@ shared:
     const drift = await adapter.verify(loadFold(fixture.foldRoot));
     const codes = new Set(drift.map((finding) => finding.code));
     assert.equal(codes.has("drift.container-not-running"), true);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("derives live watch signals from Orca inspection and merges signals.json overrides", async () => {
+  const fixture = setup();
+  try {
+    const runner = new FakeOrcaRunner(fixture.base);
+    runner.automations = [
+      automation("auto-1", "daily-review", "# Daily review\n", { enabled: false }),
+      automation("auto-3", "nightly-audit", "# Nightly audit\n", { enabled: false }),
+    ];
+    const adapter = new OrcaAdapter({ root: fixture.stateRoot, runner, actor: "tester" });
+    const signals = await adapter.signals();
+    assert.equal(signals.adapter, "orca");
+    assert.equal(signals.bots.length, 1);
+    const bot = signals.bots[0];
+    assert.equal(bot.name, "examplebot");
+    assert.equal(bot.alive, true);
+    assert.equal(bot.model, "provider/example-model");
+    assert.equal(bot.agentConfigModel, "provider/example-model");
+    assert.equal(bot.container?.name, CONTAINER);
+    assert.equal(bot.container?.running, true);
+    assert.equal(bot.container?.isolation, "ok");
+    assert.equal((bot.container?.mounts ?? []).length, 2);
+    assert.deepEqual(bot.owner, { homeChat: true, avatar: true });
+    assert.deepEqual(bot.automations, [
+      { name: "daily-review", id: "auto-1", enabled: false },
+      { name: "nightly-audit", id: "auto-3", enabled: false },
+    ]);
+    assert.deepEqual(bot.modelCatalog, [
+      "provider/example-model",
+      "provider/example-model-v2",
+      "provider/job-model",
+    ]);
+
+    const fold = loadFold(fixture.foldRoot);
+    const snapshot = await adapter.inspect();
+    const findings = runWatchChecks({
+      fold,
+      snapshot,
+      signals,
+      drift: [],
+      now: new Date("2026-12-29T12:00:00Z"),
+    });
+    assert.equal(findings.some((finding) => finding.code === "watch.liveness-unknown"), false);
+    assert.equal(findings.some((finding) => finding.code === "watch.container-signal-missing"), false);
+    assert.equal(findings.some((finding) => finding.code === "watch.automation-signal-missing"), false);
+    assert.equal(
+      findings.some((finding) => finding.code === "watch.automation-disabled" && finding.bot === "examplebot"),
+      true,
+    );
+
+    // Explicit fixture overrides merge over the live-derived values.
+    mkdirSync(fixture.stateRoot, { recursive: true });
+    writeFileSync(
+      path.join(fixture.stateRoot, "signals.json"),
+      JSON.stringify({
+        bots: [
+          {
+            name: "examplebot",
+            alive: false,
+            owner: { homeChat: false, avatar: true },
+            modelCatalog: ["provider/example-model"],
+          },
+        ],
+        modelCatalogInfo: {
+          models: [{ id: "provider/example-model", efforts: [], defaultEffort: null }],
+          source: "fixture",
+          fetchedAt: null,
+          error: null,
+        },
+      }),
+    );
+    const overridden = await adapter.signals();
+    const mergedBot = overridden.bots[0];
+    assert.equal(mergedBot.alive, false);
+    assert.deepEqual(mergedBot.owner, { homeChat: false, avatar: true });
+    assert.deepEqual(mergedBot.modelCatalog, ["provider/example-model"]);
+    assert.equal(mergedBot.container?.running, true);
+    assert.equal(overridden.modelCatalogInfo?.source, "fixture");
+
+    // Stopped container and failing inspection degrade to statuses/warnings.
+    runner.running = false;
+    const stopped = await adapter.signals();
+    assert.equal(stopped.bots[0].alive, false);
+    assert.equal(stopped.bots[0].container?.running, false);
+
+    const failingRunner: CommandRunner = {
+      run: async () => {
+        throw new Error("docker unavailable");
+      },
+    };
+    const failingAdapter = new OrcaAdapter({ root: fixture.stateRoot, runner: failingRunner });
+    const failing = await failingAdapter.signals();
+    assert.equal(
+      failing.errors?.some((entry) => entry.code === "orca-signals-inspect") ?? false,
+      true,
+    );
   } finally {
     fixture.cleanup();
   }

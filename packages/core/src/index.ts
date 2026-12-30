@@ -105,24 +105,35 @@ export {
 export { diffPrompts } from "./prompt.ts";
 export {
   applyRewriteProposals,
+  buildRewriteMessages,
   createOpenRouterRewriteProvider,
   proposeRewrites,
+  writeRewriteRunLog,
 } from "./rewrite.ts";
 export type {
   OpenRouterRewriteOptions,
   RewriteApplyProposal,
   RewriteApplyResult,
+  RewriteBotInput,
+  RewriteBotResult,
+  RewriteMessage,
+  RewriteMode,
   RewriteModelPolicy,
   RewriteProgressEvent,
-  RewriteProposal,
   RewriteProposeOptions,
-  RewritePromptInput,
   RewriteProvider,
+  RewriteProviderItem,
   RewriteProviderOptions,
+  RewriteProviderResult,
   RewriteRequest,
   RewriteResult,
+  RewriteRunLog,
+  RewriteRunLogResult,
   RewriteTarget,
+  RewriteTargetInput,
+  RewriteTargetResult,
   RewriteTargetScope,
+  RewriteUsage,
 } from "./rewrite.ts";
 export {
   parseSecretsPolicy,

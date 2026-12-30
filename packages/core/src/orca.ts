@@ -25,6 +25,8 @@ import type {
   RuntimeJob,
   RuntimeMountInfo,
   RuntimeSnapshot,
+  WatchBotSignals,
+  WatchContainerSignal,
   WatchSignals,
 } from "./adapter.ts";
 import { resolveAgentConfigForBot } from "./agent-config.ts";
@@ -1734,11 +1736,86 @@ export class OrcaAdapter implements Adapter {
   }
 
   async signals(): Promise<WatchSignals> {
-    const signals = sanitizeSignalsFile(path.join(this.root, "signals.json"), this.id);
-    if (signals.modelCatalogInfo === undefined && this.lastCatalogInfo !== undefined) {
-      signals.modelCatalogInfo = this.lastCatalogInfo;
+    const fixture = sanitizeSignalsFile(path.join(this.root, "signals.json"), this.id);
+    let snapshot: RuntimeSnapshot;
+    try {
+      snapshot = await this.inspect();
+    } catch (error) {
+      const message = firstLine(errorMessage(error));
+      const errors = [
+        ...(fixture.errors ?? []),
+        { code: "orca-signals-inspect", message },
+      ];
+      const result: WatchSignals = { adapter: this.id, bots: fixture.bots, errors };
+      if (fixture.modelCatalogInfo !== undefined) result.modelCatalogInfo = fixture.modelCatalogInfo;
+      else if (this.lastCatalogInfo !== undefined) result.modelCatalogInfo = this.lastCatalogInfo;
+      return result;
     }
-    return signals;
+    const catalog = snapshot.modelCatalog;
+    const liveBots: WatchBotSignals[] = snapshot.bots.map((bot) => {
+      const signal: WatchBotSignals = {
+        name: bot.name,
+        alive: bot.container?.running === true,
+      };
+      if (bot.agentConfig !== undefined) {
+        signal.agentConfigModel = bot.agentConfig.model ?? null;
+        if (bot.agentConfig.model !== undefined && bot.agentConfig.model !== null) {
+          signal.model = bot.agentConfig.model;
+        }
+      }
+      if (bot.container !== undefined) {
+        const container: WatchContainerSignal = {
+          name: bot.container.name,
+          running: bot.container.running,
+          bots: [...bot.container.bots],
+          isolation: bot.container.isolation,
+        };
+        if (bot.container.mounts !== undefined) {
+          container.mounts = bot.container.mounts.map((mount) => ({
+            source: mount.source,
+            target: mount.target,
+            readOnly: mount.readOnly,
+          }));
+        }
+        signal.container = container;
+      }
+      signal.automations = bot.prompts.jobs.map((job) => ({
+        name: job.name,
+        ...(job.automationId !== undefined ? { id: job.automationId } : {}),
+        ...(job.enabled !== undefined ? { enabled: job.enabled } : {}),
+        ...(job.ownerOverride === true ? { ownerOverride: true } : {}),
+      }));
+      if (catalog !== undefined) signal.modelCatalog = [...catalog];
+      if (bot.owner !== undefined) {
+        signal.owner = { homeChat: bot.owner.homeChat, avatar: bot.owner.avatar };
+      }
+      return signal;
+    });
+    const merged = new Map(liveBots.map((bot) => [bot.name, bot]));
+    for (const override of fixture.bots) {
+      const existing = merged.get(override.name);
+      merged.set(override.name, existing === undefined ? override : { ...existing, ...override });
+    }
+    const result: WatchSignals = {
+      adapter: this.id,
+      bots: [...merged.values()].sort((a, b) => compareText(a.name, b.name)),
+    };
+    if (fixture.modelCatalogInfo !== undefined) result.modelCatalogInfo = fixture.modelCatalogInfo;
+    else if (snapshot.modelCatalogInfo !== undefined) result.modelCatalogInfo = snapshot.modelCatalogInfo;
+    else if (this.lastCatalogInfo !== undefined) result.modelCatalogInfo = this.lastCatalogInfo;
+    const errors = [...(fixture.errors ?? [])];
+    if (
+      result.bots.length === 0 &&
+      snapshot.modelCatalogInfo?.error !== undefined &&
+      snapshot.modelCatalogInfo.error !== null
+    ) {
+      errors.push({
+        code: "orca-signals-unavailable",
+        message: firstLine(snapshot.modelCatalogInfo.error),
+      });
+    }
+    if (errors.length > 0) result.errors = errors;
+    return result;
   }
 
   listHistory(): HistoryEntry[] {

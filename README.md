@@ -13,11 +13,12 @@ CLI, `plan`/`apply` with the `local` reference adapter, per-bot/shared secrets
 with hash-only rotation, default/per-bot MCP server config (`npx`/`uvx` in bot
 containers, secret env refs), model policy resolution, prompt diff/restore/history
 and manual model/prompt editing with review, backups, and history, the
-review-gated bulk prompt rewrite agent (CLI/API/console), watch checks
-with dry-run/optional webhook alerts, the HTTP API + React console, live
-Orca/Docker/SSH adapters, and the official Docker image are live; provision
-templates, prompt evals, browser UI tests, and opt-in shared todo/memory MCP
-servers are next. Watch the repo or open an issue.
+review-gated prompt agent (inspect/rewrite per bot with streaming progress,
+editable proposals, cancel/max tokens and secret-free run logs; CLI/API/console),
+watch checks with live Orca signals and dry-run/optional webhook alerts, the HTTP
+API + React console, live Orca/Docker/SSH adapters, and the official Docker
+image are live; provision templates, prompt evals, browser UI tests, and opt-in
+shared todo/memory MCP servers are next. Watch the repo or open an issue.
 
 - Site: <https://charterfold.dev>
 - Issues: <https://github.com/charterfold/charterfold/issues>

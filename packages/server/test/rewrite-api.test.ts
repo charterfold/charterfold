@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { createCharterfoldServer } from "../src/server.ts";
-import type { RewritePromptInput, RewriteProvider } from "@charterfold/core";
+import type { RewriteBotInput, RewriteProvider } from "@charterfold/core";
 
 const SECRET_VALUE = "rewrite-api-secret-canary-should-never-leak";
 
@@ -50,7 +59,12 @@ async function startServer(options: Parameters<typeof createCharterfoldServer>[0
   };
 }
 
-async function postJson(base: string, pathname: string, body: unknown, headers: Record<string, string> = {}) {
+async function postJson(
+  base: string,
+  pathname: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+) {
   const response = await fetch(`${base}${pathname}`, {
     method: "POST",
     headers: { "content-type": "application/json", ...headers },
@@ -85,18 +99,43 @@ function makeFixture() {
   };
 }
 
-function fakeProvider(seen: RewritePromptInput[]): RewriteProvider {
+function fakeProvider(seen: RewriteBotInput[]): RewriteProvider {
   return {
-    async rewrite(input) {
+    complete(input) {
       seen.push(input);
-      return `${input.content}${input.instruction}\n`;
+      return {
+        summary: input.mode === "inspect" ? "Audit complete" : "Rewritten",
+        items: input.targets.map((target) =>
+          input.mode === "inspect"
+            ? {
+                target: target.target,
+                ...(target.job !== undefined ? { job: target.job } : {}),
+                ...(target.automationId !== undefined
+                  ? { automationId: target.automationId }
+                  : {}),
+                summary: "Finding",
+                issues: ["Needs clarity"],
+                suggestions: ["Clarify the rule"],
+              }
+            : {
+                target: target.target,
+                ...(target.job !== undefined ? { job: target.job } : {}),
+                ...(target.automationId !== undefined
+                  ? { automationId: target.automationId }
+                  : {}),
+                summary: "Updated",
+                changes: ["Applied instruction"],
+                content: `${target.content}${input.instruction}\n`,
+              },
+        ),
+      };
     },
   };
 }
 
-test("rewrite API previews, streams progress, and applies only on confirm without leaking secrets", async () => {
+test("rewrite API previews, inspects, streams progress, logs runs, and applies only on confirm", async () => {
   const fixture = makeFixture();
-  const seen: RewritePromptInput[] = [];
+  const seen: RewriteBotInput[] = [];
   const handle = await startServer({
     foldRoot: fixture.foldRoot,
     stateRoot: fixture.stateRoot,
@@ -108,23 +147,66 @@ test("rewrite API previews, streams progress, and applies only on confirm withou
       bots: ["examplebot"],
       target: "both",
       instruction: "Be concise",
+      maxTokens: 400,
     });
     assert.equal(preview.status, 200);
     assert.equal(preview.body.ok, true);
     assert.equal(preview.body.preview, true);
+    assert.equal(preview.body.mode, "rewrite");
+    assert.equal(preview.body.maxTokens, 400);
     assert.equal(preview.text.includes(SECRET_VALUE), false);
-    const proposals = preview.body.proposals as Array<Record<string, unknown>>;
-    assert.equal(proposals.length, 2);
-    assert.equal(proposals[0].changed, true);
-    assert.match(String(proposals[0].patch), /\+Be concise/);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].targets.length, 2);
+    assert.equal(seen[0].maxTokens, 400);
     assert.equal(JSON.stringify(seen).includes(SECRET_VALUE), false);
-    assert.equal(readFileSync(path.join(fixture.foldRoot, "prompts", "SOUL.md"), "utf8"), "# Charter\nbe helpful\n");
+    const bots = preview.body.bots as Array<{
+      bot: string;
+      ok: boolean;
+      items: Array<Record<string, unknown>>;
+    }>;
+    assert.equal(bots.length, 1);
+    assert.equal(bots[0].bot, "examplebot");
+    assert.equal(bots[0].items.length, 2);
+    assert.equal(bots[0].items[0].changed, true);
+    assert.match(String(bots[0].items[0].patch), /\+Be concise/);
+    assert.equal(
+      readFileSync(path.join(fixture.foldRoot, "prompts", "SOUL.md"), "utf8"),
+      "# Charter\nbe helpful\n",
+    );
     assert.equal(existsSync(path.join(fixture.stateRoot, "history.jsonl")), false);
+    // Run log written mode 0600 and secret/instruction/content-free.
+    const runDir = path.join(fixture.stateRoot, "rewrite-runs");
+    const runFiles = readdirSync(runDir).filter((name) => name.endsWith(".json"));
+    assert.equal(runFiles.length, 1);
+    const runPath = path.join(runDir, runFiles[0]);
+    assert.equal(statSync(runPath).mode & 0o777, 0o600);
+    const runRaw = readFileSync(runPath, "utf8");
+    assert.equal(runRaw.includes(SECRET_VALUE), false);
+    assert.equal(runRaw.includes("Be concise"), false);
+
+    const inspect = await postJson(handle.base, "/api/prompt/rewrite", {
+      bots: ["examplebot"],
+      target: "charter",
+      mode: "inspect",
+      instruction: "Audit",
+    });
+    assert.equal(inspect.status, 200);
+    assert.equal(inspect.body.mode, "inspect");
+    const inspectBots = inspect.body.bots as Array<{
+      items: Array<{ issues: string[]; suggestions: string[]; proposedContent: null }>;
+    }>;
+    assert.deepEqual(inspectBots[0].items[0].issues, ["Needs clarity"]);
+    assert.deepEqual(inspectBots[0].items[0].suggestions, ["Clarify the rule"]);
+    assert.equal(inspectBots[0].items[0].proposedContent, null);
 
     const stream = await fetch(`${handle.base}/api/prompt/rewrite/stream`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ bots: ["examplebot"], target: "charter", instruction: "Stream it" }),
+      body: JSON.stringify({
+        bots: ["examplebot"],
+        target: "charter",
+        instruction: "Stream it",
+      }),
     });
     assert.equal(stream.status, 200);
     assert.match(stream.headers.get("content-type") ?? "", /x-ndjson/);
@@ -136,13 +218,16 @@ test("rewrite API previews, streams progress, and applies only on confirm withou
       .map((line) => JSON.parse(line) as Record<string, unknown>);
     const types = lines.map((line) => line.type);
     assert.equal(types[0], "start");
-    assert.equal(types.includes("target-start"), true);
-    assert.equal(types.includes("target-complete"), true);
+    assert.equal(types.includes("bot-start"), true);
+    assert.equal(types.includes("bot-complete"), true);
     assert.equal(types.at(-1), "complete");
-    assert.equal(lines.at(-1)?.result !== undefined, true);
+    const finalResult = lines.at(-1)?.result as {
+      bots: Array<{ items: Array<Record<string, unknown>> }>;
+    };
+    assert.equal(finalResult.bots[0].items[0].changed, true);
 
     const noConfirm = await postJson(handle.base, "/api/prompt/rewrite/apply", {
-      proposals: [proposals[0]],
+      proposals: [bots[0].items[0]],
     });
     assert.equal(noConfirm.status, 400);
     assert.equal(
@@ -152,7 +237,7 @@ test("rewrite API previews, streams progress, and applies only on confirm withou
 
     const applied = await postJson(handle.base, "/api/prompt/rewrite/apply", {
       confirm: true,
-      proposals: [proposals[0]],
+      proposals: [bots[0].items[0]],
     });
     assert.equal(applied.status, 200);
     assert.equal(applied.body.ok, true);
@@ -170,7 +255,7 @@ test("rewrite API previews, streams progress, and applies only on confirm withou
     writeFile(fixture.foldRoot, "prompts/daily-review.md", "# Changed elsewhere\n");
     const stale = await postJson(handle.base, "/api/prompt/rewrite/apply", {
       confirm: true,
-      proposals: [proposals[1]],
+      proposals: [bots[0].items[1]],
     });
     assert.equal(stale.status, 400);
     assert.match(String(stale.body.error), /Stale rewrite proposal/);
@@ -184,7 +269,7 @@ test("rewrite API previews, streams progress, and applies only on confirm withou
   }
 });
 
-test("rewrite API validates scope, provider configuration, and bearer auth", async () => {
+test("rewrite API validates mode, maxTokens, provider configuration, and bearer auth", async () => {
   const fixture = makeFixture();
   const handle = await startServer({
     foldRoot: fixture.foldRoot,
@@ -219,6 +304,27 @@ test("rewrite API validates scope, provider configuration, and bearer auth", asy
       { authorization: "Bearer secret-token" },
     );
     assert.equal(allowed.status, 200);
+    const badMode = await postJson(
+      authed.base,
+      "/api/prompt/rewrite",
+      { instruction: "Do it", mode: "bad" },
+      { authorization: "Bearer secret-token" },
+    );
+    assert.equal(badMode.status, 400);
+    const badTokens = await postJson(
+      authed.base,
+      "/api/prompt/rewrite",
+      { instruction: "Do it", maxTokens: 0 },
+      { authorization: "Bearer secret-token" },
+    );
+    assert.equal(badTokens.status, 400);
+    const inspectConfirm = await postJson(
+      authed.base,
+      "/api/prompt/rewrite",
+      { instruction: "Do it", mode: "inspect", confirm: true },
+      { authorization: "Bearer secret-token" },
+    );
+    assert.equal(inspectConfirm.status, 400);
   } finally {
     await authed.close();
     fixture.cleanup();

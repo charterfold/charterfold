@@ -1481,11 +1481,37 @@ test("prompt rewrite previews diffs and writes only with --confirm", async () =>
         messages?: Array<{ content?: string }>;
       };
       const user = body.messages?.[1]?.content ?? "";
-      const match = /<<<PROMPT\n([\s\S]*?)\nPROMPT>>>/.exec(user);
-      const current = match?.[1] ?? "";
-      const rewritten = `${current}rewritten by fake provider\n`;
+      const inspectMode = user.includes("Do not rewrite");
+      const content = inspectMode
+        ? JSON.stringify({
+            summary: "Audit complete",
+            items: [
+              {
+                target: "charter",
+                summary: "Charter needs escalation rules",
+                issues: ["No escalation path"],
+                suggestions: ["Document escalation"],
+              },
+            ],
+          })
+        : JSON.stringify({
+            summary: "tightened",
+            items: [
+              {
+                target: "charter",
+                summary: "Updated charter",
+                changes: ["Appended provider note"],
+                content: "# Charter\nrewritten by fake provider\n",
+              },
+            ],
+          });
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ choices: [{ message: { content: rewritten } }] }));
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 5, completion_tokens: 6, total_tokens: 11 },
+        }),
+      );
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -1507,6 +1533,8 @@ test("prompt rewrite previews diffs and writes only with --confirm", async () =>
         "charter",
         "--instruction",
         "tighten it",
+        "--max-tokens",
+        "400",
         "--json",
       ],
       env,
@@ -1516,16 +1544,52 @@ test("prompt rewrite previews diffs and writes only with --confirm", async () =>
     const previewPayload = JSON.parse(preview.stdout) as {
       ok: boolean;
       preview: boolean;
+      mode: string;
+      maxTokens: number;
       modelPolicy: { model: string };
-      proposals: Array<{ changed: boolean; patch: string }>;
+      bots: Array<{
+        bot: string;
+        ok: boolean;
+        items: Array<{ changed: boolean; patch: string; summary: string }>;
+      }>;
     };
     assert.equal(previewPayload.ok, true);
     assert.equal(previewPayload.preview, true);
+    assert.equal(previewPayload.mode, "rewrite");
+    assert.equal(previewPayload.maxTokens, 400);
     assert.equal(previewPayload.modelPolicy.model, "provider/example-model");
-    assert.equal(previewPayload.proposals[0].changed, true);
-    assert.match(previewPayload.proposals[0].patch, /\+rewritten by fake provider/);
+    assert.equal(previewPayload.bots[0].ok, true);
+    assert.equal(previewPayload.bots[0].items[0].changed, true);
+    assert.match(previewPayload.bots[0].items[0].patch, /\+rewritten by fake provider/);
     assert.equal(readFileSync(path.join(fixture.foldRoot, "prompts", "SOUL.md"), "utf8"), "# Charter\n");
     assert.equal(existsSync(path.join(fixture.stateRoot, "history.jsonl")), false);
+
+    const inspect = await runCliAsync(
+      [
+        "prompt",
+        "rewrite",
+        fixture.foldRoot,
+        "--bot",
+        "examplebot",
+        "--target",
+        "charter",
+        "--mode",
+        "inspect",
+        "--instruction",
+        "audit it",
+        "--json",
+      ],
+      env,
+    );
+    assert.equal(inspect.status, 0);
+    const inspectPayload = JSON.parse(inspect.stdout) as {
+      mode: string;
+      bots: Array<{ items: Array<{ issues: string[]; suggestions: string[]; proposedContent: null }> }>;
+    };
+    assert.equal(inspectPayload.mode, "inspect");
+    assert.deepEqual(inspectPayload.bots[0].items[0].issues, ["No escalation path"]);
+    assert.deepEqual(inspectPayload.bots[0].items[0].suggestions, ["Document escalation"]);
+    assert.equal(inspectPayload.bots[0].items[0].proposedContent, null);
 
     const confirmed = await runCliAsync(
       [

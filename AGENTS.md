@@ -98,20 +98,28 @@ message here.
   target/SHA-256 hashes only — never prompt contents or secret values. API
   writes require `{"confirm": true}`; preview is read-only. Console editors must
   show review → confirm before saving.
-- **Bulk prompt rewrites are review-gated, secret-free, and stale-checked.**
-  Core `proposeRewrites` / `applyRewriteProposals` (`rewrite.ts`) resolve only
-  the selected fold prompts (bot/target/jobs scope) and a model policy
-  (request override or shared); provider context includes only selected prompt
-  contents + instruction, never secrets or unrelated files. Providers are
-  injectable (`RewriteProvider`); the OpenRouter adapter reads
+- **Bulk prompt agent is review-gated, per-bot, secret-free, and stale-checked.**
+  Core `proposeRewrites` / `applyRewriteProposals` / `buildRewriteMessages` /
+  `writeRewriteRunLog` (`rewrite.ts`) support `inspect` and `rewrite` modes,
+  scope bots/target/jobs, and resolve model policy (request override or shared).
+  One provider call covers one bot across all its selected targets; job-only
+  runs include the charter as reference context. Provider context includes only
+  selected prompt contents, metadata repo, instruction and reference charter —
+  never secrets or unrelated files. Providers implement
+  `RewriteProvider.complete(input, { onDelta?, signal? })` and return structured
+  `{ summary, items, usage? }`; the OpenRouter adapter reads
   `CHARTERFOLD_OPENROUTER_API_KEY`/`OPENROUTER_API_KEY` (and optional
   `CHARTERFOLD_OPENROUTER_ENDPOINT`) from env only — never argv/specs/logs/
-  errors. Proposals are unified diffs with old/new SHA-256; nothing writes
-  until explicit confirm. Apply rejects stale `oldSha256` before writing any
-  prompt, backs up under `fold-backups/`, and records `edit-prompt` history
-  with hashes only. CLI/API/console expose preview, streaming progress, and
-  confirm-gated apply; tests use fake providers/fetch only — no real network
-  or credentials.
+  errors, strips an `openrouter/` prefix, reports `finish_reason=length`
+  truncation, and supports cancellation. Proposals are unified diffs with
+  old/new SHA-256; nothing writes until explicit confirm. Apply rejects stale
+  `oldSha256` before writing any prompt, backs up under `fold-backups/`, and
+  records `edit-prompt` history with hashes only. Run logs under
+  `<stateRoot>/rewrite-runs/` are `0600`, prune to 50, and store
+  names/hashes/status/summary/usage only — never prompt content, instruction,
+  secrets or credentials. CLI/API/console expose inspect/rewrite, maxTokens,
+  streaming per-bot progress, cancellation, editable proposals and per-target
+  or apply-all confirm; tests use fake providers/fetch only.
 - **Adoption is preview-first and override-gated.** `adopt.ts` turns an adapter
   snapshot + prompt contents into a redacted report (provisioning, secrets by
   name/binding presence only, owner artifacts, automation IDs, unmappable
@@ -136,6 +144,10 @@ message here.
   ports/mounts/secret modes, `automations`, `modelCatalog`, `agentConfigModel`,
   `owner`, `errors`) and drops unknown fields/values like key tokens or run
   outputs; local `watch.json`, Docker `signals.json` and Orca providers share it.
+  The Orca adapter derives live per-bot signals from inspection (liveness,
+  container running/isolation/mounts, owner, automations with IDs/enabled/
+  owner-override, agent-config model, catalog) and merges optional fixture
+  overrides; failures degrade to warnings, never crashes or secret data.
   Checks cover liveness/container/ports/mounts/secret modes/model+key/catalog/
   agent-config consistency/owner artifacts/automations/run-history/signal
   errors/drift; missing signals and failed providers degrade to warnings, never
@@ -162,6 +174,15 @@ message here.
   internal service detail into the public tree. Keep provisioning-gap notes
   generic (`docs/PROVISIONING-GAP.md`) — internal case studies stay in private
   memory/tasks.
+
+- **Parity means the old deployment's actual feature surface.** Before calling a
+  replacement ready to cut over, inventory every workflow the old system offers
+  (inspect vs rewrite, per-bot batching, editable proposals, cancel/limits, run
+  logs, live health signals) and implement/verify each item — do not stop at a
+  narrower public issue checklist or defer parity work to `left-undone` issues
+  without asking. This went wrong on 2026-12-29: #42/#43 parity refinements were
+  deferred after the swapover milestone closed and Aster corrected it; both were
+  implemented before cutover was called ready.
 
 ## Layout
 
