@@ -22,15 +22,13 @@ ENV DEBIAN_FRONTEND=noninteractive \
     CHARTERFOLD_GH_TOKEN_FILE=/run/secrets/github_token \
     CHARTERFOLD_GIT_TOKEN_FILE=/run/secrets/github_token
 
-# Common CLI tools, process tools and headless-browser runtime libraries.
+# Common working tools only. Optional capabilities (GitHub CLI, scraping
+# libraries, Python tooling, document tools, skills) are installed by profiles.
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       ca-certificates curl git gnupg jq ripgrep tmux openssh-client unzip xz-utils \
-      procps python3 python3-venv python3-pip \
-      libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdbus-1-3 libdrm2 \
-      libgbm1 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
-      libpango-1.0-0 libcairo2 libx11-6 libxcb1 libxext6 libexpat1 libasound2 fonts-liberation; \
+      procps; \
     rm -rf /var/lib/apt/lists/*
 
 # Verify and install the pinned runtime release tarball by architecture checksum.
@@ -48,33 +46,20 @@ RUN set -eux; \
     tar -xzf /tmp/example-runtime.tar.gz -C /opt/example-runtime --strip-components=1; \
     rm -f /tmp/example-runtime.tar.gz
 
-# Verify and install a pinned GitHub CLI binary; /usr/local/bin/gh wraps it.
-RUN set -eux; \
-    arch="$(dpkg --print-architecture)"; \
-    case "$arch" in \
-      amd64) sha="${GH_SHA256_AMD64}" ;; \
-      arm64) sha="${GH_SHA256_ARM64}" ;; \
-      *) echo "unsupported gh architecture: $arch" >&2; exit 1 ;; \
-    esac; \
-    archive="/tmp/gh_${GH_VERSION}_linux_${arch}.tar.gz"; \
-    curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz" -o "$archive"; \
-    echo "${sha}  ${archive}" | sha256sum -c -; \
-    tar -xzf "$archive" -C /tmp; \
-    install -m 0755 "/tmp/gh_${GH_VERSION}_linux_${arch}/bin/gh" /usr/local/bin/gh-bin; \
-    rm -rf "$archive" "/tmp/gh_${GH_VERSION}_linux_${arch}"
-
 # Pinned agent CLI package.
 RUN set -eux; \
     npm install -g --no-audit --no-fund "${AGENT_CLI_PACKAGE}@${AGENT_CLI_VERSION}"; \
     npm cache clean --force
 
 # Generic secret-free wrappers and entrypoint; wrappers read 0600 files at runtime.
-COPY gh-wrapper.sh /usr/local/bin/gh
+# The gh wrapper is staged here and exposed as /usr/local/bin/gh only when the
+# github-cli profile is selected.
+COPY gh-wrapper.sh /usr/local/libexec/charterfold/gh-wrapper
 COPY git-credential-helper.sh /usr/local/libexec/charterfold/git-credential-helper
 COPY load-secret-env.sh /usr/local/libexec/charterfold/load-secret-env.sh
 COPY entrypoint.sh /usr/local/bin/charterfold-entrypoint
 RUN set -eux; \
-    chmod 0755 /usr/local/bin/gh /usr/local/libexec/charterfold/git-credential-helper /usr/local/bin/charterfold-entrypoint; \
+    chmod 0755 /usr/local/libexec/charterfold/gh-wrapper /usr/local/libexec/charterfold/git-credential-helper /usr/local/bin/charterfold-entrypoint; \
     chmod 0644 /usr/local/libexec/charterfold/load-secret-env.sh; \
     git config --system credential.helper /usr/local/libexec/charterfold/git-credential-helper
 

@@ -8,12 +8,12 @@ ARG BASE_IMAGE=example/runtime-base:1.2.3
 FROM ${BASE_IMAGE}
 
 USER root
-COPY gh-wrapper.sh /usr/local/bin/gh
+COPY gh-wrapper.sh /usr/local/libexec/charterfold/gh-wrapper
 COPY git-credential-helper.sh /usr/local/libexec/charterfold/git-credential-helper
 COPY load-secret-env.sh /usr/local/libexec/charterfold/load-secret-env.sh
 COPY entrypoint.sh /usr/local/bin/charterfold-entrypoint
 RUN set -eux; \
-    chmod 0755 /usr/local/bin/gh /usr/local/libexec/charterfold/git-credential-helper /usr/local/bin/charterfold-entrypoint; \
+    chmod 0755 /usr/local/libexec/charterfold/gh-wrapper /usr/local/libexec/charterfold/git-credential-helper /usr/local/bin/charterfold-entrypoint; \
     chmod 0644 /usr/local/libexec/charterfold/load-secret-env.sh
 
 USER node

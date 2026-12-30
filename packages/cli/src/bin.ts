@@ -21,6 +21,7 @@ import {
   OrcaAdapter,
   PlanError,
   defaultCharterTemplate,
+  initFoldFromTemplate,
   previewAdoptionFromAdapter,
   previewJobMutation,
   previewProvision,
@@ -78,6 +79,7 @@ Commands:
                                  Preview/confirm per-job desired-state CRUD
   adopt [fold]                   Preview/confirm adoption of a live runtime snapshot into a fold
   provision [fold]               Preview/confirm creating a new isolated bot, charter and keys
+  init [fold] --template <name>  Scaffold a workload template into a fold without overwriting
   history                        Show the local change history
   status [fold]                  Summarize liveness, model/key, run, and drift checks
   watch [fold]                   Run watch checks and dispatch alerts (dry-run by default)
@@ -131,6 +133,8 @@ Options:
   --bind <address>               Bind address for the published port (e.g. 127.0.0.1)
   --data-dir <path>              Host path mounted at /home/node/.orca
   --secret <name>                Declare a per-bot secret (repeatable; value from secrets dir)
+  --mcp-file <path>              JSON file with per-bot MCP servers [{ name, command, args, env, enabled }]
+  --template <name>              Workload template for init (open-source-contributor, forgejo-contributor, daily-digest-emailer, generic-scheduled-bot)
   --backup <path>                Backup path for prompt restore (default: latest)
   --now <iso>                    Check time for deterministic watch/status runs
   --send-alerts                  Actually send webhook alerts (default: dry-run)
@@ -1227,6 +1231,8 @@ async function run(argv: string[]): Promise<number> {
         bind: { type: "string" },
         "data-dir": { type: "string" },
         secret: { type: "string", multiple: true },
+        "mcp-file": { type: "string" },
+        template: { type: "string" },
       },
     });
   } catch (error) {
@@ -1249,6 +1255,38 @@ async function run(argv: string[]): Promise<number> {
 
   if (command === "jobs") {
     return runJobsCommand(args, values as JobsValues, values);
+  }
+
+  if (command === "init") {
+    if (args.length > 1) {
+      process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
+      return 2;
+    }
+    if (values.template === undefined || values.template.trim() === "") {
+      process.stderr.write(
+        "charterfold: init requires --template <name> (open-source-contributor, forgejo-contributor, daily-digest-emailer, generic-scheduled-bot)\n",
+      );
+      return 2;
+    }
+    try {
+      const result = initFoldFromTemplate(path.resolve(args[0] ?? "."), values.template, {
+        override: values.override === true,
+      });
+      if (values.json) {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        for (const file of result.files) process.stdout.write(`FILE ${file}\n`);
+        process.stdout.write(
+          `INIT ${result.template} bot=${result.botName} files=${result.files.length}\n`,
+        );
+      }
+      return 0;
+    } catch (error) {
+      process.stderr.write(
+        `charterfold: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      return 2;
+    }
   }
 
   if (command === "provision") {
@@ -1290,6 +1328,9 @@ async function run(argv: string[]): Promise<number> {
         ...(values["github-identity"] !== undefined
           ? { githubIdentity: values["github-identity"] }
           : {}),
+        ...(values.identity !== undefined ? { identity: values.identity } : {}),
+        ...(values.forge !== undefined ? { forge: values.forge } : {}),
+        ...(values["git-host"] !== undefined ? { gitHost: values["git-host"] } : {}),
         ...(values.container !== undefined
           ? { container: values.container }
           : { container: `${values.name.trim()}-orca` }),
@@ -1354,6 +1395,25 @@ async function run(argv: string[]): Promise<number> {
         ? { secrets: values.secret.map((secretName) => ({ name: secretName })) }
         : {}),
     };
+    if (values["mcp-file"] !== undefined) {
+      try {
+        const parsedMcp = JSON.parse(readFileSync(values["mcp-file"], "utf8")) as unknown;
+        const servers = Array.isArray(parsedMcp)
+          ? parsedMcp
+          : typeof parsedMcp === "object" &&
+              parsedMcp !== null &&
+              Array.isArray((parsedMcp as { servers?: unknown }).servers)
+            ? (parsedMcp as { servers: unknown[] }).servers
+            : null;
+        if (servers === null) throw new Error("expected a list or { servers: [...] }");
+        input.mcp = { servers: servers as NonNullable<ProvisionBotInput["mcp"]>["servers"] };
+      } catch (error) {
+        process.stderr.write(
+          `charterfold: cannot read --mcp-file: ${error instanceof Error ? error.message : String(error)}\n`,
+        );
+        return 2;
+      }
+    }
     const provisionOptions = {
       stateRoot: values.state ?? path.resolve(foldRoot, ".charterfold/state"),
       ...(values["secrets-dir"] !== undefined ? { secretsDir: values["secrets-dir"] } : {}),

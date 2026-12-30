@@ -72,6 +72,23 @@ test("provision API previews without writing, requires confirm, and never return
         },
       ],
     };
+    const templates = await fetch(`${server.base}/api/templates`);
+    assert.equal(templates.status, 200);
+    const templatesBody = (await templates.json()) as {
+      ok: boolean;
+      templates: Array<{ name: string }>;
+    };
+    assert.equal(templatesBody.ok, true);
+    assert.deepEqual(
+      templatesBody.templates.map((template) => template.name).sort(),
+      [
+        "daily-digest-emailer",
+        "forgejo-contributor",
+        "generic-scheduled-bot",
+        "open-source-contributor",
+      ],
+    );
+
     const preview = await post(server.base, "/api/provision/preview", payload);
     assert.equal(preview.status, 200);
     assert.equal(preview.body.preview, true);

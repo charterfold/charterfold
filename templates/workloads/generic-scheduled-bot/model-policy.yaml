@@ -1,0 +1,4 @@
+apiVersion: policy/v1alpha1
+kind: ModelPolicy
+shared:
+  model: provider/example-model

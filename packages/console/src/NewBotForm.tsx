@@ -2,13 +2,23 @@ import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "./api.ts";
 import DiffView from "./DiffView.tsx";
 import {
+  applyTemplateToDraft,
+  capabilityList,
   defaultCharterText,
   draftToPayload,
   emptyNewBotDraft,
+  RUNTIME_CAPABILITIES,
   syncDefaultsForName,
+  toggleCapability,
   validateNewBotDraft,
 } from "./newBotForm.ts";
-import type { NewBotDraft, SecretDraft, SecretUsage } from "./newBotForm.ts";
+import type {
+  McpServerDraft,
+  NewBotDraft,
+  SecretDraft,
+  SecretUsage,
+  WorkloadTemplateView,
+} from "./newBotForm.ts";
 
 interface ProvisionFilePreview {
   path: string;
@@ -55,6 +65,7 @@ interface NewBotFormProps {
   sharedModel: string | null;
   modelIds: string[];
   effortIds: string[];
+  templates: WorkloadTemplateView[];
   onClose: () => void;
   onCreated: (bot: string, result: ProvisionResultResponse) => Promise<void> | void;
 }
@@ -75,12 +86,14 @@ export default function NewBotForm({
   sharedModel,
   modelIds,
   effortIds,
+  templates,
   onClose,
   onCreated,
 }: NewBotFormProps) {
   const [draft, setDraft] = useState<NewBotDraft>(() =>
     emptyNewBotDraft({ adapter: defaultAdapter, hasSharedModel, sharedModel }),
   );
+  const [templateName, setTemplateName] = useState("");
   const [step, setStep] = useState<Step>("edit");
   const [preview, setPreview] = useState<ProvisionPreviewResponse | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
@@ -124,7 +137,9 @@ export default function NewBotForm({
           name: next.name,
           purpose: next.purpose,
           repo: next.repo,
-          githubIdentity: next.githubIdentity,
+          forge: next.forge,
+          gitHost: next.gitHost,
+          identity: next.identity,
           containerName,
         }),
       };
@@ -147,7 +162,7 @@ export default function NewBotForm({
       ...current,
       secrets: [
         ...current.secrets,
-        { name: "", value: "", usage: "none", envName: "", wrapperKind: "gh-git" },
+        { name: "", value: "", usage: "none", envName: "", wrapperKind: "git" },
       ],
     }));
     setPreview(null);
@@ -158,6 +173,38 @@ export default function NewBotForm({
     setDraft((current) => ({
       ...current,
       secrets: current.secrets.filter((_, i) => i !== index),
+    }));
+    setPreview(null);
+    setErrors([]);
+  }
+
+  function updateMcpServer(index: number, patch: Partial<McpServerDraft>) {
+    setDraft((current) => ({
+      ...current,
+      mcpServers: current.mcpServers.map((server, i) =>
+        i === index ? { ...server, ...patch } : server,
+      ),
+    }));
+    setPreview(null);
+    setErrors([]);
+  }
+
+  function addMcpServer() {
+    setDraft((current) => ({
+      ...current,
+      mcpServers: [
+        ...current.mcpServers,
+        { name: "", command: "", argsText: "", envText: "", enabled: true },
+      ],
+    }));
+    setPreview(null);
+    setErrors([]);
+  }
+
+  function removeMcpServer(index: number) {
+    setDraft((current) => ({
+      ...current,
+      mcpServers: current.mcpServers.filter((_, i) => i !== index),
     }));
     setPreview(null);
     setErrors([]);
@@ -288,6 +335,36 @@ export default function NewBotForm({
               void previewCreate();
             }}
           >
+            {templates.length > 0 && (
+              <label className="automation-field">
+                <span className="field-label">Start from workload template (optional)</span>
+                <select
+                  aria-label="Workload template"
+                  value={templateName}
+                  onChange={(event) => {
+                    const selected = event.target.value;
+                    setTemplateName(selected);
+                    const template = templates.find((entry) => entry.name === selected);
+                    if (template !== undefined) {
+                      setDraft((current) => applyTemplateToDraft(current, template));
+                      setPreview(null);
+                      setErrors([]);
+                    }
+                  }}
+                >
+                  <option value="">Blank bot (workload-neutral)</option>
+                  {templates.map((template) => (
+                    <option key={template.name} value={template.name}>
+                      {template.name} — {template.description}
+                    </option>
+                  ))}
+                </select>
+                <span className="muted small">
+                  Templates preset forge/repo fields, charter, capabilities, keys, and MCP servers.
+                </span>
+              </label>
+            )}
+
             <div className="automation-grid">
               <label className="automation-field">
                 <span className="field-label">Bot name</span>
@@ -311,7 +388,7 @@ export default function NewBotForm({
                 />
               </label>
               <label className="automation-field">
-                <span className="field-label">Repo</span>
+                <span className="field-label">Repo (optional)</span>
                 <input
                   aria-label="Repo"
                   placeholder="example/examplebot"
@@ -320,12 +397,36 @@ export default function NewBotForm({
                 />
               </label>
               <label className="automation-field">
-                <span className="field-label">GitHub identity</span>
+                <span className="field-label">Forge (optional)</span>
                 <input
-                  aria-label="GitHub identity"
+                  aria-label="Forge"
+                  list="new-bot-forge-options"
+                  placeholder="github, forgejo, git…"
+                  value={draft.forge}
+                  onChange={(event) => refreshCharter({ forge: event.target.value })}
+                />
+                <datalist id="new-bot-forge-options">
+                  <option value="github" />
+                  <option value="forgejo" />
+                  <option value="git" />
+                </datalist>
+              </label>
+              <label className="automation-field">
+                <span className="field-label">Git host (optional)</span>
+                <input
+                  aria-label="Git host"
+                  placeholder="git.example.invalid"
+                  value={draft.gitHost}
+                  onChange={(event) => refreshCharter({ gitHost: event.target.value })}
+                />
+              </label>
+              <label className="automation-field">
+                <span className="field-label">Identity (optional)</span>
+                <input
+                  aria-label="Identity"
                   placeholder="examplebot"
-                  value={draft.githubIdentity}
-                  onChange={(event) => refreshCharter({ githubIdentity: event.target.value })}
+                  value={draft.identity}
+                  onChange={(event) => refreshCharter({ identity: event.target.value })}
                 />
               </label>
             </div>
@@ -405,15 +506,6 @@ export default function NewBotForm({
                 />
               </label>
               <label className="automation-field">
-                <span className="field-label">Tool profiles (comma separated)</span>
-                <input
-                  aria-label="Tool profiles"
-                  placeholder="document-tools, python-tools"
-                  value={draft.toolProfiles}
-                  onChange={(event) => update({ toolProfiles: event.target.value })}
-                />
-              </label>
-              <label className="automation-field">
                 <span className="field-label">Shm size</span>
                 <input
                   aria-label="Shm size"
@@ -486,6 +578,30 @@ export default function NewBotForm({
                 </label>
               )}
             </div>
+
+            <fieldset className="new-bot-keys">
+              <legend className="field-label">Runtime capabilities (opt-in)</legend>
+              <p className="muted small">
+                Only the selected capabilities are installed; a bot without them carries no gh or
+                scraping libraries.
+              </p>
+              <div className="new-bot-capability-grid">
+                {RUNTIME_CAPABILITIES.map((capability) => (
+                  <label key={capability} className="automation-check">
+                    <input
+                      type="checkbox"
+                      checked={capabilityList(draft.toolProfiles).includes(capability)}
+                      onChange={() =>
+                        update({
+                          toolProfiles: toggleCapability(draft.toolProfiles, capability),
+                        })
+                      }
+                    />
+                    <span>{capability}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
 
             <div className="automation-grid">
               <label className="automation-field">
@@ -612,6 +728,71 @@ export default function NewBotForm({
                   >
                     Remove
                   </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="new-bot-keys">
+              <div className="new-bot-keys-head">
+                <div>
+                  <span className="field-label">MCP servers (optional)</span>
+                  <p className="muted small">
+                    Per-bot MCP servers only; leave empty for no MCP servers. Env lines use
+                    KEY=secret:name or KEY=value:text.
+                  </p>
+                </div>
+                <button className="btn ghost small" type="button" onClick={addMcpServer}>
+                  Add MCP server
+                </button>
+              </div>
+              {draft.mcpServers.map((server, index) => (
+                <div className="new-bot-mcp-row" key={index}>
+                  <div className="new-bot-key-row">
+                    <input
+                      aria-label={`MCP server ${index + 1} name`}
+                      placeholder="docs"
+                      value={server.name}
+                      onChange={(event) => updateMcpServer(index, { name: event.target.value })}
+                    />
+                    <input
+                      aria-label={`MCP server ${index + 1} command`}
+                      placeholder="npx"
+                      value={server.command}
+                      onChange={(event) => updateMcpServer(index, { command: event.target.value })}
+                    />
+                    <label className="automation-check">
+                      <input
+                        type="checkbox"
+                        checked={server.enabled}
+                        onChange={(event) =>
+                          updateMcpServer(index, { enabled: event.target.checked })
+                        }
+                      />
+                      <span>enabled</span>
+                    </label>
+                    <button
+                      className="btn ghost small"
+                      type="button"
+                      aria-label={`Remove MCP server ${index + 1}`}
+                      onClick={() => removeMcpServer(index)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  <textarea
+                    aria-label={`MCP server ${index + 1} args`}
+                    rows={2}
+                    placeholder="Arguments, one per line"
+                    value={server.argsText}
+                    onChange={(event) => updateMcpServer(index, { argsText: event.target.value })}
+                  />
+                  <textarea
+                    aria-label={`MCP server ${index + 1} env`}
+                    rows={2}
+                    placeholder="SCRAPER_TOKEN=secret:provider-key"
+                    value={server.envText}
+                    onChange={(event) => updateMcpServer(index, { envText: event.target.value })}
+                  />
                 </div>
               ))}
             </div>

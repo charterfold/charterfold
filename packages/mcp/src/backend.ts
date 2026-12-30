@@ -13,6 +13,7 @@ import {
   editSharedModel,
   getJob,
   listJobs,
+  listWorkloadTemplates,
   loadFold,
   LocalAdapter,
   LocalCommandRunner,
@@ -100,6 +101,7 @@ export interface CharterfoldBackend {
   status(): Promise<unknown>;
   watch(): Promise<unknown>;
   adoptPreview(options: AdoptPreviewOptions): Promise<unknown>;
+  templatesList(): Promise<unknown>;
   provisionPreview(input: ProvisionBotInput): Promise<unknown>;
   provision(input: ProvisionBotInput): Promise<unknown>;
   apply(): Promise<unknown>;
@@ -531,6 +533,26 @@ export class LocalBackend implements CharterfoldBackend {
     return { ok: true, preview: true, report };
   }
 
+  async templatesList(): Promise<unknown> {
+    return {
+      ok: true,
+      templates: listWorkloadTemplates().map((template) => ({
+        name: template.name,
+        description: template.description,
+        botName: template.botName,
+        ...(template.repo !== undefined ? { repo: template.repo } : {}),
+        ...(template.forge !== undefined ? { forge: template.forge } : {}),
+        ...(template.gitHost !== undefined ? { gitHost: template.gitHost } : {}),
+        ...(template.identity !== undefined ? { identity: template.identity } : {}),
+        capabilities: template.capabilities,
+        mcpServers: template.mcpServers,
+        secrets: template.secrets,
+        charter: template.charter,
+        charterPath: template.charterPath,
+      })),
+    };
+  }
+
   async provisionPreview(input: ProvisionBotInput): Promise<unknown> {
     return previewProvision(this.options.foldRoot, input, {
       stateRoot: this.options.stateRoot,
@@ -813,6 +835,10 @@ export class HttpApiBackend implements CharterfoldBackend {
         sharedEffort: options.sharedEffort,
       })}`,
     );
+  }
+
+  async templatesList(): Promise<unknown> {
+    return this.request("GET", "/api/templates");
   }
 
   async provisionPreview(input: ProvisionBotInput): Promise<unknown> {

@@ -34,10 +34,14 @@ volumes:
 toolProfiles:
   default: []
   available:
+    - name: github-cli
+      description: Pinned GitHub CLI and secret-free gh wrapper (opt-in)
+    - name: scraping
+      description: Headless-browser/scraping runtime libraries (opt-in)
     - name: document-tools
       description: Document conversion tools (pandoc, poppler-utils)
     - name: python-tools
-      description: Pinned Python libraries in /opt/charterfold/venv
+      description: Python 3 and pinned Python libraries in /opt/charterfold/venv
       requirements: profiles/python-tools.requirements.txt
     - name: skills
       description: Creates the read-only skills mountpoint at /home/node/.agents/skills

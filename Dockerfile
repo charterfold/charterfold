@@ -30,6 +30,7 @@ RUN npm ci --omit=dev --workspace @charterfold/core --workspace charterfold --wo
 COPY packages/core/src ./packages/core/src
 COPY packages/cli/src ./packages/cli/src
 COPY packages/server/src ./packages/server/src
+COPY templates/workloads ./templates/workloads
 COPY --from=console-build /app/packages/console/dist ./packages/console/dist
 
 USER node

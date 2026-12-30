@@ -1,0 +1,15 @@
+apiVersion: workload/v1alpha1
+kind: WorkloadTemplate
+name: daily-digest-emailer
+description: No-forge scheduled bot that assembles and emails a daily digest.
+botName: digestbot
+capabilities:
+  - python-tools
+secrets:
+  - suffix: model-key
+    usage: env
+    envName: OPENROUTER_API_KEY
+  - suffix: email-api-key
+    usage: env
+    envName: EMAIL_API_KEY
+charter: prompts/digestbot/SOUL.md

@@ -22,9 +22,10 @@ included.
   runtime release, pinned agent CLI and GitHub CLI versions, non-root `node`
   user, entrypoint and declared volumes, and selectable tool profiles.
 - `Dockerfile.base` — generic runtime base image built from the recipe: pinned
-  Node, checksum-verified runtime release, pinned agent CLI, checksum-verified
-  GitHub CLI, common CLI tools, scraping/headless-browser libraries, `procps`,
-  Python 3, optional tool profiles, non-root `node` user, volumes, entrypoint.
+  Node, checksum-verified runtime release, pinned agent CLI, common working CLI
+  tools, `procps`, optional capability profiles, non-root `node` user, volumes,
+  entrypoint. Optional capabilities are opt-in so a bot only carries what its
+  workload asks for.
 - `Dockerfile.bot` — thin per-bot derivation that replaces only the credential
   wrappers and entrypoint on top of an already-built base image. It runs no
   package installs and bakes no credentials.
@@ -35,7 +36,9 @@ included.
   Values are never echoed or placed on argv.
 - `load-secret-env.sh` — sources a single `0600` secret file into an env var.
 - `gh-wrapper.sh` — `gh` wrapper reading `CHARTERFOLD_GH_TOKEN_FILE` on demand
-  and execing `CHARTERFOLD_GH_BIN` (default `/usr/local/bin/gh-bin`).
+  and execing `CHARTERFOLD_GH_BIN` (default `/usr/local/bin/gh-bin`). It is
+  staged at `/usr/local/libexec/charterfold/gh-wrapper` and exposed as
+  `/usr/local/bin/gh` only by the `github-cli` profile.
 - `git-credential-helper.sh` — git credential helper reading
   `CHARTERFOLD_GIT_TOKEN_FILE` on demand (emits only the git credential
   protocol response, never logs the value).
@@ -83,9 +86,14 @@ Select profiles without duplicating the base image by passing
 list to base-image build args or a recipe build. Unknown profile names fail the
 build.
 
+- `github-cli` — installs the checksum-verified GitHub CLI and exposes the
+  secret-free `gh` wrapper. Omit it for Forgejo/no-forge bots that do not need
+  GitHub.
+- `scraping` — installs headless-browser/scraping runtime libraries
+  (Playwright/Chromium dependencies). Omit it for bots that do not scrape.
 - `document-tools` — installs `pandoc` and `poppler-utils`.
-- `python-tools` — creates `/opt/charterfold/venv` and installs the pinned
-  requirements in `profiles/python-tools.requirements.txt`.
+- `python-tools` — installs Python 3, creates `/opt/charterfold/venv`, and
+  installs the pinned requirements in `profiles/python-tools.requirements.txt`.
 - `skills` — creates `/home/node/.agents/skills` as a mountpoint; actual skills
   are mounted read-only by the adapter, never baked into the image.
 

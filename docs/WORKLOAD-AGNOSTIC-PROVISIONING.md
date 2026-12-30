@@ -37,7 +37,7 @@ land without forcing another GitHub-shaped assumption into the next one.
 Exit criteria: existing folds still validate unchanged; new fixtures validate
 for GitHub, Forgejo, and no-forge bots.
 
-### 2. Opt-in runtime capabilities
+### 2. Opt-in runtime capabilities — implemented
 
 - Split the runtime recipe/base image into independently selectable
   capabilities: forge CLIs (GitHub CLI, generic git credential wrapper),
@@ -52,7 +52,7 @@ Exit criteria: a no-forge bot can plan without `gh`, and capability changes
 appear as deterministic desired-state drift without container recreation unless
 the image genuinely changes.
 
-### 3. Workload-neutral provisioning surfaces
+### 3. Workload-neutral provisioning surfaces — implemented
 
 - Update core provisioning, HTTP API, CLI, and MCP tools so no GitHub-specific
   charter template, key rows, identity labels, or bindings are seeded by
@@ -68,7 +68,7 @@ the image genuinely changes.
 Exit criteria: preview/confirm round trips for GitHub, Forgejo, and no-forge
 bots; a bot with no MCP servers and no git tools provisions cleanly.
 
-### 4. Workload templates and presets
+### 4. Workload templates and presets — implemented
 
 - Implement/extend [#12](https://github.com/charterfold/charterfold/issues/12)
   so a template declares the workload: optional identity/repo/forge, required
@@ -82,7 +82,7 @@ bots; a bot with no MCP servers and no git tools provisions cleanly.
 Exit criteria: every shipped template validates and plans with fictional
 fixtures; the blank bot carries no GitHub defaults.
 
-### 5. Drift, verification, and documentation
+### 5. Drift, verification, and documentation — implemented
 
 - Surface capability and MCP selection in `list`, `plan`, `verify`, watch
   findings, and API/console metadata as names/statuses only.

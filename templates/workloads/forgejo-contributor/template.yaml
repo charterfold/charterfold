@@ -1,0 +1,18 @@
+apiVersion: workload/v1alpha1
+kind: WorkloadTemplate
+name: forgejo-contributor
+description: Forgejo-attached contributor bot that triages issues on a schedule without GitHub tooling.
+botName: forgebot
+repo: example/forgebot
+forge: forgejo
+gitHost: git.example.invalid
+identity: forgebot
+capabilities: []
+secrets:
+  - suffix: model-key
+    usage: env
+    envName: OPENROUTER_API_KEY
+  - suffix: forge-token
+    usage: wrapper
+    wrapperKind: git
+charter: prompts/forgebot/SOUL.md

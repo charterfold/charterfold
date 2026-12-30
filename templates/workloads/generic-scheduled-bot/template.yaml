@@ -1,0 +1,11 @@
+apiVersion: workload/v1alpha1
+kind: WorkloadTemplate
+name: generic-scheduled-bot
+description: Blank workload-neutral scheduled bot with no repo, forge, GitHub tooling, or MCP servers.
+botName: examplebot
+capabilities: []
+secrets:
+  - suffix: model-key
+    usage: env
+    envName: OPENROUTER_API_KEY
+charter: prompts/examplebot/SOUL.md

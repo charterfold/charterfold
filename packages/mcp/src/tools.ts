@@ -114,6 +114,29 @@ function provisionInputProperties(): Record<string, unknown> {
         additionalProperties: false,
       },
     },
+    mcp: {
+      type: "object",
+      description: "Optional per-bot MCP server selection { servers: [...] }",
+      properties: {
+        servers: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string", minLength: 1 },
+              command: { type: "string" },
+              args: { type: "array", items: { type: "string" } },
+              env: { type: "array", items: { type: "object" } },
+              enabled: { type: "boolean" },
+            },
+            required: ["name"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["servers"],
+      additionalProperties: false,
+    },
   };
 }
 
@@ -278,6 +301,13 @@ const READ_TOOLS: ToolDefinition[] = [
     name: "charterfold_watch",
     description:
       "Run deterministic watch checks and include dry-run alert dispatch results (no webhook is sent).",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    mutating: false,
+  },
+  {
+    name: "charterfold_templates_list",
+    description:
+      "List available workload templates (charter, optional forge/identity, capabilities, MCP defaults and secret suggestions; never secret values).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     mutating: false,
   },
@@ -731,6 +761,18 @@ function parseProvisionInput(args: Record<string, unknown>): ProvisionBotInput {
       ? { identity: optionalString(args, "identity") }
       : {}),
   };
+  if (args.mcp !== undefined) {
+    if (!isRecord(args.mcp) || !Array.isArray(args.mcp.servers)) {
+      throw new ToolError("mcp.servers must be a list");
+    }
+    input.mcp = {
+      servers: args.mcp.servers as ProvisionBotInput["mcp"] extends infer T
+        ? T extends { servers: infer S }
+          ? S
+          : never
+        : never,
+    };
+  }
   if (Array.isArray(args.secrets)) {
     input.secrets = args.secrets.map((entry) => {
       if (!isRecord(entry) || typeof entry.name !== "string") {
@@ -855,6 +897,8 @@ export async function executeTool(
       return backend.status();
     case "charterfold_watch":
       return backend.watch();
+    case "charterfold_templates_list":
+      return backend.templatesList();
     case "charterfold_provision_preview":
       return backend.provisionPreview(parseProvisionInput(args));
     case "charterfold_adopt_preview":

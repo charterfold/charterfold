@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  defaultCharterTemplate,
   loadFold,
   previewProvision,
   provisionBot,
@@ -173,6 +174,71 @@ test("provisionBot supports forge-neutral metadata without requiring GitHub", ()
   const bot = fold.bots.find((entry) => entry.name === "forgebot");
   assert.equal(bot?.spec.metadata.identity, "forgebot");
   assert.equal(bot?.spec.metadata.githubIdentity, undefined);
+});
+
+test("provisionBot supports per-bot MCP selection and a neutral default charter", () => {
+  const { root, state, secrets } = tempFold();
+  const result = provisionBot(
+    root,
+    input({
+      name: "mcpbot",
+      repo: undefined,
+      githubIdentity: undefined,
+      charter: { content: "# mcpbot\n" },
+      secrets: [{ name: "mcpbot-model-key", value: "canary-mcp-key" }],
+      mcp: {
+        servers: [
+          {
+            name: "docs",
+            enabled: true,
+            command: "npx",
+            args: ["-y", "docs-mcp"],
+            env: [
+              { key: "LOG_LEVEL", value: "info" },
+              { key: "DOCS_TOKEN", secret: "mcpbot-model-key" },
+            ],
+          },
+        ],
+      },
+    }),
+    { stateRoot: state, secretsDir: secrets },
+  );
+  assert.equal(result.created, true);
+  const specText = readFileSync(path.join(root, "bots/mcpbot.yaml"), "utf8");
+  assert.match(specText, /mcp:/);
+  assert.match(specText, /docs:/);
+  assert.match(specText, /DOCS_TOKEN/);
+  const fold = loadFold(root);
+  assert.equal(fold.ok, true);
+  const bot = fold.bots.find((entry) => entry.name === "mcpbot");
+  assert.equal(bot?.spec.mcp?.servers[0].name, "docs");
+
+  assert.throws(
+    () =>
+      previewProvision(
+        root,
+        input({
+          name: "badmcpbot",
+          mcp: {
+            servers: [
+              {
+                name: "docs",
+                enabled: true,
+                command: "npx",
+                args: [],
+                env: [{ key: "TOKEN", secret: "unknown-secret" }],
+              },
+            ],
+          },
+        }),
+        { stateRoot: state, secretsDir: secrets },
+      ),
+    /undeclared secret/,
+  );
+
+  const neutral = defaultCharterTemplate({ name: "digestbot", purpose: "Send a daily digest." });
+  assert.equal(neutral.includes("GitHub"), false);
+  assert.match(neutral, /Send a daily digest/);
 });
 
 test("previewProvision rejects duplicate/conflicting keys, path escapes and missing sources", () => {

@@ -429,18 +429,22 @@ Pinned bot runtime base recipes and thin per-bot derivations live under
   pinned agent CLI and GitHub CLI versions/checksums, non-root `node` user,
   entrypoint, declared volumes, and optional tool profiles.
 - `Dockerfile.base` builds the generic runtime base: checksum-verified runtime
-  release and GitHub CLI, pinned Node and agent CLI, common CLI tools, scraping
-  and headless-browser libraries, `procps`, Python 3, generic secret-free
-  wrappers/entrypoint, declared volumes and non-root `node` user. Sample pins
-  and `example.invalid` URLs are fictional placeholders to replace with the
-  operator's verified release pins.
+  release, pinned Node and agent CLI, common CLI tools, `procps`, generic
+  secret-free wrappers/entrypoint, declared volumes and non-root `node` user.
+  Optional capabilities are opt-in tool profiles: `github-cli` (pinned GitHub
+  CLI + secret-free wrapper), `scraping` (headless-browser libraries),
+  `document-tools`, `python-tools`, and `skills`. A bot without `github-cli`
+  gets no `gh`, and a bot without `scraping` gets no browser libraries. Sample
+  pins and `example.invalid` URLs are fictional placeholders to replace with
+  the operator's verified release pins.
 - `Dockerfile.bot` is a thin per-bot derivation that copies only the credential
   wrappers and entrypoint on top of an already-built base image; it installs
   nothing and embeds no credentials.
-- Optional tool profiles (`document-tools`, `python-tools`, `skills`) are
-  selected at base build time with `TOOL_PROFILES` (or mapped from
-  `runtime.image.override.tools`) without duplicating the base image. `skills`
-  creates a mountpoint for read-only mounted skills.
+- Optional tool profiles (`github-cli`, `scraping`, `document-tools`,
+  `python-tools`, `skills`) are selected at base build time with
+  `TOOL_PROFILES` (or mapped from `runtime.image.override.tools`) without
+  duplicating the base image. `skills` creates a mountpoint for read-only
+  mounted skills.
 - `entrypoint.sh` loads env-at-startup secret files listed in a path-only
   manifest (`ENV_NAME=/run/secrets/file`, default
   `CHARTERFOLD_SECRET_ENV_MANIFEST=/run/charterfold/env-at-startup.list`) into
@@ -734,11 +738,15 @@ Fictional preview excerpt:
 review-before-write way to create a new isolated bot from the console, API, CLI
 and MCP server:
 
-- Inputs: bot name/metadata, `"shared"` or explicit model policy, charter
-  content and confined prompt path (default `prompts/<name>/SOUL.md`), runtime
-  provisioning fields (adapter, placement, image recipe, container policy,
-  ports with host/container parity, volumes, env) and optional per-bot secrets
-  with optional bindings (`env-at-startup`, `wrapper`, `ssh-deploy-key`).
+- Inputs: bot name/metadata (optional repo, forge, gitHost, generic identity,
+  legacy githubIdentity), `"shared"` or explicit model policy, charter content
+  and confined prompt path (default `prompts/<name>/SOUL.md`), runtime
+  provisioning fields (adapter, placement, image recipe/capabilities, container
+  policy, ports with host/container parity, volumes, env), optional per-bot
+  secrets with optional bindings (`env-at-startup`, `wrapper`, `ssh-deploy-key`),
+  and optional per-bot `mcp.servers` selection with secret refs by name only.
+  The default charter is workload-neutral; no GitHub keys or identities are
+  seeded for a blank bot.
 - Preview is pure/read-only: validates through `parseBotSpec`, rejects existing
   bots/specs/charter files, mixed adapters, `shared` without
   `model-policy.yaml`, duplicate or already-declared secret names, shared
@@ -760,19 +768,43 @@ and MCP server:
   owner actions. Shared-secret creation/rotation and job creation in the same
   step are non-goals.
 
+### Workload templates
+
+`templates/workloads/<name>/` contains validated fold fragments and a
+`template.yaml` (`workload/v1alpha1` / `WorkloadTemplate`) declaring the
+workload defaults: bot name, optional repo/forge/gitHost/identity, runtime
+capabilities, suggested per-bot MCP servers, secret suffix suggestions and the
+charter path. They are workload-agnostic: `open-source-contributor` (GitHub,
+`github-cli`), `forgejo-contributor` (Forgejo, git wrapper, no `gh`),
+`daily-digest-emailer` (no repo/forge, `python-tools`), and
+`generic-scheduled-bot` (blank neutral bot).
+
+- `charterfold init <fold> --template <name> [--override] [--json]` validates
+  the template, then copies its files without overwriting existing files
+  (refuses collisions unless `--override`); unknown template names fail with
+  the available list.
+- The console **New bot** dialog lists templates from `GET /api/templates`,
+  presets the draft (identity, capabilities, key rows, MCP servers, charter),
+  and still shows the review/confirm diffs before anything is written.
+- MCP exposes `charterfold_templates_list` (read-only).
+- Templates never include secret values or private inventory data.
+
 Surfaces:
 
 ```
-charterfold provision [fold] --name <bot> --preview|--confirm [--state <dir>] [--secrets-dir <dir>] [--model <provider/model>] ... [--json]
+charterfold init [fold] --template <name> [--override] [--json]
+charterfold provision [fold] --name <bot> --preview|--confirm [--state <dir>] [--secrets-dir <dir>] [--forge <kind>] [--git-host <host>] [--identity <id>] [--mcp-file <path>] ... [--json]
+GET  /api/templates          -> { ok, templates }
 POST /api/provision/preview  -> { ok, preview: true, bot, files, secrets, findings, summary }
 POST /api/provision          -> requires {"confirm": true} + same body -> { ok, created: true, bot, files, secrets, summary }
-MCP: charterfold_provision_preview (read-only) / charterfold_provision_bot (confirm-gated, opt-in)
+MCP: charterfold_templates_list, charterfold_provision_preview (read-only) / charterfold_provision_bot (confirm-gated, opt-in)
 ```
 
-The console adds a **New bot** dialog from the fleet view with identity,
-charter, runtime/reachability/container fields, per-bot key rows, model policy,
-and a review step showing the spec/charter diffs and secret source plan before
-confirming.
+The console adds a **New bot** dialog from the fleet view with template picker,
+optional forge/repo/identity fields, charter, runtime/reachability/container
+fields, opt-in capability checkboxes, per-bot key rows, optional per-bot MCP
+server rows, model policy, and a review step showing the spec/charter diffs and
+secret source plan before confirming.
 
 ### Fold loading
 
@@ -802,6 +834,7 @@ charterfold prompt restore --state <dir> --bot <name> [--backup <path>] [--json]
 charterfold jobs list|get|create|update|delete [fold] ... [--preview] [--confirm] [--state <dir>] [--json]
 charterfold adopt [fold] --state <dir> [--adapter <id>] [--shared-model <model>] [--shared-effort <id>] [--preview|--confirm] [--override] [--json]
 charterfold provision [fold] --name <bot> --state <dir> [--adapter <id>] [--secrets-dir <dir>] [--preview|--confirm] [--json]
+charterfold init [fold] --template <name> [--override] [--json]
 charterfold history --state <dir> [--json]
 charterfold status [fold] --state <dir> [--now <iso>] [--json]
 charterfold watch [fold] --state <dir> [--now <iso>] [--send-alerts] [--json]

@@ -1,0 +1,25 @@
+apiVersion: workload/v1alpha1
+kind: WorkloadTemplate
+name: open-source-contributor
+description: GitHub-attached contributor bot that triages issues and reviews PRs on a schedule.
+botName: examplebot
+repo: example/examplebot
+forge: github
+identity: examplebot
+capabilities:
+  - github-cli
+secrets:
+  - suffix: model-key
+    usage: env
+    envName: OPENROUTER_API_KEY
+  - suffix: github-token
+    usage: wrapper
+    wrapperKind: gh-git
+mcpServers:
+  - name: filesystem
+    command: npx
+    args:
+      - "-y"
+      - "@modelcontextprotocol/server-filesystem"
+      - "/workspace"
+charter: prompts/examplebot/SOUL.md

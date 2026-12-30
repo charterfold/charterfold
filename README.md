@@ -13,7 +13,7 @@ CLI, `plan`/`apply` with the `local` reference adapter, per-bot/shared secrets
 with hash-only rotation, default/per-bot MCP server config (`npx`/`uvx` in bot
 containers, secret env refs), model policy resolution, prompt diff/restore/history
 and manual model/prompt editing with review, backups, and history, console/API/CLI/MCP
-new-bot provisioning with charter and per-bot `0600` key files, the
+new-bot provisioning with charter and per-bot `0600` key files, workload-agnostic identity/capabilities/per-bot MCP selection with templates (`open-source-contributor`, `forgejo-contributor`, `daily-digest-emailer`, `generic-scheduled-bot`), the
 review-gated prompt agent (inspect/rewrite per bot with streaming progress,
 editable proposals, cancel/max tokens and secret-free run logs; CLI/API/console),
 watch checks with live Orca signals and dry-run/optional webhook alerts, the HTTP
@@ -73,6 +73,9 @@ npm run build
 # Validate the fictional example folds (or any fold directory)
 npm run charterfold -- validate examples/examplebot
 npm run charterfold -- validate examples/localbot --json
+
+# Scaffold a workload template (GitHub, Forgejo, digest/emailer, or blank bot)
+npm run charterfold -- init /tmp/charterfold-new --template generic-scheduled-bot
 
 # List bots with effective model policy and source
 npm run charterfold -- list examples/localbot --json

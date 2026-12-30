@@ -1,0 +1,42 @@
+apiVersion: bots/v1alpha1
+kind: Bot
+metadata:
+  name: forgebot
+  repo: example/forgebot
+  forge: forgejo
+  gitHost: git.example.invalid
+  identity: forgebot
+runtime:
+  adapter: docker
+  placement: host:worker-1
+  image:
+    recipe: example-runtime
+  secrets:
+    - forgebot-model-key
+    - forgebot-forge-token
+  secretBindings:
+    - secret: forgebot-model-key
+      targetDir: /run/secrets
+      fileName: forgebot-model-key
+      readOnly: true
+      consumer: env-at-startup
+      envName: OPENROUTER_API_KEY
+    - secret: forgebot-forge-token
+      targetDir: /run/secrets
+      fileName: forgebot-forge-token
+      readOnly: true
+      consumer: wrapper
+      wrapperKind: git
+  container:
+    name: forgebot-orca
+    hostname: forgebot-orca
+    user: node
+    restart: unless-stopped
+    shmSize: 1gb
+modelPolicy: shared
+prompts:
+  charter: prompts/forgebot/SOUL.md
+  jobs:
+    - name: daily-triage
+      schedule: "0 10 * * *"
+      prompt: prompts/forgebot/daily-triage.md

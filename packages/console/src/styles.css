@@ -2963,6 +2963,25 @@ p {
   font-size: 12px;
 }
 
+.new-bot-capability-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 6px 12px;
+}
+
+.new-bot-mcp-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.new-bot-mcp-row textarea {
+  font-size: 12px;
+  resize: vertical;
+}
+
 .new-bot-secret-preview ul {
   margin: 6px 0 0;
   padding-left: 18px;

@@ -26,6 +26,7 @@ test("MCP provision tools are read-only by default, confirm-gated, and redact se
   const backend = new LocalBackend({ foldRoot, stateRoot, secretsDir, adapter: "docker" });
   const readOnlyNames = listTools(false).map((tool) => tool.name);
   assert.ok(readOnlyNames.includes("charterfold_provision_preview"));
+  assert.ok(readOnlyNames.includes("charterfold_templates_list"));
   assert.equal(readOnlyNames.includes("charterfold_provision_bot"), false);
   const enabledNames = listTools(true).map((tool) => tool.name);
   assert.ok(enabledNames.includes("charterfold_provision_bot"));
@@ -43,6 +44,14 @@ test("MCP provision tools are read-only by default, confirm-gated, and redact se
       },
     ],
   };
+  const listedTemplates = await executeTool(
+    "charterfold_templates_list",
+    {},
+    backend,
+    { enableMutations: false },
+  );
+  assert.match(JSON.stringify(listedTemplates), /forgejo-contributor/);
+
   const preview = await executeTool("charterfold_provision_preview", input, backend, {
     enableMutations: false,
   });

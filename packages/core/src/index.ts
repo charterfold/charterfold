@@ -160,6 +160,19 @@ export {
 export { parseRuntimeProvisioning } from "./runtime.ts";
 export { parseBotSpec } from "./spec.ts";
 export {
+  DEFAULT_TEMPLATES_DIR,
+  getWorkloadTemplate,
+  initFoldFromTemplate,
+  listTemplateFiles,
+  listWorkloadTemplates,
+} from "./templates.ts";
+export type {
+  TemplateInitOptions,
+  TemplateInitResult,
+  WorkloadTemplate,
+  WorkloadTemplateSecret,
+} from "./templates.ts";
+export {
   automationCheck,
   containerCheck,
   DEFAULT_WATCH_CHECKS,

@@ -23,6 +23,7 @@ import {
   FoldInputError,
   getJob,
   listJobs,
+  listWorkloadTemplates,
   loadFold,
   LocalAdapter,
   LocalCommandRunner,
@@ -74,6 +75,8 @@ export interface ServerOptions {
   rewriteProvider?: RewriteProvider;
   /** OpenRouter endpoint override when the default provider is built from env. */
   openRouterEndpoint?: string;
+  /** Directory of workload templates (defaults to the repo/bundled templates). */
+  templatesDir?: string;
 }
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -473,6 +476,12 @@ function provisionInputFromBody(body: Record<string, unknown>): ProvisionBotInpu
   if (typeof body.gitHost === "string" && body.gitHost.length > 0) input.gitHost = body.gitHost;
   if (typeof body.identity === "string" && body.identity.length > 0) {
     input.identity = body.identity;
+  }
+  if (body.mcp !== undefined) {
+    if (!isRecord(body.mcp) || !Array.isArray(body.mcp.servers)) {
+      throw new RequestError(400, "mcp.servers must be a list");
+    }
+    input.mcp = { servers: body.mcp.servers as ProvisionBotInput["mcp"] extends infer T ? T extends { servers: infer S } ? S : never : never };
   }
   if (body.secrets !== undefined) {
     if (!Array.isArray(body.secrets)) {
@@ -1015,6 +1024,37 @@ async function handleRequest(
       }
     } finally {
       if (!res.writableEnded) res.end();
+    }
+    return;
+  }
+
+  if (pathname === "/api/templates") {
+    if (method !== "GET") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    try {
+      const templates = listWorkloadTemplates(options.templatesDir).map((template) => ({
+        name: template.name,
+        description: template.description,
+        botName: template.botName,
+        ...(template.repo !== undefined ? { repo: template.repo } : {}),
+        ...(template.forge !== undefined ? { forge: template.forge } : {}),
+        ...(template.gitHost !== undefined ? { gitHost: template.gitHost } : {}),
+        ...(template.identity !== undefined ? { identity: template.identity } : {}),
+        capabilities: template.capabilities,
+        mcpServers: template.mcpServers,
+        secrets: template.secrets,
+        charter: template.charter,
+        charterPath: template.charterPath,
+      }));
+      sendJson(res, 200, { ok: true, templates });
+    } catch (error) {
+      if (error instanceof PlanError) {
+        sendJson(res, 400, { ok: false, error: error.message });
+        return;
+      }
+      throw error;
     }
     return;
   }

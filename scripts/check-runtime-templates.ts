@@ -112,7 +112,13 @@ const profileNames = (profiles.available as unknown[]).map((entry) => {
   if (!isRecord(entry) || typeof entry.name !== "string") fail("tool profile missing name");
   return entry.name;
 });
-assert.deepEqual(profileNames, ["document-tools", "python-tools", "skills"]);
+assert.deepEqual(profileNames, [
+  "github-cli",
+  "scraping",
+  "document-tools",
+  "python-tools",
+  "skills",
+]);
 
 const baseDockerfile = read("Dockerfile.base");
 const requiredBaseFragments = [
@@ -131,11 +137,6 @@ const requiredBaseFragments = [
   "procps",
   "git",
   "curl",
-  "libnss3",
-  "libgbm1",
-  "libxkbcommon0",
-  "libasound2",
-  "python3",
   "COPY entrypoint.sh",
   "COPY profiles /opt/charterfold/profiles",
   "/opt/charterfold/profiles/install.sh",
@@ -155,7 +156,7 @@ const botDockerfile = read("Dockerfile.bot");
 for (const fragment of [
   "ARG BASE_IMAGE=example/runtime-base:1.2.3",
   "FROM ${BASE_IMAGE}",
-  "COPY gh-wrapper.sh /usr/local/bin/gh",
+  "COPY gh-wrapper.sh /usr/local/libexec/charterfold/gh-wrapper",
   "COPY git-credential-helper.sh /usr/local/libexec/charterfold/git-credential-helper",
   "COPY load-secret-env.sh /usr/local/libexec/charterfold/load-secret-env.sh",
   "COPY entrypoint.sh /usr/local/bin/charterfold-entrypoint",
@@ -212,7 +213,19 @@ for (const requirement of requirements) {
 const installScript = path.join(DIR, "profiles", "install.sh");
 const combined = run("sh", [installScript, "--dry-run", profileNames.join(",")]);
 if (combined.status !== 0) fail(`profile dry-run failed: ${combined.stderr}`);
-for (const expected of ["document-tools", "pandoc", "python-tools", "pip install", "skills", "mount read-only"]) {
+for (const expected of [
+  "github-cli",
+  "gh",
+  "scraping",
+  "libnss3",
+  "document-tools",
+  "pandoc",
+  "python-tools",
+  "python3",
+  "pip install",
+  "skills",
+  "mount read-only",
+]) {
   if (!combined.stdout.includes(expected)) fail(`profile dry-run missing ${expected}`);
 }
 const empty = run("sh", [installScript, "--dry-run", ""]);
