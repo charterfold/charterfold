@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import BulkRewritePanel from "./BulkRewritePanel.tsx";
 
 type Policy = "shared" | { model: string; effort?: string };
 type View = "fleet" | "prompts" | "review";
@@ -484,6 +485,7 @@ export default function App() {
   const [editConfirming, setEditConfirming] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
   const [editMessage, setEditMessage] = useState<string | null>(null);
+  const [rewriteOpen, setRewriteOpen] = useState(false);
   const [reviewTab, setReviewTab] = useState<"plan" | "watch">("plan");
   const [activeAdapter, setActiveAdapter] = useState("local");
   const [token, setToken] = useState(apiToken);
@@ -1496,7 +1498,30 @@ export default function App() {
           )}
 
           {fold !== null && fold.ok && view === "prompts" && (
-            <div className="prompts-layout">
+            <div className="prompts-wrap">
+              <div className="prompts-toolbar">
+                <button
+                  type="button"
+                  className="btn ghost small"
+                  aria-expanded={rewriteOpen}
+                  onClick={() => setRewriteOpen((open) => !open)}
+                >
+                  {rewriteOpen ? "Hide bulk rewrite" : "Bulk rewrite…"}
+                </button>
+                <span className="muted small">Review-gated model rewrite across charters and jobs.</span>
+              </div>
+              {rewriteOpen && (
+                <BulkRewritePanel
+                  bots={bots}
+                  sharedModel={fold.sharedModel}
+                  sharedEffort={fold.sharedEffort}
+                  catalog={catalog}
+                  apiFetch={apiFetch}
+                  onApplied={loadAll}
+                  onClose={() => setRewriteOpen(false)}
+                />
+              )}
+              <div className="prompts-layout">
               <button
                 type="button"
                 className="prompt-picker-mobile"
@@ -1689,6 +1714,7 @@ export default function App() {
                   </p>
                 )}
               </section>
+              </div>
             </div>
           )}
 

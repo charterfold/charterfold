@@ -98,6 +98,20 @@ message here.
   target/SHA-256 hashes only — never prompt contents or secret values. API
   writes require `{"confirm": true}`; preview is read-only. Console editors must
   show review → confirm before saving.
+- **Bulk prompt rewrites are review-gated, secret-free, and stale-checked.**
+  Core `proposeRewrites` / `applyRewriteProposals` (`rewrite.ts`) resolve only
+  the selected fold prompts (bot/target/jobs scope) and a model policy
+  (request override or shared); provider context includes only selected prompt
+  contents + instruction, never secrets or unrelated files. Providers are
+  injectable (`RewriteProvider`); the OpenRouter adapter reads
+  `CHARTERFOLD_OPENROUTER_API_KEY`/`OPENROUTER_API_KEY` (and optional
+  `CHARTERFOLD_OPENROUTER_ENDPOINT`) from env only — never argv/specs/logs/
+  errors. Proposals are unified diffs with old/new SHA-256; nothing writes
+  until explicit confirm. Apply rejects stale `oldSha256` before writing any
+  prompt, backs up under `fold-backups/`, and records `edit-prompt` history
+  with hashes only. CLI/API/console expose preview, streaming progress, and
+  confirm-gated apply; tests use fake providers/fetch only — no real network
+  or credentials.
 - **Adoption is preview-first and override-gated.** `adopt.ts` turns an adapter
   snapshot + prompt contents into a redacted report (provisioning, secrets by
   name/binding presence only, owner artifacts, automation IDs, unmappable

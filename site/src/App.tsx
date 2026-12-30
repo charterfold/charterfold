@@ -32,9 +32,9 @@ const concepts = [
 ];
 
 const roadmap = [
-  { phase: "Now", items: ["Name, org, domain", "Public landing + docs scaffold", "Design brief", "Core spec + fold validation", "Adapter contract + local plan/apply", "Per-bot secrets + injection bindings", "Runtime provisioning schema", "Job automation schema", "MCP config (default + per-bot)", "Model policy + prompt diff/restore", "Console model + prompt editing", "Watch checks + dry-run alerts", "HTTP API + React console", "Optional API token auth", "Official Docker image (GHCR)"] },
-  { phase: "MVP", items: ["Docker/SSH + Orca adapters", "Review-gated bulk prompt agent", "Provision templates", "Opt-in shared todo/memory MCP servers"] },
-  { phase: "Later", items: ["GitOps reconciliation", "Prompt evals + smoke runs", "Kubernetes adapter", "Cost & budget alerts"] },
+  { phase: "Now", items: ["Name, org, domain", "Public landing + docs scaffold", "Design brief", "Core spec + fold validation", "Adapter contract + local plan/apply", "Per-bot secrets + injection bindings", "Runtime provisioning schema", "Job automation schema", "MCP config (default + per-bot)", "Model policy + prompt diff/restore", "Console model + prompt editing", "Review-gated bulk prompt agent", "Docker/SSH + Orca adapters", "Watch checks + dry-run alerts", "HTTP API + React console", "Optional API token auth", "Official Docker image (GHCR)"] },
+  { phase: "MVP", items: ["Provision templates", "Prompt evals + smoke runs", "Browser UI tests", "Opt-in shared todo/memory MCP servers"] },
+  { phase: "Later", items: ["GitOps reconciliation", "Kubernetes adapter", "Cost & budget alerts"] },
 ];
 
 const specExample = `apiVersion: bots/v1alpha1

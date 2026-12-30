@@ -7,9 +7,12 @@ import {
   adoptFromAdapter,
   agentConfigMetadataForBot,
   AgentConfigError,
+  applyRewriteProposals,
   createJob,
+  createOpenRouterRewriteProvider,
   DockerAdapter,
   previewAdoptionFromAdapter,
+  proposeRewrites,
   deleteJob,
   diffPrompts,
   dispatchAlerts,
@@ -40,6 +43,9 @@ import type {
   JobPatch,
   ModelCatalogInfo,
   PromptSelector,
+  RewriteApplyProposal,
+  RewriteProvider,
+  RewriteRequest,
   SecretStatusRow,
 } from "@charterfold/core";
 
@@ -58,9 +64,13 @@ export interface ServerOptions {
   orcaBin?: string;
   orcaUser?: string;
   orcaAgent?: string;
+  /** Injectable rewrite provider for tests or custom model routing. */
+  rewriteProvider?: RewriteProvider;
+  /** OpenRouter endpoint override when the default provider is built from env. */
+  openRouterEndpoint?: string;
 }
 
-const MAX_BODY_BYTES = 64 * 1024;
+const MAX_BODY_BYTES = 1024 * 1024;
 
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -229,6 +239,100 @@ const JOB_PATCH_FIELDS = [
   "enabled",
   "promptContent",
 ] as const;
+
+function stringListFromBody(
+  value: unknown,
+  field: string,
+): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+    throw new RequestError(400, `${field} must be a list of strings`);
+  }
+  return value as string[];
+}
+
+function rewriteRequestFromBody(body: Record<string, unknown>): RewriteRequest {
+  if (typeof body.instruction !== "string" || body.instruction.trim().length === 0) {
+    throw new RequestError(400, "instruction is required");
+  }
+  if (
+    body.target !== undefined &&
+    body.target !== "charter" &&
+    body.target !== "job" &&
+    body.target !== "both"
+  ) {
+    throw new RequestError(400, 'target must be "charter", "job", or "both"');
+  }
+  if (
+    body.model !== undefined &&
+    (typeof body.model !== "string" || body.model.trim().length === 0)
+  ) {
+    throw new RequestError(400, "model must be a non-empty string");
+  }
+  if (
+    body.effort !== undefined &&
+    body.effort !== null &&
+    typeof body.effort !== "string"
+  ) {
+    throw new RequestError(400, "effort must be a string or null");
+  }
+  const bots = stringListFromBody(body.bots, "bots");
+  const jobs = stringListFromBody(body.jobs, "jobs");
+  return {
+    instruction: body.instruction,
+    ...(body.target !== undefined ? { target: body.target } : {}),
+    ...(bots !== undefined ? { bots } : {}),
+    ...(jobs !== undefined ? { jobs } : {}),
+    ...(body.model !== undefined ? { model: body.model as string } : {}),
+    ...(body.effort !== undefined ? { effort: body.effort as string | null } : {}),
+  };
+}
+
+function rewriteApplyProposalsFromBody(body: Record<string, unknown>): RewriteApplyProposal[] {
+  if (!Array.isArray(body.proposals) || body.proposals.length === 0) {
+    throw new RequestError(400, "proposals must be a non-empty list");
+  }
+  return body.proposals.map((entry) => {
+    if (!isRecord(entry)) throw new RequestError(400, "each proposal must be an object");
+    if (typeof entry.bot !== "string" || entry.bot.length === 0) {
+      throw new RequestError(400, "proposal bot is required");
+    }
+    if (entry.target !== "charter" && entry.target !== "job") {
+      throw new RequestError(400, 'proposal target must be "charter" or "job"');
+    }
+    if (entry.target === "job" && (typeof entry.job !== "string" || entry.job.length === 0)) {
+      throw new RequestError(400, 'proposal job is required for target "job"');
+    }
+    if (typeof entry.proposedContent !== "string") {
+      throw new RequestError(400, "proposal proposedContent must be a string");
+    }
+    if (entry.oldSha256 !== undefined && typeof entry.oldSha256 !== "string") {
+      throw new RequestError(400, "proposal oldSha256 must be a string");
+    }
+    return {
+      bot: entry.bot,
+      target: entry.target,
+      ...(entry.target === "job" ? { job: entry.job as string } : {}),
+      proposedContent: entry.proposedContent,
+      ...(entry.oldSha256 !== undefined ? { oldSha256: entry.oldSha256 as string } : {}),
+    };
+  });
+}
+
+function rewriteProviderForServer(options: ServerOptions): RewriteProvider | string {
+  if (options.rewriteProvider !== undefined) return options.rewriteProvider;
+  const apiKey =
+    process.env.CHARTERFOLD_OPENROUTER_API_KEY ?? process.env.OPENROUTER_API_KEY;
+  if (apiKey === undefined || apiKey.trim() === "") {
+    return "rewrite provider is not configured; set CHARTERFOLD_OPENROUTER_API_KEY (or OPENROUTER_API_KEY)";
+  }
+  const endpoint =
+    options.openRouterEndpoint ?? process.env.CHARTERFOLD_OPENROUTER_ENDPOINT;
+  return createOpenRouterRewriteProvider({
+    apiKey,
+    ...(endpoint !== undefined && endpoint.trim() !== "" ? { endpoint } : {}),
+  });
+}
 
 function jobPatchFromBody(body: Record<string, unknown>): JobPatch {
   const patch: JobPatch = {};
@@ -639,6 +743,73 @@ async function handleRequest(
       stateRoot: options.stateRoot,
     });
     sendJson(res, 200, { ok: true, ...result });
+    return;
+  }
+
+  if (
+    pathname === "/api/prompt/rewrite" ||
+    pathname === "/api/prompt/rewrite/stream" ||
+    pathname === "/api/prompt/rewrite/apply"
+  ) {
+    if (method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!isRecord(body)) throw new RequestError(400, "JSON object body is required");
+    if (pathname === "/api/prompt/rewrite/apply") {
+      if (body.confirm !== true) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'Applying prompt rewrites requires explicit confirmation: send {"confirm": true}',
+        });
+        return;
+      }
+      const proposals = rewriteApplyProposalsFromBody(body);
+      const result = applyRewriteProposals(options.foldRoot, proposals, {
+        stateRoot: options.stateRoot,
+      });
+      sendJson(res, 200, { ok: true, preview: false, ...result });
+      return;
+    }
+    const request = rewriteRequestFromBody(body);
+    const provider = rewriteProviderForServer(options);
+    if (typeof provider === "string") {
+      sendJson(res, 400, { ok: false, error: provider });
+      return;
+    }
+    if (pathname === "/api/prompt/rewrite") {
+      const result = await proposeRewrites(options.foldRoot, request, provider);
+      sendJson(res, 200, { ok: true, preview: true, ...result });
+      return;
+    }
+    const controller = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    res.writeHead(200, {
+      ...baseHeaders(),
+      "content-type": "application/x-ndjson; charset=utf-8",
+      "cache-control": "no-store",
+    });
+    res.flushHeaders();
+    const writeEvent = (event: unknown): void => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(`${JSON.stringify(event)}\n`);
+    };
+    try {
+      await proposeRewrites(options.foldRoot, request, provider, {
+        signal: controller.signal,
+        onProgress: (event) => {
+          writeEvent(event);
+        },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      writeEvent({ type: "error", error: message });
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
     return;
   }
 

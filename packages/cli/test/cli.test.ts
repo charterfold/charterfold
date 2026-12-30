@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import {
   existsSync,
   mkdirSync,
@@ -23,6 +24,28 @@ function runCli(args: string[], cwd: string = REPO_ROOT) {
   return spawnSync(process.execPath, [BIN, ...args], {
     cwd,
     encoding: "utf8",
+  });
+}
+
+function runCliAsync(
+  args: string[],
+  env: Record<string, string> = {},
+  cwd: string = REPO_ROOT,
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [BIN, ...args], {
+      cwd,
+      env: { ...process.env, ...env },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
   });
 }
 
@@ -1444,6 +1467,101 @@ test("jobs CLI lists, previews, confirms, enables/disables, creates, and deletes
     const plainHistory = runCli(["history", "--state", fixture.stateRoot]);
     assert.match(plainHistory.stdout, /edit-job bot=examplebot job=daily-review/);
   } finally {
+    fixture.cleanup();
+  }
+});
+
+test("prompt rewrite previews diffs and writes only with --confirm", async () => {
+  const fixture = makeLocalFold();
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        messages?: Array<{ content?: string }>;
+      };
+      const user = body.messages?.[1]?.content ?? "";
+      const match = /<<<PROMPT\n([\s\S]*?)\nPROMPT>>>/.exec(user);
+      const current = match?.[1] ?? "";
+      const rewritten = `${current}rewritten by fake provider\n`;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: rewritten } }] }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("server did not bind");
+  const env = {
+    CHARTERFOLD_OPENROUTER_API_KEY: "test-key",
+    CHARTERFOLD_OPENROUTER_ENDPOINT: `http://127.0.0.1:${address.port}/chat`,
+  };
+  try {
+    const preview = await runCliAsync(
+      [
+        "prompt",
+        "rewrite",
+        fixture.foldRoot,
+        "--bot",
+        "examplebot",
+        "--target",
+        "charter",
+        "--instruction",
+        "tighten it",
+        "--json",
+      ],
+      env,
+    );
+    assert.equal(preview.status, 0);
+    assert.equal(preview.stderr, "");
+    const previewPayload = JSON.parse(preview.stdout) as {
+      ok: boolean;
+      preview: boolean;
+      modelPolicy: { model: string };
+      proposals: Array<{ changed: boolean; patch: string }>;
+    };
+    assert.equal(previewPayload.ok, true);
+    assert.equal(previewPayload.preview, true);
+    assert.equal(previewPayload.modelPolicy.model, "provider/example-model");
+    assert.equal(previewPayload.proposals[0].changed, true);
+    assert.match(previewPayload.proposals[0].patch, /\+rewritten by fake provider/);
+    assert.equal(readFileSync(path.join(fixture.foldRoot, "prompts", "SOUL.md"), "utf8"), "# Charter\n");
+    assert.equal(existsSync(path.join(fixture.stateRoot, "history.jsonl")), false);
+
+    const confirmed = await runCliAsync(
+      [
+        "prompt",
+        "rewrite",
+        fixture.foldRoot,
+        "--bot",
+        "examplebot",
+        "--target",
+        "charter",
+        "--instruction",
+        "tighten it",
+        "--confirm",
+        "--state",
+        fixture.stateRoot,
+        "--json",
+      ],
+      env,
+    );
+    assert.equal(confirmed.status, 0);
+    const confirmedPayload = JSON.parse(confirmed.stdout) as {
+      preview: boolean;
+      applied: { summary: { changed: number }; changedBots: string[] };
+    };
+    assert.equal(confirmedPayload.preview, false);
+    assert.equal(confirmedPayload.applied.summary.changed, 1);
+    assert.deepEqual(confirmedPayload.applied.changedBots, ["examplebot"]);
+    assert.equal(
+      readFileSync(path.join(fixture.foldRoot, "prompts", "SOUL.md"), "utf8"),
+      "# Charter\nrewritten by fake provider\n",
+    );
+    const history = runCli(["history", "--state", fixture.stateRoot, "--json"]);
+    const entries = JSON.parse(history.stdout).entries as Array<{ action: string }>;
+    assert.equal(entries.at(-1)?.action, "edit-prompt");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     fixture.cleanup();
   }
 });

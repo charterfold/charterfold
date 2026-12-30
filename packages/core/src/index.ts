@@ -104,6 +104,27 @@ export {
 } from "./policy.ts";
 export { diffPrompts } from "./prompt.ts";
 export {
+  applyRewriteProposals,
+  createOpenRouterRewriteProvider,
+  proposeRewrites,
+} from "./rewrite.ts";
+export type {
+  OpenRouterRewriteOptions,
+  RewriteApplyProposal,
+  RewriteApplyResult,
+  RewriteModelPolicy,
+  RewriteProgressEvent,
+  RewriteProposal,
+  RewriteProposeOptions,
+  RewritePromptInput,
+  RewriteProvider,
+  RewriteProviderOptions,
+  RewriteRequest,
+  RewriteResult,
+  RewriteTarget,
+  RewriteTargetScope,
+} from "./rewrite.ts";
+export {
   parseSecretsPolicy,
   SECRETS_POLICY_FILENAME,
   secretScopeFor,

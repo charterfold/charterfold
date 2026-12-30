@@ -5,7 +5,9 @@ import { parseArgs } from "node:util";
 import {
   adoptFromAdapter,
   agentConfigMetadataForBot,
+  applyRewriteProposals,
   createJob,
+  createOpenRouterRewriteProvider,
   deleteJob,
   diffPrompts,
   dispatchAlerts,
@@ -20,6 +22,7 @@ import {
   PlanError,
   previewAdoptionFromAdapter,
   previewJobMutation,
+  proposeRewrites,
   resolveJobModelPolicies,
   resolveMcpConfig,
   resolveModelPolicies,
@@ -43,6 +46,12 @@ import type {
   PlanAction,
   PromptDiff,
   RestoreResult,
+  RewriteApplyProposal,
+  RewriteApplyResult,
+  RewriteProgressEvent,
+  RewriteProvider,
+  RewriteRequest,
+  RewriteResult,
   WatchFinding,
 } from "@charterfold/core";
 
@@ -56,6 +65,7 @@ Commands:
   plan [fold]                    Show what apply would change (read-only; default: .)
   apply [fold]                   Apply the plan to the selected runtime (explicit)
   prompt diff [fold]             Show desired vs live prompt diffs (read-only)
+  prompt rewrite [fold]          Propose reviewable prompt rewrites; --confirm applies them
   prompt restore                 Restore a bot's state and prompts from a backup
   jobs list [fold]               List job automations (optional --bot filter)
   jobs get [fold]                Read one job automation by --bot and --job
@@ -87,6 +97,11 @@ Options:
   --enabled <true|false>         Enable or disable the job
   --content <text>               New job prompt content (or --content-file <path>)
   --content-file <path>          Read new job prompt content from a file
+  --instruction <text>           Operator instruction for prompt rewrite
+  --target <charter|job|both>    Rewrite target scope (default: both)
+  --bots <a,b>                   Comma-separated bot names for prompt rewrite
+  --jobs <a,b>                   Comma-separated job names for prompt rewrite
+  --stream                       Stream rewrite progress to stderr
   --preview                      Print a read-only preview/diff (jobs, adopt)
   --confirm                      Explicitly confirm a jobs create/update/delete or adopt write
   --override                     Allow adoption to overwrite differing fold files/owner resources
@@ -915,6 +930,81 @@ function printHistory(entries: HistoryEntry[], json: boolean): void {
   }
 }
 
+function splitCsv(value: string | undefined): string[] | undefined {
+  if (value === undefined) return undefined;
+  return value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+function createCliRewriteProvider(): RewriteProvider | string {
+  const apiKey =
+    process.env.CHARTERFOLD_OPENROUTER_API_KEY ?? process.env.OPENROUTER_API_KEY;
+  if (apiKey === undefined || apiKey.trim() === "") {
+    return "prompt rewrite requires CHARTERFOLD_OPENROUTER_API_KEY or OPENROUTER_API_KEY for the OpenRouter provider";
+  }
+  const endpoint = process.env.CHARTERFOLD_OPENROUTER_ENDPOINT;
+  return createOpenRouterRewriteProvider({
+    apiKey,
+    ...(endpoint !== undefined && endpoint.trim() !== "" ? { endpoint } : {}),
+  });
+}
+
+function printRewriteProgress(event: RewriteProgressEvent): void {
+  if (event.type === "start") {
+    process.stderr.write(
+      `REWRITE start prompts=${event.total} model=${event.modelPolicy.model} effort=${event.modelPolicy.effort ?? "-"} source=${event.modelPolicy.source}\n`,
+    );
+  } else if (event.type === "target-start") {
+    process.stderr.write(
+      `REWRITE target ${event.index}/${event.total} ${event.bot}/${event.job ?? "charter"}\n`,
+    );
+  } else if (event.type === "delta") {
+    process.stderr.write(event.delta);
+  } else if (event.type === "target-complete") {
+    process.stderr.write(`\nREWRITE done ${event.bot}/${event.job ?? "charter"} changed=${event.changed}\n`);
+  }
+}
+
+function printRewriteResult(result: RewriteResult, json: boolean): void {
+  if (json) {
+    process.stdout.write(`${JSON.stringify({ ok: true, preview: true, ...result }, null, 2)}\n`);
+    return;
+  }
+  const lines = [
+    `REWRITE model=${result.modelPolicy.model} effort=${result.modelPolicy.effort ?? "-"} source=${result.modelPolicy.source} prompts=${result.summary.total} changed=${result.summary.changed}`,
+  ];
+  for (const proposal of result.proposals) {
+    lines.push(
+      `PROMPT ${proposal.bot} ${proposal.job ?? "charter"} ${proposal.declared} changed=${proposal.changed}`,
+    );
+    if (proposal.patch !== null) {
+      for (const line of proposal.patch.trimEnd().split("\n")) lines.push(`  ${line}`);
+    }
+  }
+  if (result.summary.changed === 0) lines.push("No prompt changes proposed.");
+  process.stdout.write(`${lines.join("\n")}\n`);
+}
+
+function printRewriteApply(result: RewriteResult, applied: RewriteApplyResult, json: boolean): void {
+  if (json) {
+    process.stdout.write(
+      `${JSON.stringify({ ok: true, preview: false, ...result, applied }, null, 2)}\n`,
+    );
+    return;
+  }
+  const lines = [
+    `REWRITTEN changed=${applied.summary.changed} bots=${applied.changedBots.join(",") || "-"} backups=${applied.results.filter((entry) => entry.backup !== undefined).length}`,
+  ];
+  for (const entry of applied.results) {
+    lines.push(
+      `WRITE ${entry.bot}/${entry.job ?? "charter"} ${entry.declared} changed=${entry.changed}${entry.backup ? ` backup=${entry.backup}` : ""}`,
+    );
+  }
+  process.stdout.write(`${lines.join("\n")}\n`);
+}
+
 function loadFoldOrExit(foldArg: string | undefined): Fold | number {
   try {
     return loadFold(foldArg ?? ".");
@@ -1068,6 +1158,11 @@ async function run(argv: string[]): Promise<number> {
         enabled: { type: "string" },
         content: { type: "string" },
         "content-file": { type: "string" },
+        instruction: { type: "string" },
+        target: { type: "string" },
+        bots: { type: "string" },
+        jobs: { type: "string" },
+        stream: { type: "boolean", default: false },
       },
     });
   } catch (error) {
@@ -1280,6 +1375,83 @@ async function run(argv: string[]): Promise<number> {
     if (subcommand === undefined) {
       process.stderr.write(`charterfold: missing prompt subcommand\n\n${USAGE}\n`);
       return 2;
+    }
+    if (subcommand === "rewrite") {
+      if (promptArgs.length > 1) {
+        process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
+        return 2;
+      }
+      if (values.preview && values.confirm) {
+        process.stderr.write("charterfold: use either --preview or --confirm, not both\n");
+        return 2;
+      }
+      if (values.instruction === undefined || values.instruction.trim() === "") {
+        process.stderr.write("charterfold: prompt rewrite requires --instruction <text>\n");
+        return 2;
+      }
+      const target = values.target ?? "both";
+      if (target !== "charter" && target !== "job" && target !== "both") {
+        process.stderr.write(`charterfold: --target must be "charter", "job", or "both"\n`);
+        return 2;
+      }
+      const fold = loadFoldOrExit(promptArgs[0]);
+      if (typeof fold === "number") return fold;
+      if (!fold.ok) {
+        printValidation(fold, values.json);
+        return 1;
+      }
+      const bots = splitCsv(values.bots) ?? (values.bot !== undefined ? [values.bot] : undefined);
+      const jobs = splitCsv(values.jobs);
+      const request: RewriteRequest = {
+        instruction: values.instruction,
+        target,
+        ...(bots !== undefined ? { bots } : {}),
+        ...(jobs !== undefined ? { jobs } : {}),
+        ...(values.model !== undefined ? { model: values.model } : {}),
+        ...(values.effort !== undefined ? { effort: values.effort } : {}),
+      };
+      const provider = createCliRewriteProvider();
+      if (typeof provider === "string") {
+        process.stderr.write(`charterfold: ${provider}\n`);
+        return 2;
+      }
+      try {
+        const result = await proposeRewrites(fold.root, request, provider, {
+          ...(values.stream ? { onProgress: printRewriteProgress } : {}),
+        });
+        if (!values.confirm) {
+          printRewriteResult(result, values.json);
+          return 0;
+        }
+        if (values.state === undefined || values.state.trim() === "") {
+          process.stderr.write(
+            "charterfold: prompt rewrite --confirm requires --state <dir> (or CHARTERFOLD_STATE_DIR) for backups/history\n",
+          );
+          return 2;
+        }
+        const selected: RewriteApplyProposal[] = result.proposals
+          .filter((proposal) => proposal.changed)
+          .map((proposal) => ({
+            bot: proposal.bot,
+            target: proposal.target,
+            ...(proposal.job !== undefined ? { job: proposal.job } : {}),
+            proposedContent: proposal.proposedContent,
+            oldSha256: proposal.oldSha256,
+          }));
+        const applied =
+          selected.length === 0
+            ? { results: [], changedBots: [], summary: { total: 0, changed: 0, unchanged: 0 } }
+            : applyRewriteProposals(fold.root, selected, {
+                stateRoot: values.state,
+                actor: process.env.USER ?? "unknown",
+              });
+        printRewriteApply(result, applied, values.json);
+        return 0;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        process.stderr.write(`charterfold: ${message}\n`);
+        return 2;
+      }
     }
     if (subcommand === "diff") {
       if (promptArgs.length > 1) {

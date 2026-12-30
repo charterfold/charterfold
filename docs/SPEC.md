@@ -734,6 +734,7 @@ charterfold list [fold] [--json]
 charterfold plan  [fold] [--adapter local] --state <dir> [--secrets-dir <dir>] [--json]
 charterfold apply [fold] [--adapter local] --state <dir> [--secrets-dir <dir>] [--json]
 charterfold prompt diff [fold] --state <dir> [--bot <name>] [--json]
+charterfold prompt rewrite [fold] --instruction <text> [--bot <name> | --bots <a,b>] [--target charter|job|both] [--jobs <a,b>] [--model <id>] [--effort <id>] [--stream] [--confirm --state <dir>] [--json]
 charterfold prompt restore --state <dir> --bot <name> [--backup <path>] [--json]
 charterfold jobs list|get|create|update|delete [fold] ... [--preview] [--confirm] [--state <dir>] [--json]
 charterfold adopt [fold] --state <dir> [--adapter <id>] [--shared-model <model>] [--shared-effort <id>] [--preview|--confirm] [--override] [--json]
@@ -969,6 +970,9 @@ POST /api/apply     -> requires JSON body {"confirm": true}; explicit apply
 GET  /api/prompt?bot=&target=&job=       -> desired prompt content/sha256
 POST /api/prompt/preview                  -> read-only unified diff for proposed content
 POST /api/prompt/edit                     -> requires {"confirm": true}; saves desired prompt
+POST /api/prompt/rewrite                  -> read-only review-gated bulk rewrite proposals/diffs
+POST /api/prompt/rewrite/stream           -> NDJSON progress events then final proposals
+POST /api/prompt/rewrite/apply            -> requires {"confirm": true, "proposals": [...]}; saves selected rewrites
 POST /api/policy                          -> requires {"confirm": true, "model": "...", "effort"?: "..."|null}; saves shared model/effort
 GET  /api/jobs?bot=                       -> { ok, jobs (redacted), summary }
 GET  /api/job?bot=&job=                   -> { ok, job }
@@ -1040,6 +1044,35 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
   the API require `{"confirm": true}`; preview is read-only. After editing
   desired state, `plan`/`apply` still carry it to runtime with runtime
   backups/history.
+- **Review-gated bulk prompt rewrites** (`proposeRewrites`,
+  `applyRewriteProposals`, and `createOpenRouterRewriteProvider` in
+  `rewrite.ts`): a request names bot scope (`bots`, default all), prompt scope
+  (`target: "charter" | "job" | "both"`, optional `jobs` filter), instruction,
+  and the model/effort policy (request override or fold shared policy, reported
+  as `request`/`shared`). Only selected resolved prompt contents plus the
+  instruction enter the provider context — never secrets or unrelated files.
+  Providers are injectable (`RewriteProvider.rewrite(input, { onDelta?, signal? })`);
+  the OpenRouter provider reads `CHARTERFOLD_OPENROUTER_API_KEY` (or
+  `OPENROUTER_API_KEY`) and optional `CHARTERFOLD_OPENROUTER_ENDPOINT` from the
+  environment, never argv/specs/logs/errors. Proposals include per-prompt
+  unified diffs, old/new SHA-256 hashes and proposed content; nothing writes
+  until explicit confirm. Applying validates every proposal, rejects stale
+  `oldSha256` before writing any prompt, backs up old prompt files under
+  `fold-backups/`, writes atomically preserving mode, and records `edit-prompt`
+  history entries with hashes only. Tests use fake providers/fetch only — no
+  network or real credentials.
+  CLI `charterfold prompt rewrite [fold] --instruction <text> [--bot <name> |
+  --bots <a,b>] [--target charter|job|both] [--jobs <a,b>] [--model <id>]
+  [--effort <id>] [--stream] [--confirm --state <dir>] [--json]` previews
+  diffs and writes nothing without `--confirm`; `--stream` writes progress to
+  stderr. HTTP API: `POST /api/prompt/rewrite` returns proposals read-only;
+  `POST /api/prompt/rewrite/stream` returns `application/x-ndjson` progress
+  events (`start`, `target-start`, `delta`, `target-complete`, `complete`);
+  `POST /api/prompt/rewrite/apply` requires `{"confirm": true, "proposals":
+  [...]}`. The console Prompts view exposes a bulk rewrite panel with bot/target
+  scope, model/effort selection, instruction, streaming progress, per-prompt
+  diffs and review → confirm apply; apply never touches live runtime (Review
+  apply remains explicit).
 - Run locally: `npm run build` then
   `npm run server -- --fold <fold> --state <dir> [--secrets-dir <dir>] [--adapter local|orca|docker|ssh] [--remote-runtime-root <dir>] --port 8787`;
   for console development run the server and `npm run dev:console` (Vite proxies
@@ -1110,7 +1143,7 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    history ([#21](https://github.com/charterfold/charterfold/issues/21)); the
    review-gated bulk rewrite agent ([#13](https://github.com/charterfold/charterfold/issues/13))
    and eval/smoke-run harness ([#14](https://github.com/charterfold/charterfold/issues/14))
-   are left undone.
+   — rewrite agent is implemented; eval/smoke-run harness is left undone.
 4. **Watch** — `WatchCheck` contract, liveness, model/key consistency,
    stale-run/run-history and drift checks, webhook dry-run/send dispatch, CLI
    `status`/`watch`
@@ -1143,6 +1176,5 @@ self-hosting task ([#11](https://github.com/charterfold/charterfold/issues/11)).
 Deferrals get one `left-undone` issue each, linked here, so they are searchable
 and not lost in PR prose:
 
-- [#13](https://github.com/charterfold/charterfold/issues/13) — review-gated bulk rewrite agent
 - [#14](https://github.com/charterfold/charterfold/issues/14) — prompt evaluation and smoke-run harness
 - [#16](https://github.com/charterfold/charterfold/issues/16) — browser-level console UI tests and screenshots
