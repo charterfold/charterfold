@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import BrandMark from "./BrandMark.tsx";
 import BulkRewritePanel from "./BulkRewritePanel.tsx";
 import DiffView from "./DiffView.tsx";
 import NewAutomationForm from "./NewAutomationForm.tsx";
@@ -374,21 +375,6 @@ function Icon({ name }: { name: "fleet" | "prompts" | "review" | "refresh" | "cl
     <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
       <path d="M6 3.5l4.5 4.5L6 12.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
-  );
-}
-
-function BrandMark({ compact = false }: { compact?: boolean }) {
-  return (
-    <span className={`brand-mark${compact ? " compact" : ""}`} aria-hidden="true">
-      <svg viewBox="0 0 30 30" width={compact ? 24 : 30} height={compact ? 24 : 30}>
-        <rect width="30" height="30" rx="8" fill="#4C644A" />
-        <circle cx="11" cy="12" r="2.1" fill="#F8F4EA" />
-        <circle cx="18.5" cy="10.4" r="2.6" fill="#F8F4EA" />
-        <circle cx="23.5" cy="15.8" r="2" fill="#F8F4EA" />
-        <circle cx="16" cy="20" r="2.6" fill="#F8F4EA" />
-        <circle cx="9" cy="20.5" r="1.8" fill="#F8F4EA" />
-      </svg>
-    </span>
   );
 }
 

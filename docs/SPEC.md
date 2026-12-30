@@ -1121,7 +1121,9 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
   `npm run server -- --fold <fold> --state <dir> [--secrets-dir <dir>] [--adapter local|orca|docker|ssh] [--remote-runtime-root <dir>] --port 8787`;
   for console development run the server and `npm run dev:console` (Vite proxies
   `/api` to the server).
-- `packages/console/public/favicon.svg` is copied unchanged from the Penpot mark.
+- `packages/console/public/favicon.svg` is copied unchanged from the Penpot mark,
+  and the console corner/mobile `BrandMark` renders that exported `/favicon.svg`
+  asset (never a hand-drawn inline SVG).
 
 ## Security model
 

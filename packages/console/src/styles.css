@@ -133,8 +133,15 @@ p {
 }
 
 .brand-mark {
-  display: inline-flex;
+  display: block;
   flex: none;
+  width: 30px;
+  height: 30px;
+}
+
+.brand-mark.compact {
+  width: 24px;
+  height: 24px;
 }
 
 .wordmark {
