@@ -44,7 +44,7 @@ always-on bots**:
 - Self-hosted by default; runs on your machines.
 - Bring your own provider keys/subscriptions; no shared vendor key.
 - Review before apply: prompt/model changes are diffed, backed up, explicit.
-- Runtime-agnostic through adapters (Orca first, Docker/SSH next).
+- Runtime-agnostic through adapters (local, Orca, Docker/SSH).
 - Drift between desired state (Git) and live state is a first-class signal.
 - Not a hosted SaaS, not a model gateway, not an agent framework.
 
@@ -54,8 +54,8 @@ Requires Node 26+. The repo is an npm workspace: `packages/core`
 (`@charterfold/core`) holds the spec schema, fold loader and validation;
 `packages/cli` (`charterfold`) is the CLI; `site/` is the landing/docs site.
 The design brief and contracts live in [`docs/SPEC.md`](docs/SPEC.md); the
-[provisioning gap analysis](docs/PROVISIONING-GAP.md) documents what full
-containerized bot provisioning still needs beyond the current local adapter.
+[provisioning gap analysis](docs/PROVISIONING-GAP.md) records coverage and the
+remaining gaps for containerized bot provisioning.
 
 ```sh
 npm install
@@ -82,6 +82,11 @@ npm run charterfold -- prompt diff examples/localbot --state /tmp/charterfold-st
 npm run charterfold -- prompt restore --state /tmp/charterfold-state --bot localbot
 npm run charterfold -- history --state /tmp/charterfold-state
 
+# Review-gated prompt agent (inspect or propose rewrites; writes only with --confirm)
+# Requires OPENROUTER_API_KEY or CHARTERFOLD_OPENROUTER_API_KEY in the environment.
+npm run charterfold -- prompt rewrite examples/localbot --mode inspect --instruction "Audit all prompts" --json
+npm run charterfold -- prompt rewrite examples/localbot --instruction "Tighten and clarify" --confirm --state /tmp/charterfold-state --json
+
 # Watch checks (liveness/model/keys/runs/drift); alerts are dry-run by default
 npm run charterfold -- status examples/localbot --state /tmp/charterfold-state --json
 npm run charterfold -- watch examples/localbot --state /tmp/charterfold-state
@@ -99,18 +104,19 @@ detect rotation and report `write-secret` update without ever exposing values;
 
 Runtime provisioning fields (`runtime.image` recipe + override, `container`,
 `ports`, `volumes`, non-secret `env`, and `secretBindings` for injected
-credentials) are validated and exposed in `list`/API/console today; live
-adapters apply them later ([#8](https://github.com/charterfold/charterfold/issues/8),
-[#9](https://github.com/charterfold/charterfold/issues/9)). The local reference
-adapter warns and ignores provisioning fields (`runtime.local-ignored`). Generic
-secret-free wrapper templates live in
+credentials) are validated and exposed in `list`/API/console. The Docker/SSH
+adapter generates and applies per-bot Compose runtime directories (including
+secret bindings and in-place agent config); the Orca adapter manages existing
+Orca containers/automations/config on the host and reports owner-only actions.
+The local reference adapter warns and ignores provisioning fields
+(`runtime.local-ignored`). Generic secret-free wrapper templates live in
 [`templates/runtime/`](templates/runtime/README.md).
 
 Scheduled jobs accept optional `timezone`, `agent`, `model`/`effort` overrides,
 `runsIn`, shell-free `precheck`, and `enabled`; effective job model/source is
 shown in `list`/API/console, and plan performs per-job create/update/remove
-actions independently of bot actions (independent CRUD API/CLI tracked in
-[#30](https://github.com/charterfold/charterfold/issues/30)).
+actions independently of bot actions. Independent per-job CRUD is available in
+the CLI (`charterfold jobs ...`), API (`/api/job*`), and console.
 
 MCP servers are opt-in via `mcp.yaml` defaults and per-bot `mcp.servers`
 overrides/additions/disables (`enabled: false`). Use shell-free `command` +
@@ -130,9 +136,11 @@ the live `orca-ide` container CLI (observed shape at Orca `1.4.293`: `bot list`,
 `automations list/show/edit/create/remove`, `agent models`, host-bind-mounted
 `opencode.json`/`SOUL.md`, and inline automation prompts); see
 [`docs/SPEC.md`](docs/SPEC.md#orca-runtime-adapter). The Docker/SSH adapter
-targets generated runtime directories over SSH. Secret rotation
-([#10](https://github.com/charterfold/charterfold/issues/10)) remains left
-undone.
+targets generated runtime directories over SSH and Compose. Per-bot/shared
+secrets support fingerprint-based rotation planning/apply without exposing
+values. Live Orca `status`/`watch` runs derive health/container/automation/
+owner/model signals from adapter inspection (merged with optional
+`<state>/signals.json` overrides); provider failures degrade to warnings.
 
 Bots are declared in `bots/<name>.yaml` with Markdown prompts under the fold
 root and a shared `model-policy.yaml` (`modelPolicy: shared` with optional
@@ -173,7 +181,7 @@ docker run --rm -v /path/to/fold:/fold:ro \
   -v charterfold-state:/state -v /path/to/secrets:/secrets:ro \
   ghcr.io/charterfold/charterfold:main apply /fold --secrets-dir /secrets
 
-# Console + HTTP API (published only on host loopback; no auth/RBAC in v0)
+# Console + HTTP API (published on host loopback; optional bearer token, no multi-user RBAC)
 docker run --rm -p 127.0.0.1:8787:8787 \
   -v "$PWD/examples/localbot:/fold:ro" \
   -v charterfold-state:/state \
@@ -240,31 +248,44 @@ npm run dev:docs
 server (usually `http://localhost:5173`), defaulting to `examples/localbot` and
 `.charterfold/state`; override with `--fold`, `--state`, or env vars
 `CHARTERFOLD_DEV_FOLD`, `CHARTERFOLD_DEV_STATE`, `CHARTERFOLD_DEV_SECRETS_DIR`.
-Extra arguments passed to `npm run dev -- ...` go to the API server. The API has
-no authentication/RBAC in v0, so keep it on loopback or behind your own
+Extra arguments passed to `npm run dev -- ...` go to the API server. The API is
+loopback-first and has no multi-user RBAC in v0; optionally protect it with the
+bearer token described above and keep exposed instances behind your own
 authenticated reverse proxy.
 
 API endpoints: `GET /api/health`, `/api/models`, `/api/fold`, `/api/validate`,
-`/api/plan`, `/api/prompts`, `/api/watch`, `/api/secrets`, `GET /api/prompt`,
-`POST /api/prompt/preview`, `POST /api/prompt/edit`, `POST /api/policy`, and
+`/api/plan`, `/api/prompts`, `/api/watch`, `/api/secrets`, `/api/jobs`,
+`/api/job`, `GET /api/prompt`, `POST /api/prompt/preview`,
+`POST /api/prompt/edit`, `POST /api/prompt/rewrite`,
+`POST /api/prompt/rewrite/stream`, `POST /api/prompt/rewrite/apply`,
+`GET/POST /api/adopt`, `POST /api/job/*`, `POST /api/policy`, and
 `POST /api/apply` (explicit confirmation). `/api/models` returns the live
 sanitized model catalog with supported efforts and defaults (or `models: []`
 plus a clear `error` when unavailable); the console uses it for shared
 model/effort selects, and `/api/policy` rejects unknown models or unsupported
-efforts with `400` when the catalog is available. Manual policy/prompt edits save desired
-state atomically, back up old files under `<state>/fold-backups/<timestamp>/`,
-and append `edit-model`/`edit-prompt` entries to `history.jsonl` (actor/time/
-file/SHA-256 only; no prompt contents or secrets).
+efforts with `400` when the catalog is available. Manual policy/prompt/job edits
+save desired state atomically, back up old files under
+`<state>/fold-backups/<timestamp>/`, and append `edit-model`/`edit-prompt`/
+`edit-job` entries to `history.jsonl` (actor/time/file/SHA-256 only; no prompt
+contents or secrets). The prompt agent (`/api/prompt/rewrite*`) supports
+inspect and rewrite modes, one provider call per bot across selected targets,
+streaming NDJSON progress/cancellation, optional `maxTokens`, and secret-free
+run logs under `<state>/rewrite-runs/` (`0600`, latest 50). Configure its
+OpenRouter key with `CHARTERFOLD_OPENROUTER_API_KEY` or
+`OPENROUTER_API_KEY` (and optional `CHARTERFOLD_OPENROUTER_ENDPOINT`), never in
+argv/fold files.
 The console is a focused three-view workspace: **Fleet** (compact rows, shared
 model/effort policy strip, and an on-demand detail drawer/sheet), **Prompts**
-(searchable prompt tree with a focused Edit/Diff editor and review-gated save),
-and **Review** (plan changes and watch health together with collapsed no-op bots
-and an explicit confirm-apply footer). It uses a desktop sidebar and mobile
-bottom navigation, shows redacted secret metadata/fingerprints, and keeps the
-Charterfold brand tokens responsive on desktop and mobile
-widths. The published Docker image also serves the console/API via its
-`server` mode (see Docker above); browser-level console tests are tracked in
-[#16](https://github.com/charterfold/charterfold/issues/16).
+(searchable prompt tree with a focused Edit/Diff editor and review-gated save,
+plus the review-gated prompt-agent panel for inspect/rewrite runs with per-bot
+cards, target tabs, starter presets, editable proposals/diffs, cancel and
+per-target/apply-all confirmation), and **Review** (plan changes and watch
+health together with collapsed no-op bots and an explicit confirm-apply footer).
+It uses a desktop sidebar and mobile bottom navigation, shows redacted secret
+metadata/fingerprints, and keeps the Charterfold brand tokens responsive on
+desktop and mobile widths. The published Docker image also serves the
+console/API via its `server` mode (see Docker above); browser-level console
+tests are tracked in [#16](https://github.com/charterfold/charterfold/issues/16).
 
 ## Site
 
@@ -313,7 +334,7 @@ and `Social / README banner — 1280×400`):
 ```
 docs/SPEC.md             v0 design brief and contracts
 packages/core/           @charterfold/core — spec schema, policy, prompt diff, adapters, watch
-packages/cli/            charterfold CLI — validate, list, plan, apply, prompt, history, status, watch
+packages/cli/            charterfold CLI — validate, list, plan, apply, prompt, jobs, adopt, history, status, watch
 packages/server/         @charterfold/server — Node 26 JSON API + static console serving
 packages/console/        @charterfold/console — React + Vite console (brand tokens, responsive)
 examples/examplebot/     Fictional example fold (orca adapter spec)

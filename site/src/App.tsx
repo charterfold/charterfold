@@ -17,7 +17,7 @@ const pillars = [
   {
     n: "03",
     title: "Watch",
-    body: "Know when a bot stops being healthy before its work silently rots. Charterfold watches the things generic uptime checks miss: stale dispatched runs, key/model mismatches, prompt drift and secret permissions.",
+    body: "Know when a bot stops being healthy before its work silently rots. Charterfold watches the things generic uptime checks miss: liveness, stale dispatched runs, key/model mismatches, prompt drift and secret permissions — with live Orca signals and fixtures for local/Docker runs.",
     points: ["Liveness + model catalog / key checks", "Stale runs + run history", "Charter ↔ job prompt drift alerts"],
   },
 ];
@@ -27,12 +27,12 @@ const concepts = [
   ["Charter", "The bot's SOUL.md — its behavioural charter and guardrails."],
   ["Jobs", "Scheduled prompts that run inside the bot's container, each with its own cadence and checks."],
   ["Fold", "A managed group of bots on one or more hosts — the flock you tend."],
-  ["Adapter", "How Charterfold talks to a runtime: Orca first, then Docker/SSH and more."],
+  ["Adapter", "How Charterfold talks to a runtime: local, Orca, Docker/SSH and more."],
   ["Drift", "The difference between what you declared and what is actually running."],
 ];
 
 const roadmap = [
-  { phase: "Now", items: ["Name, org, domain", "Public landing + docs scaffold", "Design brief", "Core spec + fold validation", "Adapter contract + local plan/apply", "Per-bot secrets + injection bindings", "Runtime provisioning schema", "Job automation schema", "MCP config (default + per-bot)", "Model policy + prompt diff/restore", "Console model + prompt editing", "Review-gated bulk prompt agent", "Docker/SSH + Orca adapters", "Watch checks + dry-run alerts", "HTTP API + React console", "Optional API token auth", "Official Docker image (GHCR)"] },
+  { phase: "Now", items: ["Name, org, domain", "Public landing + docs scaffold", "Design brief", "Core spec + fold validation", "Adapter contract + local plan/apply", "Per-bot secrets + injection bindings", "Runtime provisioning schema", "Job automation schema", "MCP config (default + per-bot)", "Model policy + prompt diff/restore", "Console model/prompt editing", "Prompt agent inspect + rewrite per bot", "Docker/SSH + Orca adapters", "Live Orca watch signals + alerts", "HTTP API + React console", "Optional API token auth + persistence", "Official Docker image (GHCR)"] },
   { phase: "MVP", items: ["Provision templates", "Prompt evals + smoke runs", "Browser UI tests", "Opt-in shared todo/memory MCP servers"] },
   { phase: "Later", items: ["GitOps reconciliation", "Kubernetes adapter", "Cost & budget alerts"] },
 ];
@@ -97,7 +97,7 @@ export default function App() {
             </div>
             <div className="status-row">
               <span className="badge">Pre-alpha</span>
-              <span>Secrets, MCP, editing, token-gated API + console live · MIT</span>
+              <span>Folds, live Orca/Docker/SSH adapters, prompt agent, watch + token-gated console live · MIT</span>
             </div>
           </div>
           <aside className="hero-panel" aria-label="Charterfold at a glance">
@@ -221,7 +221,7 @@ export default function App() {
                   and explicit.
                 </li>
                 <li>
-                  <strong>Runtime-agnostic.</strong> Orca first, Docker/SSH next — adapters keep the core
+                  <strong>Runtime-agnostic.</strong> Local, Orca, Docker and SSH adapters keep the core
                   honest.
                 </li>
                 <li>

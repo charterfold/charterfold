@@ -4,8 +4,11 @@ Charterfold is a self-hosted control plane for always-on agent bots: declarative
 provisioning, versioned prompt and model governance, and operations monitoring
 built for long-running bots rather than one-off agents.
 
-**Status:** pre-alpha scaffold. Desired-state validation is the first code slice;
-adapters and apply are planned (see [Roadmap](#roadmap) and the GitHub issues).
+**Status:** pre-alpha implementation. Fold validation, local/Orca/Docker/SSH
+adapters and apply, secrets/MCP/provisioning schema, prompt/model governance and
+the review-gated prompt agent, watch checks with live Orca signals, the HTTP
+API + React console, and the official Docker image are implemented; see
+[Roadmap](#roadmap) and the GitHub issues for remaining work.
 
 ## Vocabulary
 
@@ -883,10 +886,8 @@ A plan never mutates. An apply backs up state/prompt files before replacing
 them and never emits a secret value in plan/apply output, logs, errors, or
 backups. The Orca (#8) and Docker/SSH (#9) adapters implement this contract as
 described above. See [`PROVISIONING-GAP.md`](PROVISIONING-GAP.md) for the
-provisioning gap analysis between the current model and a full production
-containerized bot deployment (analysis only; those runtime fields are not
-implemented yet). That work is tracked in GitHub stories
-[#23](https://github.com/charterfold/charterfold/issues/23)–[#29](https://github.com/charterfold/charterfold/issues/29).
+provisioning coverage record and remaining gaps (workload templates, live
+Docker signals, bundled MCP servers, evals and browser UI tests).
 
 ## Watch checks
 
@@ -1180,16 +1181,20 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    and eval/smoke-run harness ([#14](https://github.com/charterfold/charterfold/issues/14))
    — rewrite agent is implemented; eval/smoke-run harness is left undone.
 4. **Watch** — `WatchCheck` contract, liveness, model/key consistency,
-   stale-run/run-history and drift checks, webhook dry-run/send dispatch, CLI
-   `status`/`watch`
+   stale-run/run-history and drift checks, live Orca signals derived from
+   inspection, webhook dry-run/send dispatch, CLI `status`/`watch`
    ([#5](https://github.com/charterfold/charterfold/issues/5)). Non-goals:
    time-series metrics store, auto-remediation, hosted alerting.
 5. **Console + HTTP API** — Node 26 JSON API and brand-token React console over
-   the shared core, explicit confirm apply, read-only plan/prompts/watch views
-   ([#6](https://github.com/charterfold/charterfold/issues/6)), packaged in the
-   Docker image via `server` mode ([#15](https://github.com/charterfold/charterfold/issues/15)),
-   optional bearer-token API protection with console token prompt
-   ([#22](https://github.com/charterfold/charterfold/issues/22)); browser-level
+   the shared core, explicit confirm apply, read-only plan/prompts/watch views,
+   focused Fleet/Prompts/Review app shell and review-gated prompt-agent panel
+   ([#6](https://github.com/charterfold/charterfold/issues/6),
+   [#41](https://github.com/charterfold/charterfold/issues/41)), packaged in
+   the Docker image via `server` mode
+   ([#15](https://github.com/charterfold/charterfold/issues/15)), optional
+   bearer-token API protection with console token prompt/persistence
+   ([#22](https://github.com/charterfold/charterfold/issues/22),
+   [#40](https://github.com/charterfold/charterfold/issues/40)); browser-level
    UI tests ([#16](https://github.com/charterfold/charterfold/issues/16))
    are left undone.
 6. **Later** — GitOps reconciliation, prompt evals + smoke runs, cost/budget

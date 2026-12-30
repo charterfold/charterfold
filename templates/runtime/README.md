@@ -1,7 +1,7 @@
 # Runtime image and wrapper templates
 
-Generic, secret-free image recipes and credential wrappers for the provisioning
-work tracked in:
+Generic, secret-free image recipes and credential wrappers implementing the
+provisioning contracts for:
 
 - [#23](https://github.com/charterfold/charterfold/issues/23) runtime schema
 - [#24](https://github.com/charterfold/charterfold/issues/24) secret injection
