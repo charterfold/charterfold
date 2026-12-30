@@ -6,6 +6,7 @@ import NewAutomationForm from "./NewAutomationForm.tsx";
 import NewBotForm from "./NewBotForm.tsx";
 import LibraryPage from "./LibraryPage.tsx";
 import BotLibraryAccess from "./BotLibraryAccess.tsx";
+import BotConfigEditor from "./BotConfigEditor.tsx";
 import type { CapabilityRow, McpPresetRow, SkillRow } from "./LibraryPage.tsx";
 import type { WorkloadTemplateView } from "./newBotForm.ts";
 import {
@@ -434,6 +435,7 @@ export default function App() {
   const [rewriteOpen, setRewriteOpen] = useState(false);
   const [newAutomationOpen, setNewAutomationOpen] = useState(false);
   const [newBotOpen, setNewBotOpen] = useState(false);
+  const [configBotName, setConfigBotName] = useState<string | null>(null);
   const [newBotMessage, setNewBotMessage] = useState<string | null>(null);
   const [automationMessage, setAutomationMessage] = useState<string | null>(null);
   const [reviewTab, setReviewTab] = useState<"plan" | "watch">("plan");
@@ -1311,6 +1313,9 @@ export default function App() {
                         <button className="btn primary small" type="button" onClick={() => openPrompt(selectedBotObj.name, "charter")}>
                           Edit charter
                         </button>
+                        <button className="btn ghost small" type="button" onClick={() => setConfigBotName(selectedBotObj.name)}>
+                          Edit config
+                        </button>
                         <button
                           className="btn ghost small"
                           type="button"
@@ -2054,6 +2059,24 @@ export default function App() {
             </div>
           )}
         </main>
+
+        {configBotName !== null && (
+          <BotConfigEditor
+            botName={configBotName}
+            capabilities={capabilities}
+            mcpPresets={mcpPresets}
+            skills={skills}
+            modelIds={automationModelIds}
+            effortIds={automationEffortIds}
+            onClose={() => {
+              setConfigBotName(null);
+              void loadAll();
+            }}
+            onSaved={async () => {
+              await Promise.all([loadAll(), refreshLibrary()]);
+            }}
+          />
+        )}
 
         {newBotOpen && (
           <NewBotForm

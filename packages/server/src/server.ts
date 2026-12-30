@@ -12,6 +12,7 @@ import {
   createOpenRouterRewriteProvider,
   DockerAdapter,
   previewAdoptionFromAdapter,
+  previewBotConfigUpdate,
   previewProvision,
   proposeRewrites,
   provisionBot,
@@ -22,6 +23,7 @@ import {
   editPrompt,
   editSharedModel,
   FoldInputError,
+  getBotConfig,
   getJob,
   listCapabilities,
   listJobs,
@@ -42,6 +44,7 @@ import {
   runWatchChecks,
   saveMcpPresets,
   saveSkillsLibrary,
+  updateBotConfig,
   updateJob,
   writeRewriteRunLog,
 } from "@charterfold/core";
@@ -59,6 +62,7 @@ import type {
   RestoreResult,
   RewriteApplyProposal,
   SkillDefinition,
+  BotConfigUpdateRequest,
   RewriteProvider,
   RewriteRequest,
   SecretStatusRow,
@@ -1097,6 +1101,56 @@ async function handleRequest(
     });
     const result = saveCapabilityCatalog(options.foldRoot, custom, {
       stateRoot: options.stateRoot,
+    });
+    sendJson(res, 200, result);
+    return;
+  }
+
+  if (pathname === "/api/bot/config" || pathname === "/api/bot/config/preview") {
+    if (pathname === "/api/bot/config" && method === "GET") {
+      const bot = url.searchParams.get("bot");
+      if (bot === null || bot === "") throw new RequestError(400, "bot query parameter is required");
+      sendJson(res, 200, { ok: true, config: getBotConfig(options.foldRoot, bot) });
+      return;
+    }
+    if (method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!isRecord(body)) throw new RequestError(400, "JSON object body is required");
+    if (typeof body.bot !== "string" || body.bot.length === 0) {
+      throw new RequestError(400, "bot is required");
+    }
+    const request = {
+      metadata: isRecord(body.metadata) ? body.metadata : {},
+      runtime: isRecord(body.runtime) ? body.runtime : {},
+      modelPolicy: body.modelPolicy,
+      mcpServers: Array.isArray(body.mcpServers) ? body.mcpServers : undefined,
+      ...(Array.isArray(body.skills) ? { skills: body.skills } : {}),
+      ...(Array.isArray(body.secretValues) ? { secretValues: body.secretValues } : {}),
+      ...(typeof body.expectedSpecSha256 === "string"
+        ? { expectedSpecSha256: body.expectedSpecSha256 }
+        : {}),
+    } as unknown as BotConfigUpdateRequest;
+    if (pathname === "/api/bot/config/preview") {
+      const preview = previewBotConfigUpdate(options.foldRoot, body.bot, request, {
+        stateRoot: options.stateRoot,
+        ...(options.secretsDir !== undefined ? { secretsDir: options.secretsDir } : {}),
+      });
+      sendJson(res, 200, preview);
+      return;
+    }
+    if (body.confirm !== true) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Editing bot config requires explicit confirmation: send {"confirm": true}',
+      });
+      return;
+    }
+    const result = updateBotConfig(options.foldRoot, body.bot, request, {
+      stateRoot: options.stateRoot,
+      ...(options.secretsDir !== undefined ? { secretsDir: options.secretsDir } : {}),
     });
     sendJson(res, 200, result);
     return;

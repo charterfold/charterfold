@@ -209,7 +209,8 @@ export type HistoryAction =
   | "provision"
   | "edit-capabilities"
   | "edit-mcp"
-  | "edit-skills";
+  | "edit-skills"
+  | "edit-config";
 export type JobMutationAction = "create" | "update" | "delete";
 
 export interface HistoryEntry {

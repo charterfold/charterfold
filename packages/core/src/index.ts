@@ -36,6 +36,19 @@ export type {
 } from "./agent-config.ts";
 export { isValidCron } from "./cron.ts";
 export {
+  getBotConfig,
+  previewBotConfigUpdate,
+  updateBotConfig,
+} from "./bot-config.ts";
+export type {
+  BotConfigFilePreview,
+  BotConfigPreviewResult,
+  BotConfigSecretPreview,
+  BotConfigUpdateRequest,
+  BotConfigUpdateResult,
+  EditableBotConfig,
+} from "./bot-config.ts";
+export {
   BUILTIN_CAPABILITIES,
   CAPABILITIES_FILENAME,
   knownCapabilityNames,

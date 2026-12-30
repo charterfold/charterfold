@@ -840,6 +840,33 @@ fields, opt-in capability checkboxes, per-bot key rows, optional per-bot MCP
 server rows, model policy, and a review step showing the spec/charter diffs and
 secret source plan before confirming.
 
+### Bot config editing
+
+`getBotConfig`, `previewBotConfigUpdate`, and `updateBotConfig` (console Edit
+config, `GET /api/bot/config`, `POST /api/bot/config/preview`,
+confirm-gated `POST /api/bot/config`, and MCP
+`charterfold_bot_config_get` / `charterfold_bot_config_preview` /
+`charterfold_bot_config_update`) edit an existing bot's desired state:
+
+- Editable: metadata repo/forge/gitHost/identity, runtime adapter/placement/
+  image capabilities (including `node@<major>`), model policy, per-bot MCP
+  servers (inherit/disable/override), declared keys + bindings with optional
+  write-only secret rotation values, and shared skill grants (updating
+  `skills.yaml`).
+- Preview validates through `parseBotSpec`, checks declared secret refs,
+  returns unified diffs for `bots/<name>.yaml` and `skills.yaml`, hashes, and
+  secret-source write plans with SHA-256 fingerprints only; stale
+  `expectedSpecSha256` is rejected.
+- Confirm backs up old fold files under `<stateRoot>/fold-backups/`, writes
+  atomically preserving mode, writes rotated secret sources as `0600` files in
+  `0700` dirs without backing up values, and appends hash-only `edit-config`
+  history plus `edit-skills` when grants change.
+- The console Edit config modal includes identity/runtime/capability/MCP/key/
+  skill/model sections, review diff step, add MCP override and add/rotate key
+  modals, validation errors, unsaved-changes confirmation, loading/saving,
+  error/success states, and applies only after explicit save (runtime apply
+  stays explicit).
+
 ### Shared skills library
 
 Optional fold-root `skills.yaml` (`skills/v1alpha1` / `SkillsLibrary`) and

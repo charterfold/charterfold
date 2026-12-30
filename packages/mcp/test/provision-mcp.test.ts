@@ -30,6 +30,8 @@ test("MCP provision tools are read-only by default, confirm-gated, and redact se
   assert.ok(readOnlyNames.includes("charterfold_capabilities_list"));
   assert.ok(readOnlyNames.includes("charterfold_mcp_presets_list"));
   assert.ok(readOnlyNames.includes("charterfold_skills_list"));
+  assert.ok(readOnlyNames.includes("charterfold_bot_config_get"));
+  assert.ok(readOnlyNames.includes("charterfold_bot_config_preview"));
   assert.equal(readOnlyNames.includes("charterfold_provision_bot"), false);
   const enabledNames = listTools(true).map((tool) => tool.name);
   assert.ok(enabledNames.includes("charterfold_provision_bot"));

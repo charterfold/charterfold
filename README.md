@@ -294,8 +294,11 @@ API endpoints: `GET /api/health`, `/api/models`, `/api/fold`, `/api/validate`,
 `POST /api/prompt/rewrite/stream`, `POST /api/prompt/rewrite/apply`,
 `GET/POST /api/adopt`, `POST /api/job/*`, `POST /api/policy`,
 `GET/POST /api/capabilities`, `GET/POST /api/mcp-presets`, `GET/POST /api/skills`,
-`GET /api/templates`, `POST /api/provision/preview`, `POST /api/provision`, and
-`POST /api/apply` (explicit confirmation). `/api/models` returns the live
+`GET /api/templates`, `POST /api/provision/preview`, `POST /api/provision`,
+`GET /api/bot/config`, `POST /api/bot/config/preview`, `POST /api/bot/config`,
+and `POST /api/apply` (explicit confirmation). Bot config edits are
+previewable, confirm-gated, backed up, and recorded as hash-only `edit-config`
+history; secret values are write-only and written as `0600` files. `/api/models` returns the live
 sanitized model catalog with supported efforts and defaults (or `models: []`
 plus a clear `error` when unavailable); the console uses it for shared
 model/effort selects, and `/api/policy` rejects unknown models or unsupported
@@ -313,7 +316,10 @@ read per request) or `CHARTERFOLD_OPENROUTER_API_KEY` / `OPENROUTER_API_KEY`
 The console is a focused four-view workspace: **Fleet** (compact rows, shared
 model/effort policy strip, an on-demand detail drawer/sheet with Summary,
 Config, and Library access tabs, plus the New bot provisioning wizard),
-**Library** (CLI tools, MCP presets, and shared skills with grants and states),
+**Edit config** in the bot detail drawer (identity/forge, runtime adapter and
+capabilities, MCP preset overrides, key add/rotate, shared skill grants, model
+policy, review diff, backups/history), **Library** (CLI tools, MCP presets, and
+shared skills with grants and states),
 **Prompts**
 (searchable prompt tree with a focused Edit/Diff editor and review-gated save,
 plus the review-gated prompt-agent panel for inspect/rewrite runs with per-bot
@@ -334,10 +340,11 @@ Docker image `ghcr.io/charterfold/charterfold-mcp` (stdio by default, non-root,
 no secrets baked). Read-only tools cover validate/fold summary/list, effective
 model/MCP/runtime/secrets metadata, plan, models, prompt read/diff/rewrite
 preview, job list/get/preview, history, watch/status, secrets metadata,
-capability catalog, MCP presets, workload templates, shared skills, provisioning
-preview and adoption preview. Mutating tools (apply, shared model edit, prompt
-edit/restore, rewrite apply, adopt, job create/update/delete, capability save,
-MCP preset save, skill save, and bot provisioning) are omitted from `tools/list`
+capability catalog, MCP presets, workload templates, shared skills, bot config
+get/preview, provisioning preview and adoption preview. Mutating tools (apply,
+shared model edit, prompt edit/restore, rewrite apply, adopt, job
+create/update/delete, capability save, MCP preset save, skill save, bot config
+update, and bot provisioning) are omitted from `tools/list`
 unless explicitly opted in, and every call also requires `confirm: true`;
 mutations keep backups, hash-only history and secret redaction.
 

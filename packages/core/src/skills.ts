@@ -276,6 +276,23 @@ export function resolveSkillsForBot(
   return result;
 }
 
+export function serializeSkillsLibrary(skills: SkillDefinition[]): string {
+  const raw = {
+    apiVersion: "skills/v1alpha1",
+    kind: "SkillsLibrary",
+    skills: skills.map((skill) => ({
+      name: skill.name,
+      ...(skill.description !== undefined && skill.description !== ""
+        ? { description: skill.description }
+        : {}),
+      ...(skill.path !== `skills/${skill.name}` ? { path: skill.path } : {}),
+      grants: skill.grants,
+    })),
+  };
+  const yaml = stringifyYaml(raw, { lineWidth: 0 });
+  return yaml.endsWith("\n") ? yaml : `${yaml}\n`;
+}
+
 export interface SaveSkillsOptions {
   stateRoot: string;
   actor?: string;

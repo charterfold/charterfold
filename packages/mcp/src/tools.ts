@@ -1,4 +1,5 @@
 import type {
+  BotConfigUpdateRequest,
   CustomCapability,
   JobCreateInput,
   McpServerEntry,
@@ -342,6 +343,39 @@ const READ_TOOLS: ToolDefinition[] = [
     mutating: false,
   },
   {
+    name: "charterfold_bot_config_get",
+    description:
+      "Read one bot's editable configuration: metadata, runtime/capabilities, model policy, per-bot MCP servers and skill grants, with spec hash.",
+    inputSchema: {
+      type: "object",
+      properties: { bot: BOT_PROPERTY },
+      required: ["bot"],
+      additionalProperties: false,
+    },
+    mutating: false,
+  },
+  {
+    name: "charterfold_bot_config_preview",
+    description:
+      "Preview a bot configuration update against desired state without writing; returns unified diffs, hashes and secret-source plan (never secret values).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: BOT_PROPERTY,
+        metadata: { type: "object" },
+        runtime: { type: "object" },
+        modelPolicy: {},
+        mcpServers: { type: "array" },
+        skills: { type: "array" },
+        secretValues: { type: "array" },
+        expectedSpecSha256: { type: "string" },
+      },
+      required: ["bot", "metadata", "runtime", "modelPolicy", "mcpServers"],
+      additionalProperties: false,
+    },
+    mutating: false,
+  },
+  {
     name: "charterfold_templates_list",
     description:
       "List available workload templates (charter, optional forge/identity, capabilities, MCP defaults and secret suggestions; never secret values).",
@@ -580,6 +614,28 @@ const MUTATION_TOOLS: ToolDefinition[] = [
         confirm: CONFIRM_PROPERTY,
       },
       required: ["skills", "confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
+    name: "charterfold_bot_config_update",
+    description:
+      "Update a bot's configuration in desired state, backing up changed files and recording edit-config history with hashes only. Requires confirm: true; secret values are write-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: BOT_PROPERTY,
+        metadata: { type: "object" },
+        runtime: { type: "object" },
+        modelPolicy: {},
+        mcpServers: { type: "array" },
+        skills: { type: "array" },
+        secretValues: { type: "array" },
+        expectedSpecSha256: { type: "string" },
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["bot", "metadata", "runtime", "modelPolicy", "mcpServers", "confirm"],
       additionalProperties: false,
     },
     mutating: true,
@@ -940,6 +996,21 @@ function parseSkillsInput(args: Record<string, unknown>): SkillDefinition[] {
   });
 }
 
+function parseBotConfigInput(args: Record<string, unknown>): BotConfigUpdateRequest {
+  const request = {
+    metadata: isRecord(args.metadata) ? args.metadata : {},
+    runtime: isRecord(args.runtime) ? args.runtime : {},
+    modelPolicy: args.modelPolicy,
+    mcpServers: Array.isArray(args.mcpServers) ? args.mcpServers : [],
+    ...(Array.isArray(args.skills) ? { skills: args.skills } : {}),
+    ...(Array.isArray(args.secretValues) ? { secretValues: args.secretValues } : {}),
+    ...(typeof args.expectedSpecSha256 === "string"
+      ? { expectedSpecSha256: args.expectedSpecSha256 }
+      : {}),
+  };
+  return request as unknown as BotConfigUpdateRequest;
+}
+
 function parseProvisionInput(args: Record<string, unknown>): ProvisionBotInput {
   const name = requiredString(args, "name");
   if (!isRecord(args.charter) || typeof args.charter.content !== "string") {
@@ -1131,6 +1202,10 @@ export async function executeTool(
       return backend.watch();
     case "charterfold_capabilities_list":
       return backend.capabilitiesList();
+    case "charterfold_bot_config_get":
+      return backend.botConfigGet(requiredString(args, "bot"));
+    case "charterfold_bot_config_preview":
+      return backend.botConfigPreview(requiredString(args, "bot"), parseBotConfigInput(args));
     case "charterfold_skills_list":
       return backend.skillsList();
     case "charterfold_mcp_presets_list":
@@ -1163,6 +1238,8 @@ export async function executeTool(
       return backend.mcpPresetsSave(parseMcpPresetsInput(args));
     case "charterfold_skills_save":
       return backend.skillsSave(parseSkillsInput(args));
+    case "charterfold_bot_config_update":
+      return backend.botConfigUpdate(requiredString(args, "bot"), parseBotConfigInput(args));
     case "charterfold_provision_bot":
       return backend.provision(parseProvisionInput(args));
     case "charterfold_adopt": {

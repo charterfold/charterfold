@@ -11,6 +11,7 @@ import {
   DockerAdapter,
   editPrompt,
   editSharedModel,
+  getBotConfig,
   getJob,
   listCapabilities,
   listJobs,
@@ -22,6 +23,7 @@ import {
   OrcaAdapter,
   PlanError,
   previewAdoptionFromAdapter,
+  previewBotConfigUpdate,
   previewJobMutation,
   previewProvision,
   proposeRewrites,
@@ -34,11 +36,13 @@ import {
   saveCapabilityCatalog,
   saveMcpPresets,
   saveSkillsLibrary,
+  updateBotConfig,
   updateJob,
   writeRewriteRunLog,
 } from "@charterfold/core";
 import type {
   Adapter,
+  BotConfigUpdateRequest,
   CommandRunner,
   CustomCapability,
   Fold,
@@ -116,6 +120,9 @@ export interface CharterfoldBackend {
   mcpPresetsSave(servers: McpServerEntry[]): Promise<unknown>;
   skillsList(): Promise<unknown>;
   skillsSave(skills: SkillDefinition[]): Promise<unknown>;
+  botConfigGet(bot: string): Promise<unknown>;
+  botConfigPreview(bot: string, request: BotConfigUpdateRequest): Promise<unknown>;
+  botConfigUpdate(bot: string, request: BotConfigUpdateRequest): Promise<unknown>;
   provisionPreview(input: ProvisionBotInput): Promise<unknown>;
   provision(input: ProvisionBotInput): Promise<unknown>;
   apply(): Promise<unknown>;
@@ -624,6 +631,24 @@ export class LocalBackend implements CharterfoldBackend {
     });
   }
 
+  async botConfigGet(bot: string): Promise<unknown> {
+    return { ok: true, config: getBotConfig(this.options.foldRoot, bot) };
+  }
+
+  async botConfigPreview(bot: string, request: BotConfigUpdateRequest): Promise<unknown> {
+    return previewBotConfigUpdate(this.options.foldRoot, bot, request, {
+      stateRoot: this.options.stateRoot,
+      ...(this.options.secretsDir !== undefined ? { secretsDir: this.options.secretsDir } : {}),
+    });
+  }
+
+  async botConfigUpdate(bot: string, request: BotConfigUpdateRequest): Promise<unknown> {
+    return updateBotConfig(this.options.foldRoot, bot, request, {
+      stateRoot: this.options.stateRoot,
+      ...(this.options.secretsDir !== undefined ? { secretsDir: this.options.secretsDir } : {}),
+    });
+  }
+
   async provisionPreview(input: ProvisionBotInput): Promise<unknown> {
     return previewProvision(this.options.foldRoot, input, {
       stateRoot: this.options.stateRoot,
@@ -934,6 +959,18 @@ export class HttpApiBackend implements CharterfoldBackend {
 
   async skillsSave(skills: SkillDefinition[]): Promise<unknown> {
     return this.request("POST", "/api/skills", { confirm: true, skills });
+  }
+
+  async botConfigGet(bot: string): Promise<unknown> {
+    return this.request("GET", `/api/bot/config${this.query({ bot })}`);
+  }
+
+  async botConfigPreview(bot: string, request: BotConfigUpdateRequest): Promise<unknown> {
+    return this.request("POST", "/api/bot/config/preview", { bot, ...request });
+  }
+
+  async botConfigUpdate(bot: string, request: BotConfigUpdateRequest): Promise<unknown> {
+    return this.request("POST", "/api/bot/config", { confirm: true, bot, ...request });
   }
 
   async provisionPreview(input: ProvisionBotInput): Promise<unknown> {
