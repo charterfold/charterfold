@@ -34,6 +34,14 @@ test("capabilities catalog lists built-ins by default and validates custom entri
     BUILTIN_CAPABILITIES.map((entry) => entry.name).sort(),
   );
   assert.equal(listed.capabilities.every((entry) => entry.builtin), true);
+  const builtinNames = listed.capabilities.map((entry) => entry.name);
+  assert.ok(builtinNames.includes("git"));
+  assert.ok(builtinNames.includes("node"));
+  assert.ok(builtinNames.includes("curl"));
+  assert.equal(builtinNames.includes("scraping"), false);
+  const node = listed.capabilities.find((entry) => entry.name === "node");
+  assert.equal(node?.versioned, true);
+  assert.equal(node?.defaultVersion, "26");
 
   const parsed = parseCapabilityCatalog({
     apiVersion: "capabilities/v1alpha1",
@@ -93,7 +101,7 @@ runtime:
   image:
     recipe: example-runtime
     override:
-      tools: [ffmpeg, github-cli]
+      tools: [ffmpeg, github-cli, node@20]
 modelPolicy: shared
 prompts:
   charter: prompts/examplebot/SOUL.md
@@ -105,7 +113,17 @@ prompts:
 
   writeFileSync(
     path.join(root, "bots/examplebot.yaml"),
-    botSpec.replace("[ffmpeg, github-cli]", "[unknown-tool]"),
+    botSpec.replace("[ffmpeg, github-cli, node@20]", "[git@20]"),
+  );
+  const versioned = loadFold(root);
+  assert.equal(versioned.ok, false);
+  assert.equal(
+    versioned.findings.some((finding) => finding.code === "runtime.image.tool-version"),
+    true,
+  );
+  writeFileSync(
+    path.join(root, "bots/examplebot.yaml"),
+    botSpec.replace("[ffmpeg, github-cli, node@20]", "[unknown-tool]"),
   );
   const invalid = loadFold(root);
   assert.equal(invalid.ok, false);

@@ -20,10 +20,21 @@ export interface BuiltinCapability {
   name: string;
   description: string;
   builtin: true;
+  versioned?: boolean;
+  defaultVersion?: string;
 }
 
 export const BUILTIN_CAPABILITIES: BuiltinCapability[] = [
   { name: "github-cli", description: "Pinned GitHub CLI and secret-free gh wrapper", builtin: true },
+  { name: "git", description: "Git version control CLI", builtin: true },
+  {
+    name: "node",
+    description: "Node.js runtime with selectable version",
+    builtin: true,
+    versioned: true,
+    defaultVersion: "26",
+  },
+  { name: "curl", description: "HTTP client CLI", builtin: true },
   { name: "document-tools", description: "Document conversion tools (pandoc, poppler-utils)", builtin: true },
   { name: "python-tools", description: "Python 3 and pinned Python libraries in /opt/charterfold/venv", builtin: true },
   { name: "skills", description: "Read-only skills mountpoint", builtin: true },
@@ -46,6 +57,8 @@ export interface CapabilityView {
   name: string;
   description: string;
   builtin: boolean;
+  versioned?: boolean;
+  defaultVersion?: string;
   install?: CapabilityInstall;
 }
 
@@ -230,6 +243,21 @@ export function knownCapabilityNames(foldRoot: string): Set<string> {
   const names = new Set(BUILTIN_CAPABILITIES.map((entry) => entry.name));
   for (const entry of loadCapabilityCatalog(foldRoot).custom) names.add(entry.name);
   return names;
+}
+
+export function capabilityForToolRef(
+  foldRoot: string,
+  toolRef: string,
+): { baseName: string; version?: string; capability?: CapabilityView } {
+  const at = toolRef.indexOf("@");
+  const baseName = at >= 0 ? toolRef.slice(0, at) : toolRef;
+  const version = at >= 0 ? toolRef.slice(at + 1) : undefined;
+  const all = listCapabilities(foldRoot).capabilities;
+  return {
+    baseName,
+    ...(version !== undefined ? { version } : {}),
+    capability: all.find((entry) => entry.name === baseName),
+  };
 }
 
 export interface SaveCapabilitiesOptions {

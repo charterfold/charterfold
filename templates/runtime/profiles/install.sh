@@ -26,13 +26,25 @@ IFS=$OLD_IFS
 
 for profile in "$@"; do
   [ -n "$profile" ] || continue
+  base="$profile"
+  version=""
   case "$profile" in
-    github-cli|document-tools|python-tools|skills) ;;
+    *@*)
+      base="${profile%%@*}"
+      version="${profile#*@}"
+      ;;
+  esac
+  case "$base" in
+    github-cli|git|node|curl|document-tools|python-tools|skills) ;;
     *)
       echo "unknown tool profile: $profile" >&2
       exit 2
       ;;
   esac
+  if [ -n "$version" ] && [ "$base" != "node" ]; then
+    echo "profile ${base} does not accept a version (${profile})" >&2
+    exit 2
+  fi
   case "$SEEN" in
     *" $profile "*) continue ;;
   esac
@@ -41,11 +53,27 @@ for profile in "$@"; do
 done
 
 for profile in $SELECTED; do
-  script="$SCRIPT_DIR/${profile}.sh"
+  base="$profile"
+  version=""
+  case "$profile" in
+    *@*)
+      base="${profile%%@*}"
+      version="${profile#*@}"
+      ;;
+  esac
+  script="$SCRIPT_DIR/${base}.sh"
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "profile ${profile}"
-    sh "$script" --dry-run
+    if [ -n "$version" ]; then
+      TOOL_VERSION="$version" sh "$script" --dry-run
+    else
+      sh "$script" --dry-run
+    fi
   else
-    sh "$script"
+    if [ -n "$version" ]; then
+      TOOL_VERSION="$version" sh "$script"
+    else
+      sh "$script"
+    fi
   fi
 done

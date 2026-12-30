@@ -152,6 +152,8 @@ export interface CapabilityView {
   name: string;
   description: string;
   builtin: boolean;
+  versioned?: boolean;
+  defaultVersion?: string;
   install?: { apt?: string[]; npm?: string[]; pip?: string[] };
 }
 
@@ -332,11 +334,46 @@ export function capabilityList(toolProfiles: string): string[] {
     .filter((entry) => entry.length > 0);
 }
 
-export function toggleCapability(toolProfiles: string, capability: string): string {
+export function capabilityBaseName(ref: string): string {
+  const at = ref.indexOf("@");
+  return at >= 0 ? ref.slice(0, at) : ref;
+}
+
+export function isCapabilitySelected(toolProfiles: string, capability: string): boolean {
+  return capabilityList(toolProfiles).some((ref) => capabilityBaseName(ref) === capability);
+}
+
+export function capabilityVersion(toolProfiles: string, capability: string): string | null {
+  const ref = capabilityList(toolProfiles).find((entry) => capabilityBaseName(entry) === capability);
+  if (ref === undefined) return null;
+  const at = ref.indexOf("@");
+  return at >= 0 ? ref.slice(at + 1) : "";
+}
+
+export function toggleCapability(
+  toolProfiles: string,
+  capability: string,
+  defaultVersion?: string,
+): string {
   const current = capabilityList(toolProfiles);
-  const next = current.includes(capability)
-    ? current.filter((entry) => entry !== capability)
-    : [...current, capability];
+  const selected = current.some((ref) => capabilityBaseName(ref) === capability);
+  const next = selected
+    ? current.filter((ref) => capabilityBaseName(ref) !== capability)
+    : [...current, defaultVersion !== undefined ? `${capability}@${defaultVersion}` : capability];
+  return next.join(", ");
+}
+
+export function setCapabilityVersion(
+  toolProfiles: string,
+  capability: string,
+  version: string,
+): string {
+  const trimmed = version.trim();
+  const ref = trimmed === "" ? capability : `${capability}@${trimmed}`;
+  const current = capabilityList(toolProfiles);
+  const next = current.some((entry) => capabilityBaseName(entry) === capability)
+    ? current.map((entry) => (capabilityBaseName(entry) === capability ? ref : entry))
+    : [...current, ref];
   return next.join(", ");
 }
 

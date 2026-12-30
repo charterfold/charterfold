@@ -13,7 +13,7 @@ import type {
 
 const RECIPE_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const IMAGE_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/;
-const TOOL_RE = /^[a-z0-9][a-z0-9._-]*$/;
+const TOOL_RE = /^[a-z0-9][a-z0-9._-]*(?:@[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
 const NAME_RE = /^[a-z0-9][a-z0-9.-]*$/;
 const INSTANCE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const USER_RE = /^(?:[a-z_][a-z0-9_-]*|[1-9]\d*(?::\d+)?)$/;

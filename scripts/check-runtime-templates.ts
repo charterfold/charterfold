@@ -114,6 +114,9 @@ const profileNames = (profiles.available as unknown[]).map((entry) => {
 });
 assert.deepEqual(profileNames, [
   "github-cli",
+  "git",
+  "node",
+  "curl",
   "document-tools",
   "python-tools",
   "skills",
@@ -215,6 +218,9 @@ if (combined.status !== 0) fail(`profile dry-run failed: ${combined.stderr}`);
 for (const expected of [
   "github-cli",
   "gh",
+  "git",
+  "node",
+  "curl",
   "document-tools",
   "pandoc",
   "python-tools",

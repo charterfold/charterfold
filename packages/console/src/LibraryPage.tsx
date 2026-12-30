@@ -133,7 +133,11 @@ function presetDraftToPayload(draft: PresetDraft): McpPresetRow {
 }
 
 function capabilityInstallSummary(capability: CapabilityRow): string {
-  if (capability.builtin) return "Built-in profile";
+  if (capability.builtin) {
+    return capability.versioned
+      ? `Built-in profile · version option (default ${capability.defaultVersion ?? "latest"})`
+      : "Built-in profile";
+  }
   const install = capability.install;
   if (install === undefined) return "Declared";
   const parts: string[] = [];

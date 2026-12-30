@@ -3,9 +3,11 @@ import { apiFetch } from "./api.ts";
 import DiffView from "./DiffView.tsx";
 import {
   applyTemplateToDraft,
-  capabilityList,
+  capabilityVersion,
   defaultCharterText,
   draftToPayload,
+  isCapabilitySelected,
+  setCapabilityVersion,
   emptyNewBotDraft,
   syncDefaultsForName,
   toggleCapability,
@@ -635,27 +637,50 @@ export default function NewBotForm({
                 page.
               </p>
               <div className="new-bot-capability-grid">
-                {capabilities.map((capability) => (
-                  <label
-                    key={capability.name}
-                    className="automation-check"
-                    title={capability.description}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={capabilityList(draft.toolProfiles).includes(capability.name)}
-                      onChange={() =>
-                        update({
-                          toolProfiles: toggleCapability(draft.toolProfiles, capability.name),
-                        })
-                      }
-                    />
-                    <span>
-                      {capability.name}
-                      {capability.builtin ? "" : " (custom)"}
-                    </span>
-                  </label>
-                ))}
+                {capabilities.map((capability) => {
+                  const selected = isCapabilitySelected(draft.toolProfiles, capability.name);
+                  const selectedVersion = capabilityVersion(draft.toolProfiles, capability.name);
+                  return (
+                    <div key={capability.name} className="new-bot-capability-item">
+                      <label className="automation-check" title={capability.description}>
+                        <input
+                          type="checkbox"
+                          checked={selected}
+                          onChange={() =>
+                            update({
+                              toolProfiles: toggleCapability(
+                                draft.toolProfiles,
+                                capability.name,
+                                capability.versioned ? capability.defaultVersion : undefined,
+                              ),
+                            })
+                          }
+                        />
+                        <span>
+                          {capability.name}
+                          {capability.builtin ? "" : " (custom)"}
+                        </span>
+                      </label>
+                      {capability.versioned && selected && (
+                        <input
+                          aria-label={`${capability.name} version`}
+                          className="new-bot-version-input"
+                          placeholder={capability.defaultVersion ?? "version"}
+                          value={selectedVersion ?? ""}
+                          onChange={(event) =>
+                            update({
+                              toolProfiles: setCapabilityVersion(
+                                draft.toolProfiles,
+                                capability.name,
+                                event.target.value,
+                              ),
+                            })
+                          }
+                        />
+                      )}
+                    </div>
+                  );
+                })}
               </div>
               {capabilities.length === 0 && (
                 <p className="muted small">No capabilities available.</p>

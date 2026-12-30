@@ -36,6 +36,12 @@ toolProfiles:
   available:
     - name: github-cli
       description: Pinned GitHub CLI and secret-free gh wrapper (opt-in)
+    - name: git
+      description: Git CLI and credential helper (opt-in)
+    - name: node
+      description: Node.js runtime with a selectable major version (opt-in)
+    - name: curl
+      description: HTTP client CLI (opt-in)
     - name: document-tools
       description: Document conversion tools (pandoc, poppler-utils)
     - name: python-tools

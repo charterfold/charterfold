@@ -3206,6 +3206,21 @@ p {
   gap: 6px 12px;
 }
 
+.new-bot-capability-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.new-bot-version-input {
+  width: 56px;
+  padding: 3px 5px;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
 .new-bot-mcp-row {
   display: flex;
   flex-direction: column;

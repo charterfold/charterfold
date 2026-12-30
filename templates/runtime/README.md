@@ -89,6 +89,9 @@ build.
 - `github-cli` — installs the checksum-verified GitHub CLI and exposes the
   secret-free `gh` wrapper. Omit it for Forgejo/no-forge bots that do not need
   GitHub.
+- `git` — installs Git and wires the generic credential helper.
+- `node` — selects a Node.js major version (`node`, or `node@<major>`).
+- `curl` — installs the curl HTTP client.
 - `document-tools` — installs `pandoc` and `poppler-utils`.
 - `python-tools` — installs Python 3, creates `/opt/charterfold/venv`, and
   installs the pinned requirements in `profiles/python-tools.requirements.txt`.

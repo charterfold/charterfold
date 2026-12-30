@@ -22,17 +22,19 @@ ENV DEBIAN_FRONTEND=noninteractive \
     CHARTERFOLD_GH_TOKEN_FILE=/run/secrets/github_token \
     CHARTERFOLD_GIT_TOKEN_FILE=/run/secrets/github_token
 
-# Common working tools only. Optional capabilities (GitHub CLI, Python tooling,
-# document tools, skills) are installed by profiles.
+# Common working tools only. Optional capabilities (GitHub CLI, git, curl,
+# node, Python tooling, document tools, skills) are installed by profiles.
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      ca-certificates curl git gnupg jq ripgrep tmux openssh-client unzip xz-utils \
+      ca-certificates gnupg jq ripgrep tmux openssh-client unzip xz-utils \
       procps; \
     rm -rf /var/lib/apt/lists/*
 
 # Verify and install the pinned runtime release tarball by architecture checksum.
 RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
       amd64) sha="${RUNTIME_SHA256_AMD64}" ;; \
@@ -44,7 +46,8 @@ RUN set -eux; \
     echo "${sha}  /tmp/example-runtime.tar.gz" | sha256sum -c -; \
     mkdir -p /opt/example-runtime; \
     tar -xzf /tmp/example-runtime.tar.gz -C /opt/example-runtime --strip-components=1; \
-    rm -f /tmp/example-runtime.tar.gz
+    rm -f /tmp/example-runtime.tar.gz; \
+    apt-get purge -y curl; apt-get autoremove -y; rm -rf /var/lib/apt/lists/*
 
 # Pinned agent CLI package.
 RUN set -eux; \
@@ -60,8 +63,7 @@ COPY load-secret-env.sh /usr/local/libexec/charterfold/load-secret-env.sh
 COPY entrypoint.sh /usr/local/bin/charterfold-entrypoint
 RUN set -eux; \
     chmod 0755 /usr/local/libexec/charterfold/gh-wrapper /usr/local/libexec/charterfold/git-credential-helper /usr/local/bin/charterfold-entrypoint; \
-    chmod 0644 /usr/local/libexec/charterfold/load-secret-env.sh; \
-    git config --system credential.helper /usr/local/libexec/charterfold/git-credential-helper
+    chmod 0644 /usr/local/libexec/charterfold/load-secret-env.sh
 
 # Optional tool profiles selected without duplicating the base image.
 COPY profiles /opt/charterfold/profiles
