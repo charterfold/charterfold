@@ -1,6 +1,6 @@
 {
   "name": "@charterfold/mcp",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "description": "Charterfold MCP server — inspect and operate a fold over MCP",
   "license": "MIT",
