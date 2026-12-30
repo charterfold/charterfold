@@ -150,3 +150,67 @@ test("get/preview/update bot config with diffs, backups, history, skills and wri
   );
   rmSync(path.join(root, ".."), { recursive: true, force: true });
 });
+
+test("unchanged skill grants do not reorder skills.yaml during bot config preview", () => {
+  const { root, state, secrets } = fixture();
+  try {
+    mkdirSync(path.join(root, "prompts/otherbot"), { recursive: true });
+    writeFileSync(path.join(root, "prompts/otherbot/SOUL.md"), "# otherbot\n");
+    writeFileSync(
+      path.join(root, "bots/otherbot.yaml"),
+      `apiVersion: bots/v1alpha1
+kind: Bot
+metadata:
+  name: otherbot
+runtime:
+  adapter: docker
+modelPolicy: shared
+prompts:
+  charter: prompts/otherbot/SOUL.md
+`,
+    );
+    saveSkillsLibrary(
+      root,
+      [
+        {
+          name: "book-summarizer",
+          path: "skills/book-summarizer",
+          grants: [
+            { bot: "examplebot", access: "read-write" },
+            { bot: "otherbot", access: "read-only" },
+          ],
+        },
+      ],
+      { stateRoot: state, scaffold: true },
+    );
+    const before = readFileSync(path.join(root, "skills.yaml"), "utf8");
+    const config = getBotConfig(root, "examplebot");
+    const baseRequest: BotConfigUpdateRequest = {
+      metadata: config.metadata,
+      runtime: config.runtime,
+      modelPolicy: config.modelPolicy,
+      mcpServers: config.mcpServers,
+      skills: config.skills,
+      expectedSpecSha256: config.specSha256,
+    };
+    const unchanged = previewBotConfigUpdate(root, "examplebot", baseRequest, {
+      stateRoot: state,
+      secretsDir: secrets,
+    });
+    assert.equal(unchanged.files.some((file) => file.kind === "skills"), false);
+    assert.equal(readFileSync(path.join(root, "skills.yaml"), "utf8"), before);
+
+    const changed = updateBotConfig(
+      root,
+      "examplebot",
+      { ...baseRequest, skills: [{ name: "book-summarizer", access: "read-only" }] },
+      { stateRoot: state, secretsDir: secrets, actor: "tester", now: new Date("2026-12-30T12:00:00Z") },
+    );
+    assert.equal(changed.files.some((file) => file.kind === "skills"), true);
+    const after = readFileSync(path.join(root, "skills.yaml"), "utf8");
+    assert.ok(after.indexOf("bot: examplebot") < after.indexOf("bot: otherbot"));
+    assert.match(after, /bot: examplebot\n\s+access: read-only/);
+  } finally {
+    rmSync(path.join(root, ".."), { recursive: true, force: true });
+  }
+});

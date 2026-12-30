@@ -407,9 +407,22 @@ function planBotConfigUpdate(
     }
     const updated = library.skills.map((skill) => {
       const grant = request.skills?.find((entry) => entry.name === skill.name);
-      const others = skill.grants.filter((entry) => entry.bot !== botName);
-      if (grant === undefined) return { ...skill, grants: others };
-      return { ...skill, grants: [...others, { bot: botName, access: grant.access }] };
+      const existing = skill.grants.find((entry) => entry.bot === botName);
+      if (grant === undefined) {
+        return existing === undefined
+          ? skill
+          : { ...skill, grants: skill.grants.filter((entry) => entry.bot !== botName) };
+      }
+      if (existing === undefined) {
+        return { ...skill, grants: [...skill.grants, { bot: botName, access: grant.access }] };
+      }
+      if (existing.access === grant.access) return skill;
+      return {
+        ...skill,
+        grants: skill.grants.map((entry) =>
+          entry.bot === botName ? { bot: botName, access: grant.access } : entry,
+        ),
+      };
     });
     const nextContent = serializeSkillsLibrary(updated);
     const skillsPath = path.join(foldRoot, "skills.yaml");
