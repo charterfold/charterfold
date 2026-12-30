@@ -733,6 +733,28 @@ test("job CRUD API lists, previews read-only, confirm-gates mutations, and backs
     assert.equal(historyEntry.action, "edit-job");
     assert.equal(historyEntry.jobAction, "update");
 
+    const createPreview = await request(handle.base, "/api/job/preview", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        action: "create",
+        bot: "examplebot",
+        job: "nightly-audit",
+        schedule: "0 3 * * *",
+        prompt: "prompts/nightly-audit.md",
+        promptContent: "# Preview audit\n",
+        precheck: { command: "npx", args: ["--version"], timeoutSeconds: 30 },
+        enabled: false,
+      }),
+    });
+    assert.equal(createPreview.status, 200);
+    assert.equal(createPreview.body.action, "create");
+    assert.equal(createPreview.body.changed, true);
+    assert.match(String(createPreview.body.patch), /nightly-audit/);
+    assert.match(String(createPreview.body.promptPatch), /# Preview audit/);
+    assert.equal(existsSync(path.join(foldRoot, "prompts", "nightly-audit.md")), false);
+    assert.equal(createPreview.text.includes(CANARY), false);
+
     const created = await request(handle.base, "/api/job/create", {
       method: "POST",
       headers: { "content-type": "application/json" },

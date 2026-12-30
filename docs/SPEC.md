@@ -1035,11 +1035,17 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
 - The console is a three-view app shell (desktop sidebar, mobile bottom nav):
   **Fleet** shows the shared model/effort policy strip above a compact fleet
   table with an on-demand detail drawer on desktop / bottom sheet on mobile;
-  **Prompts** pairs a searchable bot/prompt tree with one focused editor with
-  Edit/Diff modes and a sticky review-gated save footer; **Review** combines
-  plan changes (per-action cards, collapsed no-op bots, explicit review →
-  confirm apply footer) with watch health/findings, redacted secret metadata
-  and safety notes. The shared model control uses `/api/models` catalog selects
+  bot detail also offers an **Add automation** dialog for that bot: it collects
+  the job name, cron schedule, prompt path/content and optional timezone, agent,
+  model/effort, run mode, enabled flag and shell-free precheck, calls
+  `POST /api/job/preview` to show the bot-spec and prompt diffs, and only writes
+  through `POST /api/job/create` with `confirm: true` after explicit review
+  (backups/history follow the job CRUD contract; invalid input keeps the draft
+  and shows the error); **Prompts** pairs a searchable bot/prompt tree with one
+  focused editor with Edit/Diff modes and a sticky review-gated save footer;
+  **Review** combines plan changes (per-action cards, collapsed no-op bots,
+  explicit review → confirm apply footer) with watch health/findings, redacted
+  secret metadata and safety notes. The shared model control uses `/api/models` catalog selects
   when available and falls back to text inputs with a clear warning when the
   catalog is unavailable. The UI never reimplements validation.
 - **Manual fold edits** (`editSharedModel`, `editPrompt`, `previewPromptEdit`,
@@ -1196,7 +1202,9 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    ([#15](https://github.com/charterfold/charterfold/issues/15)), optional
    bearer-token API protection with console token prompt/persistence
    ([#22](https://github.com/charterfold/charterfold/issues/22),
-   [#40](https://github.com/charterfold/charterfold/issues/40)); browser-level
+   [#40](https://github.com/charterfold/charterfold/issues/40)), console
+   add-automation dialog with preview/confirm job creation
+   ([#44](https://github.com/charterfold/charterfold/issues/44)); browser-level
    UI tests ([#16](https://github.com/charterfold/charterfold/issues/16))
    are left undone.
 6. **Later** — GitOps reconciliation, prompt evals + smoke runs, cost/budget

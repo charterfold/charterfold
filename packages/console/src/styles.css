@@ -2737,3 +2737,204 @@ p {
     min-height: 42px;
   }
 }
+
+/* Add automation dialog */
+
+.detail-status {
+  margin-top: 10px;
+}
+
+.inline-link {
+  font-size: inherit;
+  font-weight: 600;
+  vertical-align: baseline;
+}
+
+.automation-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 48px 16px;
+  overflow: auto;
+  background: rgba(45, 58, 47, 0.42);
+}
+
+.automation-modal {
+  width: min(720px, 100%);
+  max-height: calc(100vh - 96px);
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--raised);
+  box-shadow: 0 20px 60px rgba(45, 58, 47, 0.22);
+}
+
+.automation-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.automation-modal-head h2 {
+  font-size: 20px;
+}
+
+.automation-modal-head .muted {
+  display: block;
+  margin-top: 4px;
+}
+
+.automation-form,
+.automation-review {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.automation-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.automation-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.automation-field input,
+.automation-field select,
+.automation-field textarea {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--text);
+}
+
+.automation-field textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.automation-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: end;
+  min-height: 36px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.automation-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+.automation-advanced {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+
+.automation-advanced summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.automation-advanced[open] summary {
+  margin-bottom: 10px;
+}
+
+.automation-advanced .automation-field {
+  margin-bottom: 10px;
+}
+
+.automation-errors {
+  margin: 0;
+}
+
+.automation-errors p + p {
+  margin-top: 4px;
+}
+
+.automation-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.automation-actions .btn.primary {
+  min-width: 140px;
+}
+
+.automation-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+
+.automation-summary > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.automation-summary strong {
+  font-size: 12px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.automation-diff-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+@media (max-width: 700px) {
+  .automation-overlay {
+    align-items: flex-end;
+    padding: 12px;
+  }
+
+  .automation-modal {
+    max-height: calc(100vh - 24px);
+    padding: 16px;
+    border-radius: 16px;
+  }
+
+  .automation-grid,
+  .automation-summary {
+    grid-template-columns: 1fr;
+  }
+
+  .automation-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .automation-actions .btn {
+    min-height: 42px;
+  }
+}

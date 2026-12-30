@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import BulkRewritePanel from "./BulkRewritePanel.tsx";
+import DiffView from "./DiffView.tsx";
+import NewAutomationForm from "./NewAutomationForm.tsx";
 import {
   apiFetch,
   forgetApiToken,
@@ -258,11 +260,6 @@ interface SecretsResponse {
   summary: { total: number; inSync: number; rotate: number; missingSource: number; orphan: number };
 }
 
-interface DiffLine {
-  type: "add" | "del" | "hunk" | "ctx" | "meta";
-  text: string;
-}
-
 async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await apiFetch(url, init);
   if (response.status === 401) throw new Error("Authentication required");
@@ -314,20 +311,6 @@ function actionDetail(action: PlanAction): string | null {
   if (action.kind === "owner-action" && action.message) return action.message;
   if (action.kind === "update-bot" && action.changes) return action.changes.join(", ");
   return null;
-}
-
-function parsePatch(patch: string | null): DiffLine[] {
-  if (patch === null) return [];
-  const lines: DiffLine[] = [];
-  for (const raw of patch.split("\n")) {
-    if (raw.startsWith("--- ") || raw.startsWith("+++ ")) continue;
-    if (raw.startsWith("@@")) lines.push({ type: "hunk", text: raw });
-    else if (raw.startsWith("+")) lines.push({ type: "add", text: raw });
-    else if (raw.startsWith("-")) lines.push({ type: "del", text: raw });
-    else if (raw.length > 0) lines.push({ type: "ctx", text: raw });
-    else lines.push({ type: "ctx", text: "" });
-  }
-  return lines;
 }
 
 function statusLabel(status: string): string {
@@ -409,35 +392,6 @@ function BrandMark({ compact = false }: { compact?: boolean }) {
   );
 }
 
-function DiffView({ patch, emptyMessage }: { patch: string | null; emptyMessage: string }) {
-  const lines = parsePatch(patch);
-  if (lines.length === 0) {
-    return <div className="diff-empty">{emptyMessage}</div>;
-  }
-  const added = lines.filter((line) => line.type === "add").length;
-  const removed = lines.filter((line) => line.type === "del").length;
-  return (
-    <div className="diff-card">
-      <div className="diff-head">
-        <span className="diff-eyebrow">
-          LIVE <span aria-hidden="true">→</span> DESIRED
-        </span>
-        <span className="diff-stat">
-          {added} added · {removed} removed
-        </span>
-      </div>
-      <div className="diff-code" role="region" aria-label="Prompt diff">
-        {lines.map((line, index) => (
-          <div className={`diff-line diff-${line.type}`} key={index}>
-            <span className="diff-num">{index + 1}</span>
-            <span className="diff-text">{line.text || " "}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 export default function App() {
   const [view, setView] = useState<View>("fleet");
   const [fold, setFold] = useState<FoldResponse | null>(null);
@@ -473,6 +427,8 @@ export default function App() {
   const [editSaving, setEditSaving] = useState(false);
   const [editMessage, setEditMessage] = useState<string | null>(null);
   const [rewriteOpen, setRewriteOpen] = useState(false);
+  const [newAutomationOpen, setNewAutomationOpen] = useState(false);
+  const [automationMessage, setAutomationMessage] = useState<string | null>(null);
   const [reviewTab, setReviewTab] = useState<"plan" | "watch">("plan");
   const [activeAdapter, setActiveAdapter] = useState("local");
   const [token, setToken] = useState(getApiToken());
@@ -707,6 +663,14 @@ export default function App() {
     }
   }
 
+  async function automationCreated(jobName: string, backup: string | null) {
+    setNewAutomationOpen(false);
+    setAutomationMessage(
+      `Created automation ${jobName}${backup ? ` · backup ${backup}` : ""}`,
+    );
+    await loadAll();
+  }
+
   function openPrompt(botName: string, target: "charter" | "job", jobName?: string) {
     setEditBot(botName);
     setEditTarget(target);
@@ -714,10 +678,15 @@ export default function App() {
     setExpandedBot(botName);
     setTreeMobileOpen(false);
     setEditorMode("edit");
+    setAutomationMessage(null);
     setView("prompts");
   }
 
   const catalogModels = catalog?.models ?? [];
+  const automationModelIds = catalogModels.map((entry) => entry.id);
+  const automationEffortIds = [
+    ...new Set(catalogModels.flatMap((entry) => entry.efforts.map((effort) => effort.value))),
+  ];
   const selectedCatalogModel = catalogModels.find((entry) => entry.id === modelInput);
   const modelInCatalog = selectedCatalogModel !== undefined;
   const catalogEfforts = selectedCatalogModel?.efforts ?? [];
@@ -1183,6 +1152,8 @@ export default function App() {
                             onClick={() => {
                               setSelectedBot(bot.name);
                               setDetailTab("summary");
+                              setAutomationMessage(null);
+                              setNewAutomationOpen(false);
                               if (window.matchMedia("(max-width: 900px)").matches) setDetailOpen(true);
                             }}
                           >
@@ -1259,7 +1230,22 @@ export default function App() {
                         >
                           Automations ({selectedBotObj.jobs.length})
                         </button>
+                        <button
+                          className="btn ghost small"
+                          type="button"
+                          onClick={() => {
+                            setAutomationMessage(null);
+                            setNewAutomationOpen(true);
+                          }}
+                        >
+                          Add automation
+                        </button>
                       </div>
+                      {automationMessage !== null && (
+                        <p className="success small detail-status" role="status">
+                          {automationMessage}
+                        </p>
+                      )}
                       <div className="detail-tabs" role="tablist" aria-label="Bot detail sections">
                         <button
                           type="button"
@@ -1313,7 +1299,19 @@ export default function App() {
                             <span className="count">{selectedBotObj.jobs.length}</span>
                           </div>
                           {selectedBotObj.jobs.length === 0 ? (
-                            <p className="muted small">No jobs declared.</p>
+                            <p className="muted small">
+                              No jobs declared.{" "}
+                              <button
+                                className="link-btn inline-link"
+                                type="button"
+                                onClick={() => {
+                                  setAutomationMessage(null);
+                                  setNewAutomationOpen(true);
+                                }}
+                              >
+                                Add an automation
+                              </button>
+                            </p>
                           ) : (
                             <div className="detail-jobs">
                               {selectedBotObj.jobs.map((job) => (
@@ -1942,6 +1940,17 @@ export default function App() {
             </div>
           )}
         </main>
+
+        {newAutomationOpen && selectedBotObj !== undefined && (
+          <NewAutomationForm
+            bot={selectedBotObj.name}
+            existingJobs={selectedBotObj.jobs}
+            modelIds={automationModelIds}
+            effortIds={automationEffortIds}
+            onClose={() => setNewAutomationOpen(false)}
+            onCreated={automationCreated}
+          />
+        )}
 
         <nav className="mobile-nav" aria-label="Primary mobile navigation">
           <button
