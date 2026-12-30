@@ -1,6 +1,6 @@
 {
   "name": "@charterfold/mcp",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "description": "Charterfold MCP server — inspect and operate a fold over MCP",
   "license": "MIT",
@@ -30,7 +30,7 @@
     "test": "node --test test/*.test.ts"
   },
   "dependencies": {
-    "@charterfold/core": "0.3.0"
+    "@charterfold/core": "0.3.1"
   },
   "publishConfig": {
     "access": "public"
