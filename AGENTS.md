@@ -198,8 +198,12 @@ Dockerfile               Node 26 runtime image (non-root node user, /state defau
   argv); when set, all `/api/*` routes except unauthenticated minimal
   `GET /api/health` require `Authorization: Bearer` using
   constant-time SHA-256 digest comparison, static console assets stay public,
-  and the console stores the token only in browser sessionStorage. Never return
-  secret/token values, stacks or raw file paths in errors. `POST /api/apply`
+  and the console stores the token in sessionStorage by default or per browser
+  profile in localStorage only when "Remember on this device" is checked;
+  `Forget token` clears both (`tokenStore.ts`/`api.ts`, tested with fake
+  storage/fetch), and the API client attaches the bearer header and raises the
+  401 token prompt callback. Never return secret/token values, stacks or raw
+  file paths in errors. `POST /api/apply`
   requires JSON `{"confirm": true}` and applies through the active adapter
   (`local`, `orca`, `docker`, `ssh`), selected explicitly via `--adapter` or
   inferred when every bot in the fold uses the same `runtime.adapter`; mixed

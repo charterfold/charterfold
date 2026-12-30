@@ -1017,9 +1017,14 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
   comparison and returns `401` with `WWW-Authenticate: Bearer` otherwise.
   `GET /api/health` stays unauthenticated for uptime probes and returns only
   `{ ok, name, adapter }` (no fold, bot, secret or token data). Static console
-  assets remain public so the UI can prompt for the token (stored in browser
-  session storage only and attached to API fetches); no token values appear in
-  logs or responses.
+  assets remain public so the UI can prompt for the token. The console offers
+  an explicit "Remember on this device" option: checked stores the token per
+  browser profile in `localStorage` (the `charterfold-token` key), unchecked
+  keeps it in `sessionStorage` for the tab only; `Forget token` clears both
+  stores and `localStorage` takes precedence when both exist. The token is
+  attached as `Authorization: Bearer` on API fetches by the console API client,
+  which triggers the token prompt on `401`; no token values appear in logs,
+  responses or DOM outside the password input.
 - The console is a three-view app shell (desktop sidebar, mobile bottom nav):
   **Fleet** shows the shared model/effort policy strip above a compact fleet
   table with an on-demand detail drawer on desktop / bottom sheet on mobile;

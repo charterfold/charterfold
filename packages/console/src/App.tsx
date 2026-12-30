@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import BulkRewritePanel from "./BulkRewritePanel.tsx";
+import {
+  apiFetch,
+  forgetApiToken,
+  getApiToken,
+  setApiToken,
+  tokenIsRememberedOnDevice,
+} from "./api.ts";
 
 type Policy = "shared" | { model: string; effort?: string };
 type View = "fleet" | "prompts" | "review";
@@ -256,26 +263,6 @@ interface DiffLine {
   text: string;
 }
 
-let apiToken =
-  typeof sessionStorage !== "undefined" ? sessionStorage.getItem("charterfold-token") ?? "" : "";
-
-function setApiToken(token: string): void {
-  apiToken = token;
-  if (typeof sessionStorage === "undefined") return;
-  if (token === "") sessionStorage.removeItem("charterfold-token");
-  else sessionStorage.setItem("charterfold-token", token);
-}
-
-async function apiFetch(url: string, init?: RequestInit): Promise<Response> {
-  const headers = new Headers(init?.headers);
-  if (apiToken !== "") headers.set("Authorization", `Bearer ${apiToken}`);
-  const response = await fetch(url, { ...init, headers });
-  if (response.status === 401 && typeof window !== "undefined") {
-    window.dispatchEvent(new Event("charterfold-unauthorized"));
-  }
-  return response;
-}
-
 async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await apiFetch(url, init);
   if (response.status === 401) throw new Error("Authentication required");
@@ -488,7 +475,8 @@ export default function App() {
   const [rewriteOpen, setRewriteOpen] = useState(false);
   const [reviewTab, setReviewTab] = useState<"plan" | "watch">("plan");
   const [activeAdapter, setActiveAdapter] = useState("local");
-  const [token, setToken] = useState(apiToken);
+  const [token, setToken] = useState(getApiToken());
+  const [rememberToken, setRememberToken] = useState(tokenIsRememberedOnDevice());
   const [tokenInput, setTokenInput] = useState("");
   const [authRequired, setAuthRequired] = useState(false);
 
@@ -928,8 +916,9 @@ export default function App() {
                 className="btn ghost small"
                 type="button"
                 onClick={() => {
-                  setApiToken("");
+                  forgetApiToken();
                   setToken("");
+                  setRememberToken(false);
                   setAuthRequired(false);
                   void loadAll();
                 }}
@@ -960,18 +949,26 @@ export default function App() {
                   onChange={(event) => setTokenInput(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key !== "Enter") return;
-                    setApiToken(tokenInput.trim());
+                    setApiToken(tokenInput.trim(), rememberToken);
                     setToken(tokenInput.trim());
                     setTokenInput("");
                     setAuthRequired(false);
                     void loadAll();
                   }}
                 />
+                <label className="remember-token">
+                  <input
+                    type="checkbox"
+                    checked={rememberToken}
+                    onChange={(event) => setRememberToken(event.target.checked)}
+                  />
+                  <span>Remember on this device</span>
+                </label>
                 <button
                   className="btn primary"
                   type="button"
                   onClick={() => {
-                    setApiToken(tokenInput.trim());
+                    setApiToken(tokenInput.trim(), rememberToken);
                     setToken(tokenInput.trim());
                     setTokenInput("");
                     setAuthRequired(false);
@@ -983,7 +980,8 @@ export default function App() {
                 </button>
               </div>
               <p className="muted small">
-                Stored in this browser session only; sent as <code>Authorization: Bearer</code>.
+                Remembered per browser profile (localStorage) when checked; otherwise this tab only
+                (sessionStorage). Sent as <code>Authorization: Bearer</code>; Forget token clears both.
               </p>
             </section>
           )}

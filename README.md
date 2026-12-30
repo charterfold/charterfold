@@ -209,9 +209,10 @@ exposure, set an optional bearer token with `CHARTERFOLD_API_TOKEN` or
 `--token-file <path>` (prefer these over putting secrets in argv): all `/api/*`
 routes except the minimal unauthenticated `GET /api/health` probe then require
 `Authorization: Bearer <token>`, while the static console stays loadable and
-prompts for the token (stored only in browser session storage). API responses
-never return secret values; `POST /api/apply` requires an explicit
-`{"confirm": true}` body.
+prompts for the token (session-only by default, with an explicit "Remember on
+this device" option that persists per browser profile in `localStorage`;
+`Forget token` clears both stores). API responses never return secret values;
+`POST /api/apply` requires an explicit `{"confirm": true}` body.
 
 ```sh
 npm run build   # builds the site and the console

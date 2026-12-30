@@ -2588,3 +2588,16 @@ p {
     min-height: 40px;
   }
 }
+
+.remember-token {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.remember-token input {
+  margin: 0;
+}
