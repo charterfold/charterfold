@@ -445,6 +445,19 @@ Pinned bot runtime base recipes and thin per-bot derivations live under
   `TOOL_PROFILES` (or mapped from `runtime.image.override.tools`) without
   duplicating the base image. `skills` creates a mountpoint for read-only
   mounted skills.
+- Custom capabilities live in optional fold-root `capabilities.yaml`
+  (`capabilities/v1alpha1` / `CapabilityCatalog`): each entry has a lowercase
+  name, optional description, and declarative `install` package lists (`apt`,
+  `npm`, `pip`) with safe package specifiers only (no shell). Fold validation
+  rejects duplicate/builtin-colliding names and unknown
+  `runtime.image.override.tools` references (`runtime.image.unknown-tool`).
+  `GET /api/capabilities` lists built-in and custom capabilities;
+  confirm-gated `POST /api/capabilities` (and MCP
+  `charterfold_capabilities_list` / `charterfold_capabilities_save`) saves the
+  custom catalog through `saveCapabilityCatalog`, which backs up the old
+  `capabilities.yaml` under `<stateRoot>/fold-backups/` and records a
+  hash-only `edit-capabilities` history entry. The console loads the catalog
+  from the API and offers add/remove controls in the new-bot dialog.
 - `entrypoint.sh` loads env-at-startup secret files listed in a path-only
   manifest (`ENV_NAME=/run/secrets/file`, default
   `CHARTERFOLD_SECRET_ENV_MANIFEST=/run/charterfold/env-at-startup.list`) into

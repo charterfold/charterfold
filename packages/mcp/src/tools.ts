@@ -1,4 +1,5 @@
 import type {
+  CustomCapability,
   JobCreateInput,
   JobMutationRequest,
   JobPatch,
@@ -305,6 +306,13 @@ const READ_TOOLS: ToolDefinition[] = [
     mutating: false,
   },
   {
+    name: "charterfold_capabilities_list",
+    description:
+      "List built-in and custom runtime capabilities from the fold, including descriptions and declarative apt/npm/pip install steps.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    mutating: false,
+  },
+  {
     name: "charterfold_templates_list",
     description:
       "List available workload templates (charter, optional forge/identity, capabilities, MCP defaults and secret suggestions; never secret values).",
@@ -428,6 +436,41 @@ const MUTATION_TOOLS: ToolDefinition[] = [
         confirm: CONFIRM_PROPERTY,
       },
       required: ["proposals", "confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
+    name: "charterfold_capabilities_save",
+    description:
+      "Replace the fold's custom capability catalog (capabilities.yaml). Requires confirm: true; backs up and records hash-only edit-capabilities history.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        capabilities: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string", minLength: 1 },
+              description: { type: "string" },
+              install: {
+                type: "object",
+                properties: {
+                  apt: { type: "array", items: { type: "string" } },
+                  npm: { type: "array", items: { type: "string" } },
+                  pip: { type: "array", items: { type: "string" } },
+                },
+                additionalProperties: false,
+              },
+            },
+            required: ["name"],
+            additionalProperties: false,
+          },
+        },
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["capabilities", "confirm"],
       additionalProperties: false,
     },
     mutating: true,
@@ -720,6 +763,24 @@ function parseJobRequest(
   return { action: "update", bot, job, ...patch };
 }
 
+function parseCapabilitiesInput(args: Record<string, unknown>): CustomCapability[] {
+  if (!Array.isArray(args.capabilities)) {
+    throw new ToolError("capabilities must be a list");
+  }
+  return args.capabilities.map((entry) => {
+    if (!isRecord(entry) || typeof entry.name !== "string") {
+      throw new ToolError("each capability needs a name");
+    }
+    return {
+      name: entry.name,
+      ...(typeof entry.description === "string" ? { description: entry.description } : {}),
+      ...(isRecord(entry.install)
+        ? { install: entry.install as unknown as CustomCapability["install"] }
+        : {}),
+    };
+  });
+}
+
 function parseProvisionInput(args: Record<string, unknown>): ProvisionBotInput {
   const name = requiredString(args, "name");
   if (!isRecord(args.charter) || typeof args.charter.content !== "string") {
@@ -897,6 +958,8 @@ export async function executeTool(
       return backend.status();
     case "charterfold_watch":
       return backend.watch();
+    case "charterfold_capabilities_list":
+      return backend.capabilitiesList();
     case "charterfold_templates_list":
       return backend.templatesList();
     case "charterfold_provision_preview":
@@ -919,6 +982,8 @@ export async function executeTool(
     }
     case "charterfold_prompt_rewrite_apply":
       return backend.rewriteApply(parseProposals(args));
+    case "charterfold_capabilities_save":
+      return backend.capabilitiesSave(parseCapabilitiesInput(args));
     case "charterfold_provision_bot":
       return backend.provision(parseProvisionInput(args));
     case "charterfold_adopt": {

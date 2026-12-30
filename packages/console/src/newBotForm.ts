@@ -148,13 +148,53 @@ export function applyTemplateToDraft(
   };
 }
 
-export const RUNTIME_CAPABILITIES = [
-  "github-cli",
-  "scraping",
-  "document-tools",
-  "python-tools",
-  "skills",
-] as const;
+export interface CapabilityView {
+  name: string;
+  description: string;
+  builtin: boolean;
+  install?: { apt?: string[]; npm?: string[]; pip?: string[] };
+}
+
+export interface CapabilityDraft {
+  name: string;
+  description: string;
+  apt: string;
+  npm: string;
+  pip: string;
+}
+
+export function capabilityToDraft(capability: CapabilityView): CapabilityDraft {
+  return {
+    name: capability.name,
+    description: capability.description,
+    apt: (capability.install?.apt ?? []).join(", "),
+    npm: (capability.install?.npm ?? []).join(", "),
+    pip: (capability.install?.pip ?? []).join(", "),
+  };
+}
+
+function splitPackages(text: string): string[] {
+  return text
+    .split(/[,\s]+/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+export function draftToCapability(draft: CapabilityDraft): CapabilityView {
+  const install: NonNullable<CapabilityView["install"]> = {};
+  const apt = splitPackages(draft.apt);
+  const npm = splitPackages(draft.npm);
+  const pip = splitPackages(draft.pip);
+  if (apt.length > 0) install.apt = apt;
+  if (npm.length > 0) install.npm = npm;
+  if (pip.length > 0) install.pip = pip;
+  return {
+    name: draft.name.trim(),
+    description: draft.description.trim(),
+    builtin: false,
+    ...(Object.keys(install).length > 0 ? { install } : {}),
+  };
+}
 
 export function defaultCharterText(draft: {
   name: string;

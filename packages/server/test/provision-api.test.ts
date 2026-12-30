@@ -89,6 +89,21 @@ test("provision API previews without writing, requires confirm, and never return
       ],
     );
 
+    const capabilities = await fetch(`${server.base}/api/capabilities`);
+    assert.equal(capabilities.status, 200);
+    const capabilitiesBody = (await capabilities.json()) as {
+      ok: boolean;
+      capabilities: Array<{ name: string; builtin: boolean }>;
+    };
+    assert.equal(capabilitiesBody.ok, true);
+    assert.equal(capabilitiesBody.capabilities.some((entry) => entry.name === "github-cli"), true);
+    const capabilitySave = await post(server.base, "/api/capabilities", {
+      confirm: true,
+      capabilities: [{ name: "ffmpeg", description: "media", install: { apt: ["ffmpeg"] } }],
+    });
+    assert.equal(capabilitySave.status, 200);
+    assert.equal(existsSync(path.join(foldRoot, "capabilities.yaml")), true);
+
     const preview = await post(server.base, "/api/provision/preview", payload);
     assert.equal(preview.status, 200);
     assert.equal(preview.body.preview, true);

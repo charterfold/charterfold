@@ -4,15 +4,18 @@ import DiffView from "./DiffView.tsx";
 import {
   applyTemplateToDraft,
   capabilityList,
+  capabilityToDraft,
   defaultCharterText,
+  draftToCapability,
   draftToPayload,
   emptyNewBotDraft,
-  RUNTIME_CAPABILITIES,
   syncDefaultsForName,
   toggleCapability,
   validateNewBotDraft,
 } from "./newBotForm.ts";
 import type {
+  CapabilityDraft,
+  CapabilityView,
   McpServerDraft,
   NewBotDraft,
   SecretDraft,
@@ -66,6 +69,8 @@ interface NewBotFormProps {
   modelIds: string[];
   effortIds: string[];
   templates: WorkloadTemplateView[];
+  capabilities: CapabilityView[];
+  onCapabilitiesChanged: () => Promise<void> | void;
   onClose: () => void;
   onCreated: (bot: string, result: ProvisionResultResponse) => Promise<void> | void;
 }
@@ -87,6 +92,8 @@ export default function NewBotForm({
   modelIds,
   effortIds,
   templates,
+  capabilities,
+  onCapabilitiesChanged,
   onClose,
   onCreated,
 }: NewBotFormProps) {
@@ -95,6 +102,11 @@ export default function NewBotForm({
   );
   const [templateName, setTemplateName] = useState("");
   const [showGit, setShowGit] = useState(false);
+  const [manageCapabilities, setManageCapabilities] = useState(false);
+  const [capabilityDrafts, setCapabilityDrafts] = useState<CapabilityDraft[]>([]);
+  const [capabilityError, setCapabilityError] = useState<string | null>(null);
+  const [capabilityMessage, setCapabilityMessage] = useState<string | null>(null);
+  const [savingCapabilities, setSavingCapabilities] = useState(false);
   const [step, setStep] = useState<Step>("edit");
   const [preview, setPreview] = useState<ProvisionPreviewResponse | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
@@ -215,6 +227,62 @@ export default function NewBotForm({
     }));
     setPreview(null);
     setErrors([]);
+  }
+
+  function openCapabilityManager() {
+    setCapabilityDrafts(
+      capabilities.filter((capability) => !capability.builtin).map(capabilityToDraft),
+    );
+    setCapabilityError(null);
+    setCapabilityMessage(null);
+    setManageCapabilities((current) => !current);
+  }
+
+  function updateCapabilityDraft(index: number, patch: Partial<CapabilityDraft>) {
+    setCapabilityDrafts((current) =>
+      current.map((entry, i) => (i === index ? { ...entry, ...patch } : entry)),
+    );
+    setCapabilityError(null);
+  }
+
+  function addCapabilityDraft() {
+    setCapabilityDrafts((current) => [
+      ...current,
+      { name: "", description: "", apt: "", npm: "", pip: "" },
+    ]);
+  }
+
+  function removeCapabilityDraft(index: number) {
+    setCapabilityDrafts((current) => current.filter((_, i) => i !== index));
+  }
+
+  async function saveCapabilities() {
+    setSavingCapabilities(true);
+    setCapabilityError(null);
+    setCapabilityMessage(null);
+    try {
+      const payload = capabilityDrafts
+        .filter((entry) => entry.name.trim() !== "")
+        .map(draftToCapability);
+      const response = await apiFetch("/api/capabilities", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirm: true, capabilities: payload }),
+      });
+      const data = (await response.json().catch(() => null)) as
+        | { ok?: boolean; changed?: boolean; error?: string }
+        | null;
+      if (!response.ok || data === null) {
+        throw new Error(data?.error ?? `Save failed (${response.status})`);
+      }
+      setCapabilityMessage(data.changed ? "Capabilities saved." : "No capability changes.");
+      await onCapabilitiesChanged();
+      setManageCapabilities(false);
+    } catch (caught) {
+      setCapabilityError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSavingCapabilities(false);
+    }
   }
 
   function addMcpServer() {
@@ -628,26 +696,143 @@ export default function NewBotForm({
 
             <fieldset className="new-bot-keys">
               <legend className="field-label">Runtime capabilities (opt-in)</legend>
-              <p className="muted small">
-                Only the selected capabilities are installed; a bot without them carries no gh or
-                scraping libraries.
-              </p>
+              <div className="new-bot-keys-head">
+                <p className="muted small">
+                  Only the selected capabilities are installed; a bot without them carries no gh or
+                  scraping libraries.
+                </p>
+                <button
+                  className="btn ghost small"
+                  type="button"
+                  onClick={openCapabilityManager}
+                >
+                  {manageCapabilities ? "Close manager" : "Manage capabilities"}
+                </button>
+              </div>
               <div className="new-bot-capability-grid">
-                {RUNTIME_CAPABILITIES.map((capability) => (
-                  <label key={capability} className="automation-check">
+                {capabilities.map((capability) => (
+                  <label
+                    key={capability.name}
+                    className="automation-check"
+                    title={capability.description}
+                  >
                     <input
                       type="checkbox"
-                      checked={capabilityList(draft.toolProfiles).includes(capability)}
+                      checked={capabilityList(draft.toolProfiles).includes(capability.name)}
                       onChange={() =>
                         update({
-                          toolProfiles: toggleCapability(draft.toolProfiles, capability),
+                          toolProfiles: toggleCapability(draft.toolProfiles, capability.name),
                         })
                       }
                     />
-                    <span>{capability}</span>
+                    <span>
+                      {capability.name}
+                      {capability.builtin ? "" : " (custom)"}
+                    </span>
                   </label>
                 ))}
               </div>
+              {capabilities.length === 0 && (
+                <p className="muted small">No capabilities available.</p>
+              )}
+              {manageCapabilities && (
+                <div className="new-bot-capability-manager">
+                  <p className="muted small">
+                    Built-in profiles come from the runtime recipe. Add custom capabilities below
+                    with declarative apt/npm/pip package names (no shell).
+                  </p>
+                  {capabilities
+                    .filter((capability) => capability.builtin)
+                    .map((capability) => (
+                      <div key={capability.name} className="new-bot-capability-builtin">
+                        <code>{capability.name}</code> · {capability.description}
+                      </div>
+                    ))}
+                  {capabilityDrafts.map((entry, index) => (
+                    <div className="new-bot-mcp-row" key={index}>
+                      <div className="new-bot-key-row">
+                        <input
+                          aria-label={`Custom capability ${index + 1} name`}
+                          placeholder="ffmpeg"
+                          value={entry.name}
+                          onChange={(event) =>
+                            updateCapabilityDraft(index, { name: event.target.value })
+                          }
+                        />
+                        <input
+                          aria-label={`Custom capability ${index + 1} description`}
+                          placeholder="Video/audio tooling"
+                          value={entry.description}
+                          onChange={(event) =>
+                            updateCapabilityDraft(index, { description: event.target.value })
+                          }
+                        />
+                        <button
+                          className="btn ghost small"
+                          type="button"
+                          aria-label={`Remove custom capability ${index + 1}`}
+                          onClick={() => removeCapabilityDraft(index)}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                      <div className="new-bot-key-row">
+                        <input
+                          aria-label={`Custom capability ${index + 1} apt packages`}
+                          placeholder="apt packages (ffmpeg, ...)"
+                          value={entry.apt}
+                          onChange={(event) =>
+                            updateCapabilityDraft(index, { apt: event.target.value })
+                          }
+                        />
+                        <input
+                          aria-label={`Custom capability ${index + 1} npm packages`}
+                          placeholder="npm packages"
+                          value={entry.npm}
+                          onChange={(event) =>
+                            updateCapabilityDraft(index, { npm: event.target.value })
+                          }
+                        />
+                        <input
+                          aria-label={`Custom capability ${index + 1} pip packages`}
+                          placeholder="pip packages"
+                          value={entry.pip}
+                          onChange={(event) =>
+                            updateCapabilityDraft(index, { pip: event.target.value })
+                          }
+                        />
+                      </div>
+                    </div>
+                  ))}
+                  {capabilityError !== null && (
+                    <div className="alert error" role="alert">
+                      {capabilityError}
+                    </div>
+                  )}
+                  {capabilityMessage !== null && (
+                    <p className="success small" role="status">
+                      {capabilityMessage}
+                    </p>
+                  )}
+                  <div className="automation-actions">
+                    <button
+                      className="btn ghost small"
+                      type="button"
+                      onClick={addCapabilityDraft}
+                    >
+                      Add capability
+                    </button>
+                    <button
+                      className="btn primary small"
+                      type="button"
+                      onClick={() => void saveCapabilities()}
+                      disabled={savingCapabilities}
+                    >
+                      {savingCapabilities ? "Saving…" : "Save capabilities"}
+                    </button>
+                  </div>
+                </div>
+              )}
             </fieldset>
 
             <div className="automation-grid">

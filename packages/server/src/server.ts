@@ -15,6 +15,7 @@ import {
   previewProvision,
   proposeRewrites,
   provisionBot,
+  saveCapabilityCatalog,
   deleteJob,
   diffPrompts,
   dispatchAlerts,
@@ -22,6 +23,7 @@ import {
   editSharedModel,
   FoldInputError,
   getJob,
+  listCapabilities,
   listJobs,
   listWorkloadTemplates,
   loadFold,
@@ -43,6 +45,7 @@ import {
 import type {
   Adapter,
   CommandRunner,
+  CustomCapability,
   Fold,
   HistoryEntry,
   JobMutationRequest,
@@ -1025,6 +1028,50 @@ async function handleRequest(
     } finally {
       if (!res.writableEnded) res.end();
     }
+    return;
+  }
+
+  if (pathname === "/api/capabilities") {
+    if (method === "GET") {
+      const listed = listCapabilities(options.foldRoot);
+      sendJson(res, 200, {
+        ok: listed.findings.filter((finding) => finding.severity === "error").length === 0,
+        capabilities: listed.capabilities,
+        findings: listed.findings,
+      });
+      return;
+    }
+    if (method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!isRecord(body)) throw new RequestError(400, "JSON object body is required");
+    if (body.confirm !== true) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Saving capabilities requires explicit confirmation: send {"confirm": true}',
+      });
+      return;
+    }
+    if (!Array.isArray(body.capabilities)) {
+      throw new RequestError(400, "capabilities must be a list");
+    }
+    const custom: CustomCapability[] = body.capabilities.map((entry) => {
+      if (!isRecord(entry) || typeof entry.name !== "string") {
+        throw new RequestError(400, "each capability needs a name");
+      }
+      const capability: CustomCapability = { name: entry.name };
+      if (typeof entry.description === "string") capability.description = entry.description;
+      if (isRecord(entry.install)) {
+        capability.install = entry.install as CustomCapability["install"];
+      }
+      return capability;
+    });
+    const result = saveCapabilityCatalog(options.foldRoot, custom, {
+      stateRoot: options.stateRoot,
+    });
+    sendJson(res, 200, result);
     return;
   }
 

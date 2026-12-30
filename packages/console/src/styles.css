@@ -2968,6 +2968,19 @@ p {
   padding-bottom: 6px;
 }
 
+.new-bot-capability-manager {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.new-bot-capability-builtin {
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .new-bot-capability-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

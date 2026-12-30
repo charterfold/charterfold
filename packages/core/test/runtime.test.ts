@@ -51,7 +51,7 @@ test("parses complete runtime provisioning and secret injection schema", () => {
     recipe: orca-runtime
     override:
       base: example/orca-runtime:1.2.3
-      tools: [document-tools, process-tools]
+      tools: [document-tools, python-tools]
   container:
     name: examplebot-runtime
     hostname: examplebot-runtime
@@ -114,7 +114,7 @@ test("parses complete runtime provisioning and secret injection schema", () => {
         recipe: "orca-runtime",
         override: {
           base: "example/orca-runtime:1.2.3",
-          tools: ["document-tools", "process-tools"],
+          tools: ["document-tools", "python-tools"],
         },
       });
       assert.deepEqual(runtime.container, {

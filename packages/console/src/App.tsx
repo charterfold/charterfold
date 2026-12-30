@@ -4,7 +4,7 @@ import BulkRewritePanel from "./BulkRewritePanel.tsx";
 import DiffView from "./DiffView.tsx";
 import NewAutomationForm from "./NewAutomationForm.tsx";
 import NewBotForm from "./NewBotForm.tsx";
-import type { WorkloadTemplateView } from "./newBotForm.ts";
+import type { CapabilityView, WorkloadTemplateView } from "./newBotForm.ts";
 import {
   apiFetch,
   forgetApiToken,
@@ -389,6 +389,7 @@ export default function App() {
   const [watch, setWatch] = useState<WatchResponse | null>(null);
   const [secrets, setSecrets] = useState<SecretsResponse | null>(null);
   const [templates, setTemplates] = useState<WorkloadTemplateView[]>([]);
+  const [capabilities, setCapabilities] = useState<CapabilityView[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -457,23 +458,34 @@ export default function App() {
         );
       }
       if (foldData.ok) {
-        const [planData, promptData, watchData, secretData, catalogData, templatesData] =
-          await Promise.all([
-            getJson<PlanResponse>("/api/plan"),
-            getJson<PromptsResponse>("/api/prompts"),
-            getJson<WatchResponse>("/api/watch"),
-            getJson<SecretsResponse>("/api/secrets"),
-            getJson<CatalogResponse>("/api/models").catch(() => null),
-            getJson<{ ok: boolean; templates: WorkloadTemplateView[] }>("/api/templates").catch(
-              () => null,
-            ),
-          ]);
+        const [
+          planData,
+          promptData,
+          watchData,
+          secretData,
+          catalogData,
+          templatesData,
+          capabilitiesData,
+        ] = await Promise.all([
+          getJson<PlanResponse>("/api/plan"),
+          getJson<PromptsResponse>("/api/prompts"),
+          getJson<WatchResponse>("/api/watch"),
+          getJson<SecretsResponse>("/api/secrets"),
+          getJson<CatalogResponse>("/api/models").catch(() => null),
+          getJson<{ ok: boolean; templates: WorkloadTemplateView[] }>("/api/templates").catch(
+            () => null,
+          ),
+          getJson<{ ok: boolean; capabilities: CapabilityView[] }>("/api/capabilities").catch(
+            () => null,
+          ),
+        ]);
         setPlan(planData);
         setPrompts(promptData);
         setWatch(watchData);
         setSecrets(secretData);
         setCatalog(catalogData);
         setTemplates(templatesData?.templates ?? []);
+        setCapabilities(capabilitiesData?.capabilities ?? []);
       } else {
         setPlan(null);
         setPrompts(null);
@@ -1975,6 +1987,8 @@ export default function App() {
             modelIds={automationModelIds}
             effortIds={automationEffortIds}
             templates={templates}
+            capabilities={capabilities}
+            onCapabilitiesChanged={loadAll}
             onClose={() => setNewBotOpen(false)}
             onCreated={botProvisioned}
           />

@@ -36,6 +36,24 @@ export type {
 } from "./agent-config.ts";
 export { isValidCron } from "./cron.ts";
 export {
+  BUILTIN_CAPABILITIES,
+  CAPABILITIES_FILENAME,
+  knownCapabilityNames,
+  listCapabilities,
+  loadCapabilityCatalog,
+  parseCapabilityCatalog,
+  saveCapabilityCatalog,
+} from "./capabilities.ts";
+export type {
+  BuiltinCapability,
+  CapabilityCatalog,
+  CapabilityInstall,
+  CapabilityView,
+  CustomCapability,
+  SaveCapabilitiesOptions,
+  SaveCapabilitiesResult,
+} from "./capabilities.ts";
+export {
   editPrompt,
   editSharedModel,
   previewPromptEdit,

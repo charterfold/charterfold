@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import path from "node:path";
 import { parseDocument } from "yaml";
 import { compareFindings } from "./findings.ts";
+import { BUILTIN_CAPABILITIES, loadCapabilityCatalog } from "./capabilities.ts";
 import {
   MCP_CONFIG_FILENAME,
   parseMcpFoldConfig,
@@ -374,6 +375,26 @@ export function loadFold(rootInput: string): Fold {
       field: "sharedModelPolicy",
       message: `Bots use modelPolicy "shared" but ${MODEL_POLICY_FILENAME} is missing`,
     });
+  }
+
+  const capabilityCatalog = loadCapabilityCatalog(root);
+  findings.push(...capabilityCatalog.findings);
+  const knownCapabilities = new Set<string>([
+    ...BUILTIN_CAPABILITIES.map((entry) => entry.name),
+    ...capabilityCatalog.custom.map((entry) => entry.name),
+  ]);
+  for (const bot of bots) {
+    for (const [index, tool] of (bot.spec.runtime.image?.override?.tools ?? []).entries()) {
+      if (!knownCapabilities.has(tool)) {
+        findings.push({
+          code: "runtime.image.unknown-tool",
+          severity: "error",
+          bot: bot.name,
+          field: `runtime.image.override.tools[${index}]`,
+          message: `Unknown runtime capability "${tool}"; add it to capabilities.yaml or use a built-in profile`,
+        });
+      }
+    }
   }
 
   let sharedSecrets: SharedSecret[] = [];

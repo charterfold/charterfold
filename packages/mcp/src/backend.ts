@@ -12,6 +12,7 @@ import {
   editPrompt,
   editSharedModel,
   getJob,
+  listCapabilities,
   listJobs,
   listWorkloadTemplates,
   loadFold,
@@ -29,12 +30,14 @@ import {
   resolveMcpConfig,
   resolveModelPolicies,
   runWatchChecks,
+  saveCapabilityCatalog,
   updateJob,
   writeRewriteRunLog,
 } from "@charterfold/core";
 import type {
   Adapter,
   CommandRunner,
+  CustomCapability,
   Fold,
   HistoryEntry,
   JobCreateInput,
@@ -102,6 +105,8 @@ export interface CharterfoldBackend {
   watch(): Promise<unknown>;
   adoptPreview(options: AdoptPreviewOptions): Promise<unknown>;
   templatesList(): Promise<unknown>;
+  capabilitiesList(): Promise<unknown>;
+  capabilitiesSave(capabilities: CustomCapability[]): Promise<unknown>;
   provisionPreview(input: ProvisionBotInput): Promise<unknown>;
   provision(input: ProvisionBotInput): Promise<unknown>;
   apply(): Promise<unknown>;
@@ -553,6 +558,21 @@ export class LocalBackend implements CharterfoldBackend {
     };
   }
 
+  async capabilitiesList(): Promise<unknown> {
+    const listed = listCapabilities(this.options.foldRoot);
+    return {
+      ok: listed.findings.filter((finding) => finding.severity === "error").length === 0,
+      capabilities: listed.capabilities,
+      findings: listed.findings,
+    };
+  }
+
+  async capabilitiesSave(capabilities: CustomCapability[]): Promise<unknown> {
+    return saveCapabilityCatalog(this.options.foldRoot, capabilities, {
+      stateRoot: this.options.stateRoot,
+    });
+  }
+
   async provisionPreview(input: ProvisionBotInput): Promise<unknown> {
     return previewProvision(this.options.foldRoot, input, {
       stateRoot: this.options.stateRoot,
@@ -839,6 +859,14 @@ export class HttpApiBackend implements CharterfoldBackend {
 
   async templatesList(): Promise<unknown> {
     return this.request("GET", "/api/templates");
+  }
+
+  async capabilitiesList(): Promise<unknown> {
+    return this.request("GET", "/api/capabilities");
+  }
+
+  async capabilitiesSave(capabilities: CustomCapability[]): Promise<unknown> {
+    return this.request("POST", "/api/capabilities", { confirm: true, capabilities });
   }
 
   async provisionPreview(input: ProvisionBotInput): Promise<unknown> {
