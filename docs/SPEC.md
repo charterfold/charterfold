@@ -1045,6 +1045,8 @@ POST /api/adopt                           -> requires {"confirm": true}; writes 
   never under the fold, never secret files). Each change appends `edit-model` /
   `edit-prompt` / `edit-job` to `<stateRoot>/history.jsonl` with actor/time/
   target/file and SHA-256 old/new hashes — no prompt contents or secret values.
+  Live-Orca watch signals are derived separately; fixture-only `signals.json`
+  behavior is tracked in [#43](https://github.com/charterfold/charterfold/issues/43).
   `charterfold history` renders these entries. Policy/prompt/job writes from
   the API require `{"confirm": true}`; preview is read-only. After editing
   desired state, `plan`/`apply` still carry it to runtime with runtime
@@ -1183,3 +1185,5 @@ and not lost in PR prose:
 
 - [#14](https://github.com/charterfold/charterfold/issues/14) — prompt evaluation and smoke-run harness
 - [#16](https://github.com/charterfold/charterfold/issues/16) — browser-level console UI tests and screenshots
+- [#42](https://github.com/charterfold/charterfold/issues/42) — bulk rewrite agent parity refinements (inspect mode, per-bot batching, editable proposals, cancel/max tokens)
+- [#43](https://github.com/charterfold/charterfold/issues/43) — derive live Orca watch signals from adapter inspection instead of fixture-only `signals.json`
