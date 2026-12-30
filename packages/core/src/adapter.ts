@@ -162,6 +162,11 @@ export type PlanAction =
   | { kind: "remove-secret"; bot: string; secret: string }
   | { kind: "update-mcp"; bot: string; servers: string[]; disabled: string[] }
   | {
+      kind: "update-skills";
+      bot: string;
+      skills: Array<{ name: string; access: "read-only" | "read-write"; sha256: string }>;
+    }
+  | {
       kind: "update-agent-config";
       bot: string;
       profile: AgentConfigProfile;

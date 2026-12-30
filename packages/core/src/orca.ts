@@ -33,6 +33,7 @@ import { resolveAgentConfigForBot } from "./agent-config.ts";
 import { isValidCron } from "./cron.ts";
 import { sanitizeSignalsFile } from "./docker.ts";
 import type { CommandRunner } from "./docker.ts";
+import { resolveSkillsForBot } from "./skills.ts";
 import { writeFileInPlace } from "./inplace.ts";
 import { mcpConfigsEqual, mcpRuntimeConfigForBot, normalizeMcpRuntimeConfig } from "./mcp.ts";
 import { driftFindings, hashPrompt, PlanError, planFold } from "./plan.ts";
@@ -73,6 +74,7 @@ interface OrcaLocalState {
   modelPolicy: ModelPolicy;
   mcp?: McpRuntimeConfig;
   sharedModel?: string;
+  skills?: Array<{ name: string; access: "read-only" | "read-write"; sha256: string }>;
 }
 
 interface ContainerEntry {
@@ -981,6 +983,33 @@ export class OrcaAdapter implements Adapter {
     return snapshot;
   }
 
+  private desiredSkillsFor(
+    desired: Fold,
+    botName: string,
+  ): Array<{ name: string; access: "read-only" | "read-write"; sha256: string }> {
+    const library = { skills: desired.skills ?? [], findings: [] };
+    const skills = resolveSkillsForBot(library, botName).map((resolved) => {
+      const files: string[] = [];
+      const walk = (dir: string, prefix: string): void => {
+        for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+          compareText(a.name, b.name),
+        )) {
+          const relative = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(full, relative);
+          else if (entry.isFile()) files.push(`${relative}:${hashPrompt(readFileSync(full, "utf8"))}`);
+        }
+      };
+      walk(resolved.path, "");
+      return {
+        name: resolved.name,
+        access: resolved.access,
+        sha256: hashPrompt(files.join("\n")),
+      };
+    });
+    return skills.sort((a, b) => compareText(a.name, b.name));
+  }
+
   private agentConfigNeedsUpdate(
     desired: Fold,
     botName: string,
@@ -1076,6 +1105,13 @@ export class OrcaAdapter implements Adapter {
           servers: desiredAgent.servers,
           disabled: desiredAgent.disabled,
         });
+      }
+      const desiredSkillsForBot = this.desiredSkillsFor(desired, botName);
+      const liveStateForSkills = this.readLocalState(botName);
+      if (
+        JSON.stringify(desiredSkillsForBot) !== JSON.stringify(liveStateForSkills?.skills ?? [])
+      ) {
+        filtered.push({ kind: "update-skills", bot: botName, skills: desiredSkillsForBot });
       }
       if (liveBot.container?.isolation === "multi-bot") {
         // Reported by verify; never silently split a shared container.
@@ -1428,6 +1464,60 @@ export class OrcaAdapter implements Adapter {
               modelPolicy: desiredBot.spec.modelPolicy,
             };
             next.mcp = mcpRuntimeConfigForBot(desired, botName);
+            state = next;
+            stateChanged = true;
+            applied++;
+            break;
+          }
+          case "update-skills": {
+            const skillSources = new Map(
+              (desired.skills ?? []).map((skill) => [skill.name, skill]),
+            );
+            for (const skill of action.skills) {
+              const source = skillSources.get(skill.name);
+              if (source?.resolvedPath === undefined) {
+                throw new PlanError(`Skill "${skill.name}" has no resolved directory`);
+              }
+              const target = `/home/node/.agents/skills/${skill.name}`;
+              await this.runner.run("docker", [
+                "exec",
+                "-u",
+                user,
+                containerName,
+                "rm",
+                "-rf",
+                target,
+              ]);
+              const copied = await this.runner.run("docker", [
+                "cp",
+                source.resolvedPath,
+                `${containerName}:${target}`,
+              ]);
+              if (copied.exitCode !== 0) {
+                throw new PlanError(
+                  `Cannot copy skill "${skill.name}" into container "${containerName}": ${firstLine(copied.stderr || copied.stdout)}`,
+                );
+              }
+              if (skill.access === "read-only") {
+                await this.runner.run("docker", [
+                  "exec",
+                  "-u",
+                  user,
+                  containerName,
+                  "chmod",
+                  "-R",
+                  "a-w",
+                  target,
+                ]);
+              }
+            }
+            const next: OrcaLocalState = state ?? {
+              version: 1,
+              name: botName,
+              adapter: desiredBot.spec.runtime.adapter,
+              modelPolicy: desiredBot.spec.modelPolicy,
+            };
+            next.skills = action.skills;
             state = next;
             stateChanged = true;
             applied++;

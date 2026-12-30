@@ -856,6 +856,12 @@ Optional fold-root `skills.yaml` (`skills/v1alpha1` / `SkillsLibrary`) and
   and the bot detail **Library access** tab. New-bot provisioning can apply
   skill grants atomically with bot creation. MCP exposes
   `charterfold_skills_list` / `charterfold_skills_save`.
+- Plan/apply track `update-skills` actions (grant/access or skill-content hash
+  changes) without forcing bot recreation for skill-only changes. Docker/SSH
+  copies granted skills into the bot runtime directory and mounts each at
+  `/home/node/.agents/skills/<skill>` read-only unless read-write is granted;
+  Orca copies grants into the container and applies the same read-only rule.
+  Verify reports skill drift from the same action stream.
 
 ### Fold loading
 

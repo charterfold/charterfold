@@ -20,6 +20,7 @@ import { resolveAgentConfigForBot } from "./agent-config.ts";
 import { writeFileInPlace } from "./inplace.ts";
 import { mcpRuntimeConfigForBot } from "./mcp.ts";
 import { driftFindings, hashPrompt, hashSecret, PlanError, planFold } from "./plan.ts";
+import { resolveSkillsForBot } from "./skills.ts";
 import { readWatchSignalsFile } from "./signals.ts";
 import type { SecretStatusRow } from "./local.ts";
 import { secretScopeFor } from "./secrets.ts";
@@ -96,6 +97,12 @@ interface LocalJobState {
   enabled?: boolean;
 }
 
+interface DockerSkillSummary {
+  name: string;
+  access: "read-only" | "read-write";
+  sha256: string;
+}
+
 interface DockerRuntimeSummary {
   image: string;
   container: Record<string, unknown>;
@@ -103,6 +110,7 @@ interface DockerRuntimeSummary {
   volumes: string[];
   env: Record<string, string>;
   secretBindings: RuntimeSecretBinding[];
+  skills?: DockerSkillSummary[];
 }
 
 interface DockerBotState {
@@ -117,6 +125,7 @@ interface DockerBotState {
   agentConfig?: RuntimeAgentConfig;
   runtimeSpec?: DockerRuntimeSummary;
   sharedModel?: string;
+  skills?: DockerSkillSummary[];
 }
 
 export interface DockerAdapterOptions {
@@ -296,6 +305,35 @@ function normalizedBindings(bot: LoadedBot): RuntimeSecretBinding[] {
     .map((binding) => ({ ...binding }));
 }
 
+function hashSkillDirectory(root: string): string {
+  const files: string[] = [];
+  const walk = (dir: string, prefix: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      compareText(a.name, b.name),
+    )) {
+      const relative = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full, relative);
+      else if (entry.isFile()) files.push(`${relative}:${hashSecret(readFileSync(full))}`);
+    }
+  };
+  walk(root, "");
+  return hashPrompt(files.join("\n"));
+}
+
+function desiredSkillState(fold: Fold, botName: string): DockerSkillSummary[] {
+  const library = { skills: fold.skills ?? [], findings: [] };
+  const skills: DockerSkillSummary[] = [];
+  for (const resolved of resolveSkillsForBot(library, botName)) {
+    skills.push({
+      name: resolved.name,
+      access: resolved.access,
+      sha256: hashSkillDirectory(resolved.path),
+    });
+  }
+  return skills.sort((a, b) => compareText(a.name, b.name));
+}
+
 interface BuiltRuntime {
   summary: DockerRuntimeSummary;
   compose: string;
@@ -306,6 +344,7 @@ interface BuiltRuntime {
 export function buildDockerRuntime(
   bot: LoadedBot,
   images: Record<string, string> = {},
+  skills: DockerSkillSummary[] = [],
 ): BuiltRuntime {
   const image = resolveImageRef(bot, images);
   const container = normalizedContainer(bot);
@@ -326,6 +365,13 @@ export function buildDockerRuntime(
   }
   addVolume("./agent-config.json", "/home/node/.config/opencode/opencode.json", true);
   addVolume("./files", "/home/node/.charterfold/files", true);
+  for (const skill of skills) {
+    addVolume(
+      `./skills/${skill.name}`,
+      `/home/node/.agents/skills/${skill.name}`,
+      skill.access === "read-only",
+    );
+  }
 
   const derivedEnv: Record<string, string> = { ...userEnv };
   const manifestLines: string[] = [];
@@ -402,6 +448,7 @@ export function buildDockerRuntime(
     volumes: userVolumes,
     env: userEnv,
     secretBindings,
+    ...(skills.length > 0 ? { skills } : {}),
   };
   return { summary, compose, composeSha256: hashPrompt(compose), manifest };
 }
@@ -473,10 +520,10 @@ function runtimeSummaryChanges(
   live: DockerRuntimeSummary | undefined,
 ): string[] {
   if (live === undefined) {
-    return ["image", "container", "ports", "volumes", "env", "secretBindings"];
+    return ["image", "container", "ports", "volumes", "env", "secretBindings", "skills"];
   }
   const changes: string[] = [];
-  for (const key of ["image", "container", "ports", "volumes", "env", "secretBindings"] as const) {
+  for (const key of ["image", "container", "ports", "volumes", "env", "secretBindings", "skills"] as const) {
     if (JSON.stringify(desired[key]) !== JSON.stringify(live[key])) changes.push(key);
   }
   return changes;
@@ -622,24 +669,26 @@ export class DockerAdapter implements Adapter {
         result.push(...actions);
         continue;
       }
-      const built = buildDockerRuntime(desiredBot, this.images);
+      const desiredSkills = desiredSkillState(desired, botName);
+      const built = buildDockerRuntime(desiredBot, this.images, desiredSkills);
       const liveBot = liveBots.get(botName);
+      let liveState: DockerBotState | undefined;
+      try {
+        liveState = readState(path.join(this.root, "bots", botName), botName);
+      } catch {
+        liveState = undefined;
+      }
       let containerAction: Extract<PlanAction, { kind: "update-container" }> | undefined;
       if (liveBot === undefined) {
         containerAction = {
           kind: "update-container",
           bot: botName,
           mode: "create",
-          changes: ["image", "container", "ports", "volumes", "env", "secretBindings"],
+          changes: ["image", "container", "ports", "volumes", "env", "secretBindings", "skills"],
           composeSha256: built.composeSha256,
         };
       } else {
-        let liveSummary: DockerRuntimeSummary | undefined;
-        try {
-          liveSummary = readState(path.join(this.root, "bots", botName), botName).runtimeSpec;
-        } catch {
-          liveSummary = undefined;
-        }
+        const liveSummary = liveState?.runtimeSpec;
         const changes = runtimeSummaryChanges(built.summary, liveSummary);
         if (
           liveBot.runtimeSpecSha256 !== built.composeSha256 &&
@@ -658,6 +707,13 @@ export class DockerAdapter implements Adapter {
         }
       }
       const filtered = actions.filter((action) => action.kind !== "no-op");
+      const liveSkills = liveState?.skills ?? [];
+      if (
+        JSON.stringify(desiredSkills) !== JSON.stringify(liveSkills) &&
+        !filtered.some((action) => action.kind === "update-skills")
+      ) {
+        filtered.push({ kind: "update-skills", bot: botName, skills: desiredSkills });
+      }
       if (containerAction !== undefined) {
         const botIndex = filtered.findIndex(
           (action) => action.kind === "create-bot" || action.kind === "update-bot",
@@ -726,6 +782,8 @@ export class DockerAdapter implements Adapter {
       if (desiredBot === undefined) {
         throw new PlanError(`Bot "${botName}" is not declared in the fold`);
       }
+      const desiredSkills = desiredSkillState(desired, botName);
+      const skillSources = new Map((desired.skills ?? []).map((skill) => [skill.name, skill]));
       mkdirSync(botDir, { recursive: true, mode: 0o700 });
       chmodSync(botDir, 0o700);
 
@@ -857,6 +915,22 @@ export class DockerAdapter implements Adapter {
             state.mcp = mcpRuntimeConfigForBot(desired, botName);
             applied++;
             break;
+          case "update-skills": {
+            const skillsRoot = path.join(botDir, "skills");
+            rmSync(skillsRoot, { recursive: true, force: true });
+            for (const skill of action.skills) {
+              const source = skillSources.get(skill.name);
+              if (source?.resolvedPath === undefined) {
+                throw new PlanError(`Skill "${skill.name}" has no resolved directory`);
+              }
+              const target = path.join(skillsRoot, skill.name);
+              mkdirSync(path.dirname(target), { recursive: true, mode: 0o755 });
+              cpSync(source.resolvedPath, target, { recursive: true });
+            }
+            state.skills = action.skills;
+            applied++;
+            break;
+          }
           case "update-agent-config": {
             const resolved = resolveAgentConfigForBot(desired, botName);
             if (resolved.sha256 !== action.sha256 || resolved.profile !== action.profile) {
@@ -879,7 +953,7 @@ export class DockerAdapter implements Adapter {
             break;
           }
           case "update-container": {
-            const built = buildDockerRuntime(desiredBot, this.images);
+            const built = buildDockerRuntime(desiredBot, this.images, desiredSkills);
             if (built.composeSha256 !== action.composeSha256) {
               throw new PlanError(`Stale plan for bot "${botName}" container config; re-run plan`);
             }
@@ -1126,6 +1200,8 @@ export class DockerAdapter implements Adapter {
     if (existsSync(stateFile)) cpSync(stateFile, path.join(backupDir, "state.json"));
     const filesDir = path.join(botDir, "files");
     if (existsSync(filesDir)) cpSync(filesDir, path.join(backupDir, "files"), { recursive: true });
+    const skillsDir = path.join(botDir, "skills");
+    if (existsSync(skillsDir)) cpSync(skillsDir, path.join(backupDir, "skills"), { recursive: true });
     for (const name of [AGENT_CONFIG_FILENAME, COMPOSE_FILENAME, MANIFEST_FILENAME]) {
       const source = path.join(botDir, name);
       if (existsSync(source) && statSync(source).isFile()) {
@@ -1208,6 +1284,7 @@ export class DockerAdapter implements Adapter {
       "state.json",
       "files",
       "secrets",
+      "skills",
     ].map((name) => `${remoteBotDir}/${name}`);
     await this.runChecked("ssh", [target, "rm", "-rf", ...managed]);
   }

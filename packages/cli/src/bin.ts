@@ -235,6 +235,8 @@ function formatAction(action: PlanAction): string {
       return `remove-secret ${action.bot}/${action.secret}`;
     case "update-mcp":
       return `update-mcp ${action.bot} (servers=${action.servers.join(",") || "none"}; disabled=${action.disabled.join(",") || "none"})`;
+    case "update-skills":
+      return `update-skills ${action.bot} (${action.skills.map((skill) => `${skill.name}:${skill.access}`).join(", ") || "none"})`;
     case "update-agent-config":
       return `update-agent-config ${action.bot} ${action.mode} profile=${action.profile} model=${action.model} servers=${action.servers.join(",") || "none"} sha256:${action.sha256.slice(0, 12)}`;
     case "update-container":

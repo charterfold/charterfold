@@ -178,7 +178,7 @@ test("generates per-bot runtime dirs/Compose over SSH with secret-safe files and
     assert.equal(plan[1].kind, "update-container");
     if (plan[1].kind === "update-container") {
       assert.equal(plan[1].mode, "create");
-      assert.equal(plan[1].changes.length, 6);
+      assert.equal(plan[1].changes.length, 7);
     }
     assert.equal(JSON.stringify(plan).includes(fixture.canary), false);
     assert.deepEqual(adapter.plan(fold, await adapter.inspect()), plan);
