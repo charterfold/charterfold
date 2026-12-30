@@ -22,8 +22,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     CHARTERFOLD_GH_TOKEN_FILE=/run/secrets/github_token \
     CHARTERFOLD_GIT_TOKEN_FILE=/run/secrets/github_token
 
-# Common working tools only. Optional capabilities (GitHub CLI, scraping
-# libraries, Python tooling, document tools, skills) are installed by profiles.
+# Common working tools only. Optional capabilities (GitHub CLI, Python tooling,
+# document tools, skills) are installed by profiles.
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \

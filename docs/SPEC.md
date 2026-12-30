@@ -432,15 +432,15 @@ Pinned bot runtime base recipes and thin per-bot derivations live under
   release, pinned Node and agent CLI, common CLI tools, `procps`, generic
   secret-free wrappers/entrypoint, declared volumes and non-root `node` user.
   Optional capabilities are opt-in tool profiles: `github-cli` (pinned GitHub
-  CLI + secret-free wrapper), `scraping` (headless-browser libraries),
-  `document-tools`, `python-tools`, and `skills`. A bot without `github-cli`
-  gets no `gh`, and a bot without `scraping` gets no browser libraries. Sample
+  CLI + secret-free wrapper), `document-tools`, `python-tools`, and `skills`.
+  A bot without `github-cli` gets no `gh`. Browser libraries are not a built-in
+  capability; scraping is provided by an MCP preset such as `scrapling`. Sample
   pins and `example.invalid` URLs are fictional placeholders to replace with
   the operator's verified release pins.
 - `Dockerfile.bot` is a thin per-bot derivation that copies only the credential
   wrappers and entrypoint on top of an already-built base image; it installs
   nothing and embeds no credentials.
-- Optional tool profiles (`github-cli`, `scraping`, `document-tools`,
+- Optional tool profiles (`github-cli`, `document-tools`,
   `python-tools`, `skills`) are selected at base build time with
   `TOOL_PROFILES` (or mapped from `runtime.image.override.tools`) without
   duplicating the base image. `skills` creates a mountpoint for read-only

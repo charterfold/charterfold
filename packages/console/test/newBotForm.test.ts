@@ -71,8 +71,8 @@ test("runtime capability toggle builds the tool profile override", () => {
     hasSharedModel: true,
     sharedModel: "provider/example-model",
   });
-  const withScraping = { ...blank, toolProfiles: toggleCapability(blank.toolProfiles, "scraping") };
-  assert.equal(withScraping.toolProfiles, "scraping");
-  const payload = draftToPayload(withScraping);
-  assert.deepEqual(payload.runtime.image?.override?.tools, ["scraping"]);
+  const withDocs = { ...blank, toolProfiles: toggleCapability(blank.toolProfiles, "document-tools") };
+  assert.equal(withDocs.toolProfiles, "document-tools");
+  const payload = draftToPayload(withDocs);
+  assert.deepEqual(payload.runtime.image?.override?.tools, ["document-tools"]);
 });

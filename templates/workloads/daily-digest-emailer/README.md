@@ -1,8 +1,7 @@
 # daily-digest-emailer
 
 No-forge scheduled bot that assembles and emails a daily digest. It has no
-repository or git identity and does not install the GitHub CLI or scraping
-libraries.
+repository or git identity and does not install the GitHub CLI.
 
 Scaffold it with:
 

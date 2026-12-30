@@ -447,9 +447,25 @@ export default function App() {
     return () => window.removeEventListener("charterfold-unauthorized", onUnauthorized);
   }, []);
 
+  const refreshLibrary = useCallback(async () => {
+    try {
+      const [capabilitiesData, presetsData] = await Promise.all([
+        getJson<{ ok: boolean; capabilities: CapabilityRow[] }>("/api/capabilities").catch(
+          () => null,
+        ),
+        getJson<{ ok: boolean; presets: McpPresetRow[] }>("/api/mcp-presets").catch(() => null),
+      ]);
+      if (capabilitiesData?.ok) setCapabilities(capabilitiesData.capabilities);
+      if (presetsData?.ok) setMcpPresets(presetsData.presets);
+    } catch {
+      // Library metadata is independent; a failed refresh leaves the last known list.
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
+    void refreshLibrary();
     try {
       const [healthData, foldData] = await Promise.all([
         getJson<HealthResponse>("/api/health").catch(() => null),
@@ -478,8 +494,6 @@ export default function App() {
           secretData,
           catalogData,
           templatesData,
-          capabilitiesData,
-          presetsData,
         ] = await Promise.all([
           getJson<PlanResponse>("/api/plan"),
           getJson<PromptsResponse>("/api/prompts"),
@@ -489,10 +503,6 @@ export default function App() {
           getJson<{ ok: boolean; templates: WorkloadTemplateView[] }>("/api/templates").catch(
             () => null,
           ),
-          getJson<{ ok: boolean; capabilities: CapabilityRow[] }>("/api/capabilities").catch(
-            () => null,
-          ),
-          getJson<{ ok: boolean; presets: McpPresetRow[] }>("/api/mcp-presets").catch(() => null),
         ]);
         setPlan(planData);
         setPrompts(promptData);
@@ -500,8 +510,6 @@ export default function App() {
         setSecrets(secretData);
         setCatalog(catalogData);
         setTemplates(templatesData?.templates ?? []);
-        setCapabilities(capabilitiesData?.capabilities ?? []);
-        setMcpPresets(presetsData?.presets ?? []);
       } else {
         setPlan(null);
         setPrompts(null);
@@ -1055,7 +1063,9 @@ export default function App() {
             <LibraryPage
               capabilities={capabilities}
               presets={mcpPresets}
-              onReload={loadAll}
+              onReload={async () => {
+                await Promise.all([loadAll(), refreshLibrary()]);
+              }}
             />
           )}
 

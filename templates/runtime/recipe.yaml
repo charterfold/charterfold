@@ -36,8 +36,6 @@ toolProfiles:
   available:
     - name: github-cli
       description: Pinned GitHub CLI and secret-free gh wrapper (opt-in)
-    - name: scraping
-      description: Headless-browser/scraping runtime libraries (opt-in)
     - name: document-tools
       description: Document conversion tools (pandoc, poppler-utils)
     - name: python-tools

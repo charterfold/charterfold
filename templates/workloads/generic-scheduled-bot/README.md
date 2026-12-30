@@ -1,7 +1,7 @@
 # generic-scheduled-bot
 
-Blank workload-neutral scheduled bot: no repo, no forge, no GitHub tooling, no
-scraping libraries, and no MCP servers.
+Blank workload-neutral scheduled bot: no repo, no forge, no GitHub tooling,
+and no MCP servers.
 
 Scaffold it with:
 

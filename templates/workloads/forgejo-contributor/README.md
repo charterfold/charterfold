@@ -1,7 +1,7 @@
 # forgejo-contributor
 
 Forgejo-attached contributor bot that triages issues on a schedule without the
-GitHub CLI or scraping libraries.
+GitHub CLI.
 
 Scaffold it with:
 

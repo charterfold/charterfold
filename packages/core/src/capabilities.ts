@@ -24,7 +24,6 @@ export interface BuiltinCapability {
 
 export const BUILTIN_CAPABILITIES: BuiltinCapability[] = [
   { name: "github-cli", description: "Pinned GitHub CLI and secret-free gh wrapper", builtin: true },
-  { name: "scraping", description: "Headless-browser/scraping runtime libraries", builtin: true },
   { name: "document-tools", description: "Document conversion tools (pandoc, poppler-utils)", builtin: true },
   { name: "python-tools", description: "Python 3 and pinned Python libraries in /opt/charterfold/venv", builtin: true },
   { name: "skills", description: "Read-only skills mountpoint", builtin: true },

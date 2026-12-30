@@ -27,7 +27,7 @@ IFS=$OLD_IFS
 for profile in "$@"; do
   [ -n "$profile" ] || continue
   case "$profile" in
-    github-cli|scraping|document-tools|python-tools|skills) ;;
+    github-cli|document-tools|python-tools|skills) ;;
     *)
       echo "unknown tool profile: $profile" >&2
       exit 2
