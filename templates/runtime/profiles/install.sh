@@ -35,7 +35,7 @@ for profile in "$@"; do
       ;;
   esac
   case "$base" in
-    github-cli|git|node|curl|document-tools|python-tools|skills) ;;
+    github-cli|git|node|curl|playwright-cli|document-tools|python-tools|skills) ;;
     *)
       echo "unknown tool profile: $profile" >&2
       exit 2

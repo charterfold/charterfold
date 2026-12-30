@@ -92,6 +92,7 @@ build.
 - `git` — installs Git and wires the generic credential helper.
 - `node` — selects a Node.js major version (`node`, or `node@<major>`).
 - `curl` — installs the curl HTTP client.
+- `playwright-cli` — installs `@playwright/cli` and the Chromium runtime.
 - `document-tools` — installs `pandoc` and `poppler-utils`.
 - `python-tools` — installs Python 3, creates `/opt/charterfold/venv`, and
   installs the pinned requirements in `profiles/python-tools.requirements.txt`.

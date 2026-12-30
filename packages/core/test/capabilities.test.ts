@@ -38,6 +38,7 @@ test("capabilities catalog lists built-ins by default and validates custom entri
   assert.ok(builtinNames.includes("git"));
   assert.ok(builtinNames.includes("node"));
   assert.ok(builtinNames.includes("curl"));
+  assert.ok(builtinNames.includes("playwright-cli"));
   assert.equal(builtinNames.includes("scraping"), false);
   const node = listed.capabilities.find((entry) => entry.name === "node");
   assert.equal(node?.versioned, true);

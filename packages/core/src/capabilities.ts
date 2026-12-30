@@ -35,6 +35,7 @@ export const BUILTIN_CAPABILITIES: BuiltinCapability[] = [
     defaultVersion: "26",
   },
   { name: "curl", description: "HTTP client CLI", builtin: true },
+  { name: "playwright-cli", description: "Browser automation CLI with Chromium runtime", builtin: true },
   { name: "document-tools", description: "Document conversion tools (pandoc, poppler-utils)", builtin: true },
   { name: "python-tools", description: "Python 3 and pinned Python libraries in /opt/charterfold/venv", builtin: true },
   { name: "skills", description: "Read-only skills mountpoint", builtin: true },

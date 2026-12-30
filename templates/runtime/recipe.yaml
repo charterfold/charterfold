@@ -42,6 +42,8 @@ toolProfiles:
       description: Node.js runtime with a selectable major version (opt-in)
     - name: curl
       description: HTTP client CLI (opt-in)
+    - name: playwright-cli
+      description: Browser automation CLI with Chromium runtime (opt-in)
     - name: document-tools
       description: Document conversion tools (pandoc, poppler-utils)
     - name: python-tools

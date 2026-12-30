@@ -433,7 +433,8 @@ Pinned bot runtime base recipes and thin per-bot derivations live under
   secret-free wrappers/entrypoint, declared volumes and non-root `node` user.
   Optional capabilities are opt-in tool profiles: `github-cli` (pinned GitHub
   CLI + secret-free wrapper), `git`, `node` (with `node@<major>` version
-  selection), `curl`, `document-tools`, `python-tools`, and `skills`. A bot
+  selection), `curl`, `playwright-cli`, `document-tools`, `python-tools`, and
+  `skills`. A bot
   without `github-cli` gets no `gh`. Browser libraries are not a built-in
   capability; scraping is provided by an MCP preset such as `scrapling`. Sample
   pins and `example.invalid` URLs are fictional placeholders to replace with
@@ -442,7 +443,8 @@ Pinned bot runtime base recipes and thin per-bot derivations live under
   wrappers and entrypoint on top of an already-built base image; it installs
   nothing and embeds no credentials.
 - Optional tool profiles (`github-cli`, `git`, `node`, `curl`,
-  `document-tools`, `python-tools`, `skills`) are selected at base build time
+  `playwright-cli`, `document-tools`, `python-tools`, `skills`) are selected at
+  base build time
   with
   `TOOL_PROFILES` (or mapped from `runtime.image.override.tools`) without
   duplicating the base image. `skills` creates a mountpoint for read-only
