@@ -1552,5 +1552,4 @@ and not lost in PR prose:
 - [#14](https://github.com/charterfold/charterfold/issues/14) — prompt evaluation and smoke-run harness
 - [#16](https://github.com/charterfold/charterfold/issues/16) — browser-level console UI tests and screenshots
 - [#46](https://github.com/charterfold/charterfold/issues/46) — npm bootstrap/trust and GHCR visibility for `@charterfold/mcp`
-- [#59](https://github.com/charterfold/charterfold/issues/59) — re-export brand banner and social card with "fold" copy (Penpot)
 
