@@ -1,3 +1,5 @@
+import { MODEL_CREDENTIAL_ENV, defaultModelKeyName } from "./aiProvider.ts";
+
 export type SecretUsage = "none" | "env" | "wrapper" | "ssh";
 
 export interface SecretDraft {
@@ -301,7 +303,59 @@ export function emptyNewBotDraft(options: {
 }
 
 function defaultSecretName(name: string): string {
-  return `${name.trim() || "bot"}-model-key`;
+  return defaultModelKeyName(name);
+}
+
+export function isModelCredentialDraftSecret(
+  secret: Pick<SecretDraft, "usage" | "envName">,
+): boolean {
+  return secret.usage === "env" && secret.envName.trim() === MODEL_CREDENTIAL_ENV;
+}
+
+export function modelCredentialIndex(draft: Pick<NewBotDraft, "secrets">): number {
+  return draft.secrets.findIndex((secret) => isModelCredentialDraftSecret(secret));
+}
+
+export function modelCredentialDraft(draft: NewBotDraft): SecretDraft | null {
+  const index = modelCredentialIndex(draft);
+  return index >= 0 ? draft.secrets[index] : null;
+}
+
+export function modelCredentialDisplayName(draft: NewBotDraft): string {
+  const credential = modelCredentialDraft(draft);
+  return credential?.name.trim() || defaultModelKeyName(draft.name);
+}
+
+export function setModelCredentialValue(draft: NewBotDraft, value: string): NewBotDraft {
+  const index = modelCredentialIndex(draft);
+  if (index >= 0) {
+    return {
+      ...draft,
+      secrets: draft.secrets.map((secret, i) => (i === index ? { ...secret, value } : secret)),
+    };
+  }
+  return {
+    ...draft,
+    secrets: [
+      {
+        name: defaultModelKeyName(draft.name),
+        value,
+        usage: "env",
+        envName: MODEL_CREDENTIAL_ENV,
+        wrapperKind: "git",
+      },
+      ...draft.secrets,
+    ],
+  };
+}
+
+export function otherSecretEntries(
+  draft: Pick<NewBotDraft, "secrets">,
+): Array<{ secret: SecretDraft; index: number }> {
+  const credential = modelCredentialIndex(draft);
+  return draft.secrets
+    .map((secret, index) => ({ secret, index }))
+    .filter(({ index }) => index !== credential);
 }
 
 export function syncDefaultsForName(draft: NewBotDraft, previousName: string): NewBotDraft {

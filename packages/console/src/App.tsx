@@ -2319,6 +2319,7 @@ export default function App() {
             skills={skills}
             modelIds={automationModelIds}
             effortIds={automationEffortIds}
+            sharedModel={fold?.sharedModel ?? null}
             onClose={() => {
               setConfigBotName(null);
               void loadAll();

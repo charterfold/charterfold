@@ -1,4 +1,10 @@
 import { useEffect, useState } from "react";
+import {
+  MODEL_CREDENTIAL_ENV,
+  defaultModelKeyName,
+  modelCredentialBinding,
+  modelCredentialSecretName,
+} from "./aiProvider.ts";
 import { apiFetch } from "./api.ts";
 import { defaultImageRecipe } from "./botConfigForm.ts";
 import type { CapabilityRow, McpPresetRow, SkillRow } from "./LibraryPage.tsx";
@@ -65,11 +71,12 @@ interface BotConfigEditorProps {
   skills: SkillRow[];
   modelIds: string[];
   effortIds: string[];
+  sharedModel?: string | null;
   onClose: () => void;
   onSaved: () => Promise<void> | void;
 }
 
-type Section = "identity" | "runtime" | "mcp" | "keys" | "skills" | "model";
+type Section = "aiProvider" | "identity" | "runtime" | "mcp" | "keys" | "skills";
 
 interface McpModalState {
   originalName: string | null;
@@ -86,6 +93,12 @@ interface KeyModalState {
   usage: "none" | "env" | "wrapper" | "ssh";
   envName: string;
   wrapperKind: "gh" | "git" | "gh-git";
+}
+
+interface CredentialModalState {
+  originalName: string | null;
+  name: string;
+  value: string;
 }
 
 function capabilityBase(ref: string): string {
@@ -126,6 +139,7 @@ export default function BotConfigEditor({
   skills,
   modelIds,
   effortIds,
+  sharedModel = null,
   onClose,
   onSaved,
 }: BotConfigEditorProps) {
@@ -133,7 +147,7 @@ export default function BotConfigEditor({
   const [initialJson, setInitialJson] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [section, setSection] = useState<Section>("identity");
+  const [section, setSection] = useState<Section>("aiProvider");
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -143,6 +157,8 @@ export default function BotConfigEditor({
   const [secretValues, setSecretValues] = useState<Array<{ name: string; value: string }>>([]);
   const [mcpModal, setMcpModal] = useState<McpModalState | null>(null);
   const [keyModal, setKeyModal] = useState<KeyModalState | null>(null);
+  const [credentialModal, setCredentialModal] = useState<CredentialModalState | null>(null);
+  const [removeCredentialOpen, setRemoveCredentialOpen] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -185,6 +201,16 @@ export default function BotConfigEditor({
     ? JSON.stringify({ metadata: config.metadata, runtime: config.runtime, modelPolicy: config.modelPolicy, mcpServers: config.mcpServers, skills: config.skills })
     : "";
   const dirty = config !== null && (currentJson !== initialJson || secretValues.length > 0);
+  const credentialName =
+    config === null ? null : modelCredentialSecretName(config.runtime);
+  const credentialPending =
+    credentialName !== null && secretValues.some((entry) => entry.name === credentialName);
+  const validationErrors: string[] =
+    config !== null &&
+    config.modelPolicy !== "shared" &&
+    config.modelPolicy.model.trim() === ""
+      ? ["Choose an explicit model or use the shared model policy."]
+      : [];
 
   function updateConfig(mutator: (current: EditableConfig) => EditableConfig) {
     setConfig((current) => (current === null ? current : mutator(current)));
@@ -390,6 +416,77 @@ export default function BotConfigEditor({
     setModalError(null);
   }
 
+  function openCredentialModal(existingName: string | null) {
+    setModalError(null);
+    setCredentialModal({
+      originalName: existingName,
+      name: existingName ?? defaultModelKeyName(botName),
+      value: "",
+    });
+  }
+
+  function saveCredentialModal() {
+    if (credentialModal === null || config === null) return;
+    const name = (credentialModal.originalName ?? credentialModal.name).trim();
+    if (!/^[a-z0-9][a-z0-9._-]*$/.test(name)) {
+      setModalError("Credential name must be a lowercase identifier.");
+      return;
+    }
+    if (credentialModal.originalName === null) {
+      const existingModelCredential = modelCredentialSecretName(config.runtime);
+      if ((config.runtime.secrets ?? []).includes(name) && existingModelCredential !== name) {
+        setModalError(`Key "${name}" already exists; choose another name or rotate it in Keys.`);
+        return;
+      }
+    }
+    if (credentialModal.value === "") {
+      setModalError("A credential value is required to add or rotate it.");
+      return;
+    }
+    const originalName = credentialModal.originalName;
+    updateConfig((current) => {
+      const currentSecrets = current.runtime.secrets ?? [];
+      const nextSecrets = currentSecrets.includes(name)
+        ? currentSecrets
+        : [...currentSecrets, name];
+      const nextBindings = (current.runtime.secretBindings ?? []).filter(
+        (entry) => entry.secret !== name && entry.secret !== originalName,
+      );
+      nextBindings.push(modelCredentialBinding(name));
+      return {
+        ...current,
+        runtime: { ...current.runtime, secrets: nextSecrets, secretBindings: nextBindings },
+      };
+    });
+    setSecretValues((current) => [
+      ...current.filter((entry) => entry.name !== name && entry.name !== originalName),
+      { name, value: credentialModal.value },
+    ]);
+    setCredentialModal(null);
+    setModalError(null);
+  }
+
+  function removeModelCredential() {
+    if (config === null) return;
+    const name = modelCredentialSecretName(config.runtime);
+    if (name === null) {
+      setRemoveCredentialOpen(false);
+      return;
+    }
+    updateConfig((current) => ({
+      ...current,
+      runtime: {
+        ...current.runtime,
+        secrets: (current.runtime.secrets ?? []).filter((entry) => entry !== name),
+        secretBindings: (current.runtime.secretBindings ?? []).filter(
+          (entry) => entry.secret !== name,
+        ),
+      },
+    }));
+    setSecretValues((current) => current.filter((entry) => entry.name !== name));
+    setRemoveCredentialOpen(false);
+  }
+
   function skillAccess(name: string): "none" | "read-only" | "read-write" {
     return config?.skills.find((entry) => entry.name === name)?.access ?? "none";
   }
@@ -406,6 +503,10 @@ export default function BotConfigEditor({
 
   async function runPreview() {
     if (request === null) return;
+    if (validationErrors.length > 0) {
+      setError(validationErrors[0]);
+      return;
+    }
     setBusy(true);
     setError(null);
     setMessage(null);
@@ -468,12 +569,12 @@ export default function BotConfigEditor({
   }
 
   const sections: Array<[Section, string]> = [
+    ["aiProvider", "AI provider"],
     ["identity", "Identity"],
     ["runtime", "Runtime"],
     ["mcp", "MCP presets"],
     ["keys", "Keys"],
     ["skills", "Skills"],
-    ["model", "Model policy"],
   ];
 
   return (
@@ -523,6 +624,171 @@ export default function BotConfigEditor({
             <div className="bot-config-form">
               {error !== null && <div className="alert error" role="alert">{error}</div>}
               {message !== null && <p className="success small" role="status">{message}</p>}
+              {validationErrors.length > 0 && (
+                <div className="alert error" role="alert">
+                  {validationErrors.map((validationError, index) => (
+                    <p key={index}>{validationError}</p>
+                  ))}
+                </div>
+              )}
+
+              {section === "aiProvider" && (
+                <div className="bot-config-section">
+                  <h3>AI provider</h3>
+                  <p className="muted small">
+                    Model policy and the model credential for this bot. Credential values are
+                    write-only.
+                  </p>
+                  <div className="ai-provider-panel" role="group" aria-label="AI provider">
+                    <div className="ai-provider-grid">
+                      <label className="automation-field">
+                        <span className="field-label">Model policy</span>
+                        <select
+                          aria-label="Model policy mode"
+                          value={config.modelPolicy === "shared" ? "shared" : "explicit"}
+                          onChange={(event) =>
+                            updateConfig((current) => ({
+                              ...current,
+                              modelPolicy:
+                                event.target.value === "shared"
+                                  ? "shared"
+                                  : {
+                                      model: modelIds[0] ?? "",
+                                      ...(effortIds[0] ? { effort: effortIds[0] } : {}),
+                                    },
+                            }))
+                          }
+                        >
+                          <option value="shared">
+                            shared{sharedModel ? ` (${sharedModel})` : ""}
+                          </option>
+                          <option value="explicit">explicit exception</option>
+                        </select>
+                      </label>
+                      <label className="automation-field">
+                        <span className="field-label">Model</span>
+                        <input
+                          aria-label="Model"
+                          list="bot-config-models"
+                          placeholder="provider/model"
+                          disabled={config.modelPolicy === "shared"}
+                          value={
+                            config.modelPolicy === "shared"
+                              ? (sharedModel ?? "shared model")
+                              : config.modelPolicy.model
+                          }
+                          onChange={(event) =>
+                            updateConfig((current) => ({
+                              ...current,
+                              modelPolicy:
+                                current.modelPolicy === "shared"
+                                  ? { model: event.target.value }
+                                  : { ...current.modelPolicy, model: event.target.value },
+                            }))
+                          }
+                        />
+                        <datalist id="bot-config-models">
+                          {modelIds.map((id) => (
+                            <option key={id} value={id} />
+                          ))}
+                        </datalist>
+                      </label>
+                      {config.modelPolicy !== "shared" && (
+                        <label className="automation-field">
+                          <span className="field-label">Effort (optional)</span>
+                          <input
+                            aria-label="Effort"
+                            list="bot-config-efforts"
+                            placeholder="high"
+                            value={config.modelPolicy.effort ?? ""}
+                            onChange={(event) =>
+                              updateConfig((current) => ({
+                                ...current,
+                                modelPolicy:
+                                  current.modelPolicy === "shared"
+                                    ? "shared"
+                                    : {
+                                        model: current.modelPolicy.model,
+                                        ...(event.target.value.trim() !== ""
+                                          ? { effort: event.target.value.trim() }
+                                          : {}),
+                                      },
+                              }))
+                            }
+                          />
+                          <datalist id="bot-config-efforts">
+                            {effortIds.map((id) => (
+                              <option key={id} value={id} />
+                            ))}
+                          </datalist>
+                        </label>
+                      )}
+                    </div>
+                    <div className="automation-field">
+                      <span className="field-label">
+                        Model credential · {MODEL_CREDENTIAL_ENV}
+                      </span>
+                      {credentialName !== null ? (
+                        <>
+                          <div className="ai-provider-credential-row">
+                            <span>
+                              <strong>{credentialName}</strong>
+                              <span className="muted small">
+                                {" "}
+                                → {MODEL_CREDENTIAL_ENV} · value write-only
+                                {credentialPending ? " · pending write" : ""}
+                              </span>
+                            </span>
+                            <span className="ai-provider-actions">
+                              <span
+                                className={`pill ${credentialPending ? "ok-pill" : "moss-pill"}`}
+                              >
+                                {credentialPending ? "staged" : "present"}
+                              </span>
+                              <button
+                                type="button"
+                                className="link-btn"
+                                onClick={() => openCredentialModal(credentialName)}
+                              >
+                                Rotate…
+                              </button>
+                              <button
+                                type="button"
+                                className="link-btn danger"
+                                onClick={() => setRemoveCredentialOpen(true)}
+                              >
+                                Remove
+                              </button>
+                            </span>
+                          </div>
+                          <span className="muted small">
+                            Stored as a 0600 file under &lt;secretsDir&gt;/bots/{botName}/.
+                            Rotation is write-only; runtime stays until apply.
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <div className="ai-provider-credential-row">
+                            <span className="muted small">No model credential declared</span>
+                            <button
+                              type="button"
+                              className="link-btn"
+                              onClick={() => openCredentialModal(null)}
+                            >
+                              + Add credential
+                            </button>
+                          </div>
+                          <div className="ai-provider-warning" role="note">
+                            Adding writes {defaultModelKeyName(botName)} and binds{" "}
+                            {MODEL_CREDENTIAL_ENV} for this bot. Preview warns until the credential
+                            is present.
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {section === "identity" && (
                 <div className="bot-config-section">
@@ -686,47 +952,53 @@ export default function BotConfigEditor({
                       + Add key
                     </button>
                   </div>
-                  <p className="muted small">Values are write-only; existing keys can be rotated without showing the old value.</p>
-                  {(config.runtime.secrets ?? []).length === 0 && (
-                    <p className="muted small">No per-bot keys declared.</p>
+                  <p className="muted small">
+                    Other keys stay here — the model credential is configured under AI provider.
+                    Values are write-only; existing keys can be rotated without showing the old
+                    value.
+                  </p>
+                  {(config.runtime.secrets ?? []).filter((name) => name !== credentialName).length === 0 && (
+                    <p className="muted small">No other per-bot keys declared.</p>
                   )}
-                  {(config.runtime.secrets ?? []).map((name) => {
-                    const pending = secretValues.find((entry) => entry.name === name);
-                    const binding = (config.runtime.secretBindings ?? []).find((entry) => entry.secret === name);
-                    return (
-                      <div key={name} className="bot-config-row">
-                        <span>
-                          <strong>{name}</strong>
-                          <span className="muted small">
-                            {" "}
-                            · {binding ? `${String(binding.consumer)}${binding.envName ? ` (${String(binding.envName)})` : ""}` : "no binding"}
-                            {pending ? " · pending write" : ""}
+                  {(config.runtime.secrets ?? [])
+                    .filter((name) => name !== credentialName)
+                    .map((name) => {
+                      const pending = secretValues.find((entry) => entry.name === name);
+                      const binding = (config.runtime.secretBindings ?? []).find((entry) => entry.secret === name);
+                      return (
+                        <div key={name} className="bot-config-row">
+                          <span>
+                            <strong>{name}</strong>
+                            <span className="muted small">
+                              {" "}
+                              · {binding ? `${String(binding.consumer)}${binding.envName ? ` (${String(binding.envName)})` : ""}` : "no binding"}
+                              {pending ? " · pending write" : ""}
+                            </span>
                           </span>
-                        </span>
-                        <span className="library-actions">
-                          <button type="button" className="link-btn" onClick={() => openKeyModal(name)}>
-                            Rotate…
-                          </button>
-                          <button
-                            type="button"
-                            className="link-btn danger"
-                            onClick={() =>
-                              updateConfig((current) => ({
-                                ...current,
-                                runtime: {
-                                  ...current.runtime,
-                                  secrets: (current.runtime.secrets ?? []).filter((entry) => entry !== name),
-                                  secretBindings: (current.runtime.secretBindings ?? []).filter((entry) => entry.secret !== name),
-                                },
-                              }))
-                            }
-                          >
-                            Remove
-                          </button>
-                        </span>
-                      </div>
-                    );
-                  })}
+                          <span className="library-actions">
+                            <button type="button" className="link-btn" onClick={() => openKeyModal(name)}>
+                              Rotate…
+                            </button>
+                            <button
+                              type="button"
+                              className="link-btn danger"
+                              onClick={() =>
+                                updateConfig((current) => ({
+                                  ...current,
+                                  runtime: {
+                                    ...current.runtime,
+                                    secrets: (current.runtime.secrets ?? []).filter((entry) => entry !== name),
+                                    secretBindings: (current.runtime.secretBindings ?? []).filter((entry) => entry.secret !== name),
+                                  },
+                                }))
+                              }
+                            >
+                              Remove
+                            </button>
+                          </span>
+                        </div>
+                      );
+                    })}
                 </div>
               )}
 
@@ -763,81 +1035,6 @@ export default function BotConfigEditor({
                 </div>
               )}
 
-              {section === "model" && (
-                <div className="bot-config-section">
-                  <h3>Model policy</h3>
-                  <div className="library-editor-grid">
-                    <label className="automation-field">
-                      <span className="field-label">Mode</span>
-                      <select
-                        aria-label="Model policy mode"
-                        value={config.modelPolicy === "shared" ? "shared" : "explicit"}
-                        onChange={(event) =>
-                          updateConfig((current) => ({
-                            ...current,
-                            modelPolicy:
-                              event.target.value === "shared"
-                                ? "shared"
-                                : { model: modelIds[0] ?? "", ...(effortIds[0] ? { effort: effortIds[0] } : {}) },
-                          }))
-                        }
-                      >
-                        <option value="shared">shared</option>
-                        <option value="explicit">explicit exception</option>
-                      </select>
-                    </label>
-                    {config.modelPolicy !== "shared" && (
-                      <>
-                        <label className="automation-field">
-                          <span className="field-label">Model</span>
-                          <input
-                            aria-label="Model"
-                            list="bot-config-models"
-                            value={config.modelPolicy.model}
-                            onChange={(event) =>
-                              updateConfig((current) => ({
-                                ...current,
-                                modelPolicy:
-                                  current.modelPolicy === "shared"
-                                    ? { model: event.target.value }
-                                    : { ...current.modelPolicy, model: event.target.value },
-                              }))
-                            }
-                          />
-                          <datalist id="bot-config-models">
-                            {modelIds.map((id) => <option key={id} value={id} />)}
-                          </datalist>
-                        </label>
-                        <label className="automation-field">
-                          <span className="field-label">Effort</span>
-                          <input
-                            aria-label="Effort"
-                            list="bot-config-efforts"
-                            value={config.modelPolicy.effort ?? ""}
-                            onChange={(event) =>
-                              updateConfig((current) => ({
-                                ...current,
-                                modelPolicy:
-                                  current.modelPolicy === "shared"
-                                    ? "shared"
-                                    : {
-                                        model: current.modelPolicy.model,
-                                        ...(event.target.value.trim() !== ""
-                                          ? { effort: event.target.value.trim() }
-                                          : {}),
-                                      },
-                              }))
-                            }
-                          />
-                          <datalist id="bot-config-efforts">
-                            {effortIds.map((id) => <option key={id} value={id} />)}
-                          </datalist>
-                        </label>
-                      </>
-                    )}
-                  </div>
-                </div>
-              )}
             </div>
           </div>
         )}
@@ -895,7 +1092,12 @@ export default function BotConfigEditor({
                   <button type="button" className="btn ghost small" onClick={requestClose} disabled={busy}>
                     Cancel
                   </button>
-                  <button type="button" className="btn primary small" onClick={() => void runPreview()} disabled={busy || config === null}>
+                  <button
+                    type="button"
+                    className="btn primary small"
+                    onClick={() => void runPreview()}
+                    disabled={busy || config === null || validationErrors.length > 0}
+                  >
                     {busy ? "Preparing…" : "Review changes"}
                   </button>
                 </>
@@ -1029,7 +1231,7 @@ export default function BotConfigEditor({
                     <span className="field-label">Environment variable</span>
                     <input
                       aria-label="Environment variable name"
-                      placeholder="OPENROUTER_API_KEY"
+                      placeholder="API_TOKEN"
                       value={keyModal.envName}
                       onChange={(event) => setKeyModal({ ...keyModal, envName: event.target.value })}
                     />
@@ -1059,6 +1261,126 @@ export default function BotConfigEditor({
                   <button type="button" className="btn ghost small" onClick={() => setKeyModal(null)}>Cancel</button>
                   <button type="button" className="btn primary small" onClick={saveKeyModal}>Save key</button>
                 </div>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {credentialModal !== null && (
+          <div className="automation-overlay" role="presentation">
+            <section className="automation-modal skills-modal" role="dialog" aria-modal="true">
+              <div className="automation-modal-head">
+                <div>
+                  <span className="eyebrow">AI provider credential · {botName}</span>
+                  <h2>
+                    {credentialModal.originalName ? "Rotate model credential" : "Add model credential"}
+                  </h2>
+                  <span className="muted small">Values are write-only and never shown again.</span>
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Close credential modal"
+                  onClick={() => setCredentialModal(null)}
+                >
+                  ×
+                </button>
+              </div>
+              <div className="library-editor">
+                <label className="automation-field">
+                  <span className="field-label">Secret</span>
+                  <input
+                    aria-label="Credential secret name"
+                    value={credentialModal.name}
+                    disabled={credentialModal.originalName !== null}
+                    onChange={(event) =>
+                      setCredentialModal({ ...credentialModal, name: event.target.value })
+                    }
+                  />
+                </label>
+                <label className="automation-field">
+                  <span className="field-label">Binding</span>
+                  <input
+                    aria-label="Credential binding"
+                    value={`env-at-startup · ${MODEL_CREDENTIAL_ENV}`}
+                    readOnly
+                    disabled
+                  />
+                </label>
+                <label className="automation-field">
+                  <span className="field-label">New value</span>
+                  <input
+                    aria-label="Model credential value"
+                    type="password"
+                    autoComplete="new-password"
+                    value={credentialModal.value}
+                    onChange={(event) =>
+                      setCredentialModal({ ...credentialModal, value: event.target.value })
+                    }
+                  />
+                  <span className="muted small">
+                    Written as a 0600 file under &lt;secretsDir&gt;/bots/{botName}/. Never backed up
+                    or logged.
+                  </span>
+                </label>
+                <p className="muted small">
+                  Rotation updates the desired secret source and plan emits write-secret update.
+                  Existing runtime stays until apply.
+                </p>
+                {modalError !== null && (
+                  <div className="alert error" role="alert">
+                    {modalError}
+                  </div>
+                )}
+                <div className="automation-actions">
+                  <button
+                    type="button"
+                    className="btn ghost small"
+                    onClick={() => setCredentialModal(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary small"
+                    onClick={saveCredentialModal}
+                  >
+                    Save key
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {removeCredentialOpen && credentialName !== null && (
+          <div className="automation-overlay" role="presentation">
+            <section className="automation-modal skills-modal" role="dialog" aria-modal="true">
+              <div className="automation-modal-head">
+                <div>
+                  <span className="eyebrow danger-eyebrow">Confirm · AI provider credential</span>
+                  <h2>Remove model credential?</h2>
+                  <span className="muted small">
+                    The bot keeps its model policy but has no {MODEL_CREDENTIAL_ENV} binding.
+                    Other keys are unchanged. You can add the credential again later.
+                  </span>
+                </div>
+              </div>
+              <div className="automation-actions">
+                <button
+                  type="button"
+                  className="btn ghost small"
+                  onClick={() => setRemoveCredentialOpen(false)}
+                >
+                  Keep credential
+                </button>
+                <button
+                  type="button"
+                  className="btn primary small danger-btn"
+                  onClick={removeModelCredential}
+                >
+                  Remove credential
+                </button>
               </div>
             </section>
           </div>

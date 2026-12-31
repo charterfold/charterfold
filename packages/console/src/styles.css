@@ -2939,6 +2939,61 @@ p {
   background: var(--surface-2, rgba(127, 127, 127, 0.04));
 }
 
+.ai-provider-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid #8a6528;
+  border-radius: 10px;
+  background: #f7f3e9;
+}
+
+.ai-provider-panel p {
+  margin: 2px 0 0;
+}
+
+.ai-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ai-provider-panel .automation-field input:disabled {
+  background: #f7f3e9;
+  color: var(--text-2);
+}
+
+.ai-provider-credential-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fffdf7;
+  font-size: 11px;
+}
+
+.ai-provider-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ai-provider-warning {
+  padding: 8px 12px;
+  border: 1px solid #e6c98e;
+  border-radius: 8px;
+  background: #fbf0dc;
+  color: #7a5418;
+  font-size: 11px;
+}
+
 .new-bot-keys-head {
   display: flex;
   align-items: flex-start;
@@ -3656,6 +3711,7 @@ p {
 
   .automation-grid,
   .automation-summary,
+  .ai-provider-grid,
   .restart-confirm-info {
     grid-template-columns: 1fr;
   }

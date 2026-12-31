@@ -804,7 +804,12 @@ and MCP server:
 - New bots default in the console to their own container (`<name>-orca`),
   non-root `node` user, own persistent `~/.orca` data directory, private
   loopback/LAN reachability without public exposure, and per-bot key rows
-  (model key env-at-startup, GitHub token wrapper). Applying the new bot to a
+  (model key env-at-startup, GitHub token wrapper). The console **New bot**
+  dialog surfaces the AI provider as a top-level panel (after the template
+  picker): model policy (shared or explicit exception), model/effort, and a
+  write-only model credential for `OPENROUTER_API_KEY` that maps to the
+  `<bot>-model-key` env-at-startup secret binding; the generic per-bot keys
+  list shows only other keys. Applying the new bot to a
   runtime stays the existing explicit confirm-gated `apply`; owner-only Orca UI
   steps (bot card, home chat, avatar) and inventory/console registration remain
   owner actions. Shared-secret creation/rotation and job creation in the same
@@ -857,10 +862,11 @@ The console adds a top-level **Library** page for shared provisioning resources:
   `charterfold_mcp_presets_save` alongside the capability catalog tools.
 
 The console adds a **New bot** dialog from the fleet view with template picker,
-optional forge/repo/identity fields, charter, runtime/reachability/container
-fields, opt-in capability checkboxes, per-bot key rows, optional per-bot MCP
-server rows, model policy, and a review step showing the spec/charter diffs and
-secret source plan before confirming.
+top-level AI provider panel (model policy, model/effort, write-only model
+credential for `OPENROUTER_API_KEY`), optional forge/repo/identity fields,
+charter, runtime/reachability/container fields, opt-in capability checkboxes,
+other per-bot key rows, optional per-bot MCP server rows, and a review step
+showing the spec/charter diffs and secret source plan before confirming.
 
 ### Bot config editing
 
@@ -891,11 +897,16 @@ confirm-gated `POST /api/bot/config`, and MCP
   backups or history. Capability toggles preserve an existing
   `runtime.image.recipe` and default to `orca-runtime` for Orca bots without a
   recipe.
-- The console Edit config modal includes identity/runtime/capability/MCP/key/
-  skill/model sections, review diff step, add MCP override and add/rotate key
-  modals, validation errors, unsaved-changes confirmation, loading/saving,
+- The console Edit config modal includes **AI provider** as the first section
+  (model policy, model/effort, and the model credential with present/staged
+  status; write-only rotate and add-credential modals plus a confirm-gated
+  remove), followed by identity/runtime/capability/MCP/other-keys/skills
+  sections, review diff step, add MCP override and add/rotate key modals,
+  validation errors, unsaved-changes confirmation, loading/saving,
   error/success states, and applies only after explicit save (runtime apply
-  stays explicit).
+  stays explicit). The model credential is the per-bot secret whose
+  env-at-startup binding targets `OPENROUTER_API_KEY`; it is not duplicated in
+  the **Keys** section, which keeps other keys.
 - The console bot detail panel (desktop and mobile) includes a confirm-gated
   **Restart container** action backed by `GET/POST /api/bot/restart`. It warns
   that running jobs and active sessions may be interrupted, desired state stays

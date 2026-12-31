@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { MODEL_CREDENTIAL_ENV } from "./aiProvider.ts";
 import { apiFetch } from "./api.ts";
 import DiffView from "./DiffView.tsx";
 import {
@@ -7,7 +8,11 @@ import {
   defaultCharterText,
   draftToPayload,
   isCapabilitySelected,
+  modelCredentialDisplayName,
+  modelCredentialDraft,
+  otherSecretEntries,
   setCapabilityVersion,
+  setModelCredentialValue,
   emptyNewBotDraft,
   syncDefaultsForName,
   toggleCapability,
@@ -189,6 +194,12 @@ export default function NewBotForm({
       ...current,
       secrets: current.secrets.map((secret, i) => (i === index ? { ...secret, ...patch } : secret)),
     }));
+    setPreview(null);
+    setErrors([]);
+  }
+
+  function updateModelCredentialValue(value: string) {
+    setDraft((current) => setModelCredentialValue(current, value));
     setPreview(null);
     setErrors([]);
   }
@@ -424,6 +435,86 @@ export default function NewBotForm({
                 </span>
               </label>
             )}
+
+            <div className="ai-provider-panel" role="group" aria-label="AI provider">
+              <div>
+                <span className="field-label">AI provider</span>
+                <p className="muted small">
+                  Choose which model the bot uses and the credential for that provider.
+                </p>
+              </div>
+              <div className="ai-provider-grid">
+                <label className="automation-field">
+                  <span className="field-label">Model policy</span>
+                  <select
+                    aria-label="Model policy"
+                    value={draft.modelMode}
+                    onChange={(event) =>
+                      update({ modelMode: event.target.value === "shared" ? "shared" : "explicit" })
+                    }
+                  >
+                    <option value="shared" disabled={!hasSharedModel}>
+                      shared{hasSharedModel ? ` (${sharedModel ?? "configured"})` : " (unavailable)"}
+                    </option>
+                    <option value="explicit">explicit exception</option>
+                  </select>
+                </label>
+                <label className="automation-field">
+                  <span className="field-label">Model</span>
+                  <input
+                    aria-label="Model"
+                    list="new-bot-model-options"
+                    placeholder="provider/model"
+                    disabled={draft.modelMode === "shared"}
+                    value={
+                      draft.modelMode === "shared"
+                        ? (sharedModel ?? "shared model")
+                        : draft.model
+                    }
+                    onChange={(event) => update({ model: event.target.value })}
+                  />
+                  <datalist id="new-bot-model-options">
+                    {modelIds.map((id) => (
+                      <option key={id} value={id} />
+                    ))}
+                  </datalist>
+                </label>
+                {draft.modelMode === "explicit" && (
+                  <label className="automation-field">
+                    <span className="field-label">Effort (optional)</span>
+                    <input
+                      aria-label="Effort"
+                      list="new-bot-effort-options"
+                      placeholder="high"
+                      value={draft.effort}
+                      onChange={(event) => update({ effort: event.target.value })}
+                    />
+                    <datalist id="new-bot-effort-options">
+                      {effortIds.map((id) => (
+                        <option key={id} value={id} />
+                      ))}
+                    </datalist>
+                  </label>
+                )}
+              </div>
+              <label className="automation-field">
+                <span className="field-label">
+                  Model credential · {MODEL_CREDENTIAL_ENV}
+                </span>
+                <input
+                  aria-label="Model credential"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="value (optional if staged later)"
+                  value={modelCredentialDraft(draft)?.value ?? ""}
+                  onChange={(event) => updateModelCredentialValue(event.target.value)}
+                />
+                <span className="muted small">
+                  Write-only; stored as {modelCredentialDisplayName(draft)} (0600) and mounted
+                  as {MODEL_CREDENTIAL_ENV}. Never shown again.
+                </span>
+              </label>
+            </div>
 
             <div className="automation-grid">
               <label className="automation-field">
@@ -757,81 +848,29 @@ export default function NewBotForm({
               </fieldset>
             )}
 
-            <div className="automation-grid">
-              <label className="automation-field">
-                <span className="field-label">Model policy</span>
-                <select
-                  aria-label="Model policy"
-                  value={draft.modelMode}
-                  onChange={(event) =>
-                    update({ modelMode: event.target.value === "shared" ? "shared" : "explicit" })
-                  }
-                >
-                  <option value="shared" disabled={!hasSharedModel}>
-                    shared{hasSharedModel ? ` (${sharedModel ?? "configured"})` : " (unavailable)"}
-                  </option>
-                  <option value="explicit">explicit exception</option>
-                </select>
-              </label>
-              {draft.modelMode === "explicit" && (
-                <>
-                  <label className="automation-field">
-                    <span className="field-label">Model</span>
-                    <input
-                      aria-label="Model"
-                      list="new-bot-model-options"
-                      placeholder="provider/model"
-                      value={draft.model}
-                      onChange={(event) => update({ model: event.target.value })}
-                    />
-                    <datalist id="new-bot-model-options">
-                      {modelIds.map((id) => (
-                        <option key={id} value={id} />
-                      ))}
-                    </datalist>
-                  </label>
-                  <label className="automation-field">
-                    <span className="field-label">Effort (optional)</span>
-                    <input
-                      aria-label="Effort"
-                      list="new-bot-effort-options"
-                      placeholder="high"
-                      value={draft.effort}
-                      onChange={(event) => update({ effort: event.target.value })}
-                    />
-                    <datalist id="new-bot-effort-options">
-                      {effortIds.map((id) => (
-                        <option key={id} value={id} />
-                      ))}
-                    </datalist>
-                  </label>
-                </>
-              )}
-            </div>
-
             <div className="new-bot-keys">
               <div className="new-bot-keys-head">
                 <div>
-                  <span className="field-label">Per-bot keys</span>
+                  <span className="field-label">Other per-bot keys</span>
                   <p className="muted small">
-                    Each bot gets its own key files (0600); values are written once and never shown
-                    again.
+                    Git wrapper, SSH deploy and other keys; the model credential is configured under
+                    AI provider above. Each key is its own 0600 file and values are never shown again.
                   </p>
                 </div>
                 <button className="btn ghost small" type="button" onClick={addSecret}>
                   Add key
                 </button>
               </div>
-              {draft.secrets.map((secret, index) => (
+              {otherSecretEntries(draft).map(({ secret, index }, rowIndex) => (
                 <div className="new-bot-key-row" key={index}>
                   <input
-                    aria-label={`Secret ${index + 1} name`}
-                    placeholder="examplebot-model-key"
+                    aria-label={`Secret ${rowIndex + 1} name`}
+                    placeholder="examplebot-token"
                     value={secret.name}
                     onChange={(event) => updateSecret(index, { name: event.target.value })}
                   />
                   <input
-                    aria-label={`Secret ${index + 1} value`}
+                    aria-label={`Secret ${rowIndex + 1} value`}
                     type="password"
                     autoComplete="new-password"
                     placeholder="value (optional if staged later)"
@@ -839,7 +878,7 @@ export default function NewBotForm({
                     onChange={(event) => updateSecret(index, { value: event.target.value })}
                   />
                   <select
-                    aria-label={`Secret ${index + 1} usage`}
+                    aria-label={`Secret ${rowIndex + 1} usage`}
                     value={secret.usage}
                     onChange={(event) =>
                       updateSecret(index, { usage: event.target.value as SecretUsage })
@@ -853,15 +892,15 @@ export default function NewBotForm({
                   </select>
                   {secret.usage === "env" && (
                     <input
-                      aria-label={`Secret ${index + 1} env name`}
-                      placeholder="OPENROUTER_API_KEY"
+                      aria-label={`Secret ${rowIndex + 1} env name`}
+                      placeholder="API_TOKEN"
                       value={secret.envName}
                       onChange={(event) => updateSecret(index, { envName: event.target.value })}
                     />
                   )}
                   {secret.usage === "wrapper" && (
                     <select
-                      aria-label={`Secret ${index + 1} wrapper kind`}
+                      aria-label={`Secret ${rowIndex + 1} wrapper kind`}
                       value={secret.wrapperKind}
                       onChange={(event) =>
                         updateSecret(index, {
@@ -877,13 +916,16 @@ export default function NewBotForm({
                   <button
                     className="btn ghost small"
                     type="button"
-                    aria-label={`Remove secret ${index + 1}`}
+                    aria-label={`Remove secret ${rowIndex + 1}`}
                     onClick={() => removeSecret(index)}
                   >
                     Remove
                   </button>
                 </div>
               ))}
+              {otherSecretEntries(draft).length === 0 && (
+                <p className="muted small">No other per-bot keys declared.</p>
+              )}
             </div>
 
             <div className="new-bot-keys">
@@ -990,6 +1032,15 @@ export default function NewBotForm({
                   {draft.modelMode === "shared"
                     ? `shared (${sharedModel ?? "configured"})`
                     : draft.model.trim()}
+                </strong>
+              </div>
+              <div>
+                <span className="field-label">Model credential</span>
+                <strong>
+                  {modelCredentialDisplayName(draft)} → {MODEL_CREDENTIAL_ENV} ·{" "}
+                  {(modelCredentialDraft(draft)?.value ?? "") !== ""
+                    ? "value staged"
+                    : "no value staged"}
                 </strong>
               </div>
               <div>
