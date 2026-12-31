@@ -210,7 +210,8 @@ export type HistoryAction =
   | "edit-capabilities"
   | "edit-mcp"
   | "edit-skills"
-  | "edit-config";
+  | "edit-config"
+  | "restart-container";
 export type JobMutationAction = "create" | "update" | "delete";
 
 export interface HistoryEntry {
@@ -235,6 +236,24 @@ export interface HistoryEntry {
   promptNewSha256?: string;
   files?: string[];
   secrets?: Array<{ name: string; sha256: string | null; written: boolean }>;
+  container?: string;
+  outcome?: string;
+}
+
+export interface RestartInfo {
+  bot: string;
+  adapter: string;
+  supported: boolean;
+  container?: string;
+  running?: boolean;
+  reason?: string;
+}
+
+export interface RestartResult {
+  bot: string;
+  adapter: string;
+  container: string;
+  restartedAt: string;
 }
 
 export interface RestoreResult {
@@ -339,4 +358,6 @@ export interface Adapter {
   verify(desired: Fold): Promise<DriftFinding[]>;
   readPrompt(bot: string, declared: string, lookup?: PromptLookup): Promise<string | null>;
   signals(): Promise<WatchSignals>;
+  restartInfo?(bot: string): Promise<RestartInfo>;
+  restartBot?(bot: string): Promise<RestartResult>;
 }

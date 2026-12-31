@@ -175,6 +175,7 @@ class FakeOrcaRunner implements CommandRunner {
   hostConfigPath: string;
   hostOrcaHome: string;
   hostSecretsDir: string;
+  restartError: string | null = null;
 
   constructor(base: string, options: { withContainer?: boolean } = {}) {
     const hostRoot = path.join(base, "host");
@@ -322,6 +323,10 @@ class FakeOrcaRunner implements CommandRunner {
           },
         ]),
       );
+    }
+    if (args[0] === "restart") {
+      if (this.restartError !== null) return this.fail(this.restartError);
+      return this.ok(`${args[1] ?? ""}\n`);
     }
     if (args[0] !== "exec") return this.fail(`unexpected command: ${args.join(" ")}`);
     let i = 1;
@@ -1019,6 +1024,71 @@ test("adopts a live-shaped Orca snapshot into a fold that plans as no-op without
         call.args.includes("remove"),
     );
     assert.deepEqual(mutating, []);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("reports restart availability and restarts the bot container with secret-free history", async () => {
+  const fixture = setup();
+  try {
+    const runner = new FakeOrcaRunner(fixture.base);
+    const adapter = new OrcaAdapter({
+      root: fixture.stateRoot,
+      runner,
+      actor: "tester",
+      clock: () => new Date("2026-12-30T20:00:00Z"),
+    });
+    const info = await adapter.restartInfo("examplebot");
+    assert.deepEqual(info, {
+      bot: "examplebot",
+      adapter: "orca",
+      supported: true,
+      container: CONTAINER,
+      running: true,
+    });
+    assert.equal(runner.calls.some((call) => call.args[0] === "restart"), false);
+
+    const result = await adapter.restartBot("examplebot");
+    assert.deepEqual(result, {
+      bot: "examplebot",
+      adapter: "orca",
+      container: CONTAINER,
+      restartedAt: "2026-12-30T20:00:00.000Z",
+    });
+    assert.equal(
+      runner.calls.some((call) => call.args[0] === "restart" && call.args[1] === CONTAINER),
+      true,
+    );
+    const history = adapter.listHistory();
+    assert.equal(history.length, 1);
+    assert.deepEqual(history[0], {
+      timestamp: "2026-12-30T20:00:00.000Z",
+      actor: "tester",
+      action: "restart-container",
+      changedBots: [],
+      actions: [],
+      backups: [],
+      bot: "examplebot",
+      container: CONTAINER,
+      outcome: "restarted",
+    });
+    assert.equal(JSON.stringify({ info, result, history }).includes(runner.canary), false);
+
+    runner.restartError = "daemon unavailable";
+    await assert.rejects(() => adapter.restartBot("examplebot"), /daemon unavailable/);
+    assert.equal(adapter.listHistory().length, 1);
+
+    const missing = await adapter.restartInfo("missingbot");
+    assert.equal(missing.supported, false);
+    assert.match(missing.reason ?? "", /not running or could not be found/);
+    await assert.rejects(() => adapter.restartBot("missingbot"), /not running or could not be found/);
+
+    runner.running = false;
+    const stopped = await adapter.restartInfo("examplebot");
+    assert.equal(stopped.supported, false);
+    assert.equal(stopped.running, false);
+    assert.match(stopped.reason ?? "", /not running/);
   } finally {
     fixture.cleanup();
   }

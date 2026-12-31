@@ -26,6 +26,8 @@ import type {
   RuntimeMountInfo,
   RuntimeSecret,
   RuntimeSnapshot,
+  RestartInfo,
+  RestartResult,
   WatchBotSignals,
   WatchContainerSignal,
   WatchSignals,
@@ -1895,6 +1897,77 @@ export class OrcaAdapter implements Adapter {
       }
     }
     return findings;
+  }
+
+  async restartInfo(botName: string): Promise<RestartInfo> {
+    let snapshot: RuntimeSnapshot;
+    try {
+      snapshot = await this.inspect();
+    } catch (error) {
+      return {
+        bot: botName,
+        adapter: this.id,
+        supported: false,
+        reason: `Cannot inspect containers: ${firstLine(errorMessage(error))}`,
+      };
+    }
+    const live = snapshot.bots.find((bot) => bot.name === botName);
+    if (live?.container === undefined) {
+      return {
+        bot: botName,
+        adapter: this.id,
+        supported: false,
+        reason: "Container is not running or could not be found; start it on the host first.",
+      };
+    }
+    if (!live.container.running) {
+      return {
+        bot: botName,
+        adapter: this.id,
+        supported: false,
+        container: live.container.name,
+        running: false,
+        reason: "Container is not running; start it on the host first.",
+      };
+    }
+    return {
+      bot: botName,
+      adapter: this.id,
+      supported: true,
+      container: live.container.name,
+      running: true,
+    };
+  }
+
+  async restartBot(botName: string): Promise<RestartResult> {
+    const info = await this.restartInfo(botName);
+    if (!info.supported || info.container === undefined) {
+      throw new PlanError(info.reason ?? `Restart is unavailable for bot "${botName}"`);
+    }
+    const result = await this.runner.run("docker", ["restart", info.container]);
+    if (result.exitCode !== 0) {
+      throw new PlanError(
+        `Cannot restart container "${info.container}": ${firstLine(result.stderr || result.stdout)}`,
+      );
+    }
+    const timestamp = this.clock().toISOString();
+    this.appendHistory({
+      timestamp,
+      actor: this.actor,
+      action: "restart-container",
+      changedBots: [],
+      actions: [],
+      backups: [],
+      bot: botName,
+      container: info.container,
+      outcome: "restarted",
+    });
+    return {
+      bot: botName,
+      adapter: this.id,
+      container: info.container,
+      restartedAt: timestamp,
+    };
   }
 
   async readPrompt(bot: string, declared: string, lookup?: PromptLookup): Promise<string | null> {

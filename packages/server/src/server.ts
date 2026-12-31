@@ -59,6 +59,8 @@ import type {
   JobPatch,
   ModelCatalogInfo,
   PromptSelector,
+  RestartInfo,
+  RestartResult,
   RestoreResult,
   RewriteApplyProposal,
   SkillDefinition,
@@ -664,6 +666,33 @@ function adapterRestore(
   return candidate.restoreBackup(bot, backup);
 }
 
+function adapterRestartInfo(adapter: Adapter, bot: string): Promise<RestartInfo> {
+  const candidate = adapter as Adapter & {
+    restartInfo?: (botName: string) => Promise<RestartInfo>;
+  };
+  if (typeof candidate.restartInfo !== "function") {
+    return Promise.resolve({
+      bot,
+      adapter: adapter.id,
+      supported: false,
+      reason: `Restart is unavailable for the ${adapter.id} adapter — no container to restart.`,
+    });
+  }
+  return candidate.restartInfo(bot);
+}
+
+function adapterRestart(adapter: Adapter, bot: string): Promise<RestartResult> {
+  const candidate = adapter as Adapter & {
+    restartBot?: (botName: string) => Promise<RestartResult>;
+  };
+  if (typeof candidate.restartBot !== "function") {
+    throw new PlanError(
+      `Restart is unavailable for the ${adapter.id} adapter — no container to restart.`,
+    );
+  }
+  return candidate.restartBot(bot);
+}
+
 async function serveConsole(
   req: IncomingMessage,
   res: ServerResponse,
@@ -1153,6 +1182,65 @@ async function handleRequest(
       ...(options.secretsDir !== undefined ? { secretsDir: options.secretsDir } : {}),
     });
     sendJson(res, 200, result);
+    return;
+  }
+
+  if (pathname === "/api/bot/restart") {
+    const fold = loadFold(options.foldRoot);
+    if (!fold.ok) {
+      sendJson(res, 400, {
+        ...foldPayload(fold),
+        ok: false,
+        error: "Fold validation failed",
+      });
+      return;
+    }
+    const adapter = createAdapterForFold(fold, options);
+    if (typeof adapter === "string") {
+      sendJson(res, 400, { ok: false, error: adapter });
+      return;
+    }
+    if (method === "GET") {
+      const bot = url.searchParams.get("bot");
+      if (bot === null || bot === "") throw new RequestError(400, "bot query parameter is required");
+      const foldBot = fold.bots.find((entry) => entry.name === bot);
+      if (foldBot === undefined) throw new RequestError(400, `Bot "${bot}" not found in fold`);
+      if (foldBot.spec.runtime.adapter !== adapter.id) {
+        throw new RequestError(
+          400,
+          `Bot "${bot}" uses adapter "${foldBot.spec.runtime.adapter}", not "${adapter.id}"`,
+        );
+      }
+      const info = await adapterRestartInfo(adapter, bot);
+      sendJson(res, 200, { ok: true, ...info });
+      return;
+    }
+    if (method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!isRecord(body) || body.confirm !== true) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Restarting a container requires explicit confirmation: send {"confirm": true}',
+      });
+      return;
+    }
+    if (typeof body.bot !== "string" || body.bot.length === 0) {
+      throw new RequestError(400, "bot is required");
+    }
+    const bot = body.bot;
+    const foldBot = fold.bots.find((entry) => entry.name === bot);
+    if (foldBot === undefined) throw new RequestError(400, `Bot "${bot}" not found in fold`);
+    if (foldBot.spec.runtime.adapter !== adapter.id) {
+      throw new RequestError(
+        400,
+        `Bot "${bot}" uses adapter "${foldBot.spec.runtime.adapter}", not "${adapter.id}"`,
+      );
+    }
+    const result = await adapterRestart(adapter, bot);
+    sendJson(res, 200, { ok: true, ...result });
     return;
   }
 

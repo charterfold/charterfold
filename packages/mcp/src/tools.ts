@@ -642,6 +642,21 @@ const MUTATION_TOOLS: ToolDefinition[] = [
     mutating: true,
   },
   {
+    name: "charterfold_bot_restart",
+    description:
+      "Restart a bot's live container in place. Requires confirm: true; records secret-free restart-container history. Desired state and secrets stay unchanged.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: BOT_PROPERTY,
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["bot", "confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
     name: "charterfold_provision_bot",
     description:
       "Create a new isolated bot's desired state, charter prompt and per-bot secret source files. Requires confirm: true; records provision history with paths and hashes only, never secret values.",
@@ -1241,6 +1256,8 @@ export async function executeTool(
       return backend.skillsSave(parseSkillsInput(args));
     case "charterfold_bot_config_update":
       return backend.botConfigUpdate(requiredString(args, "bot"), parseBotConfigInput(args));
+    case "charterfold_bot_restart":
+      return backend.botRestart(requiredString(args, "bot"));
     case "charterfold_provision_bot":
       return backend.provision(parseProvisionInput(args));
     case "charterfold_adopt": {

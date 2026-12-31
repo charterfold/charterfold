@@ -204,6 +204,7 @@ test("lists read-only tools by default and omits mutating tools until opt-in", a
     "charterfold_job_create",
     "charterfold_job_update",
     "charterfold_job_delete",
+    "charterfold_bot_restart",
   ]) {
     assert.equal(names.includes(mutation), false, `unexpected mutation tool ${mutation}`);
   }
@@ -218,6 +219,7 @@ test("lists read-only tools by default and omits mutating tools until opt-in", a
   ).map((tool) => tool.name);
   assert.ok(enabledNames.includes("charterfold_apply"));
   assert.ok(enabledNames.includes("charterfold_job_delete"));
+  assert.ok(enabledNames.includes("charterfold_bot_restart"));
 
   const unknown = await handleMcpMessage(
     { jsonrpc: "2.0", id: 4, method: "not/a/method" },
@@ -329,6 +331,40 @@ test("read-only tools inspect fixture metadata without leaking secret values", a
     const unknown = await callTool(context, 18, "charterfold_nope");
     assert.equal(unknown.isError, true);
     assert.match(unknown.text, /Unknown tool/);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("bot restart tool is opt-in, confirm-gated, and reports unsupported adapters clearly", async () => {
+  const fixture = makeFixture();
+  const disabled = localContext(fixture);
+  const enabled = localContext(fixture, { enableMutations: true });
+  try {
+    const disabledCall = await callTool(disabled, 1, "charterfold_bot_restart", {
+      bot: "examplebot",
+      confirm: true,
+    });
+    assert.equal(disabledCall.isError, true);
+    assert.match(disabledCall.text, /disabled by default/);
+    const unconfirmed = await callTool(enabled, 2, "charterfold_bot_restart", {
+      bot: "examplebot",
+    });
+    assert.equal(unconfirmed.isError, true);
+    assert.match(unconfirmed.text, /requires explicit confirmation/);
+    const unsupported = await callTool(enabled, 3, "charterfold_bot_restart", {
+      bot: "examplebot",
+      confirm: true,
+    });
+    assert.equal(unsupported.isError, true);
+    assert.match(unsupported.text, /Restart is unavailable for the local adapter/);
+    assert.equal(unsupported.text.includes(SECRET_VALUE), false);
+    const missing = await callTool(enabled, 4, "charterfold_bot_restart", {
+      bot: "missingbot",
+      confirm: true,
+    });
+    assert.equal(missing.isError, true);
+    assert.match(missing.text, /not found in fold/);
   } finally {
     fixture.cleanup();
   }
@@ -819,6 +855,12 @@ test("remote API mode proxies tools with bearer auth and redacts secrets", async
       (historyAfterRestore.data as { history: Array<Record<string, unknown>> }).history
     ).map((entry) => entry.action);
     assert.ok(historyActions.includes("restore"));
+    const remoteRestart = await callTool(authorized, 21, "charterfold_bot_restart", {
+      bot: "examplebot",
+      confirm: true,
+    });
+    assert.equal(remoteRestart.isError, true);
+    assert.match(remoteRestart.text, /Restart is unavailable for the local adapter/);
   } finally {
     await new Promise<void>((resolve) => apiServer.close(() => resolve()));
     fixture.cleanup();

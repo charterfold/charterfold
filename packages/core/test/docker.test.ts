@@ -507,3 +507,76 @@ shared:
     fixture.cleanup();
   }
 });
+
+test("restarts a deployed container and records secret-free restart history", async () => {
+  const fixture = setup();
+  try {
+    const runner = new FakeRunner();
+    const now = new Date("2026-12-30T20:00:00Z");
+    const adapter = new DockerAdapter({
+      id: "docker",
+      root: fixture.stateRoot,
+      secretsDir: fixture.secretsDir,
+      runner,
+      clock: () => now,
+      actor: "tester",
+    });
+    const undeployed = await adapter.restartInfo("examplebot");
+    assert.equal(undeployed.supported, false);
+    assert.match(undeployed.reason ?? "", /not deployed/);
+
+    const fold = loadFold(fixture.foldRoot);
+    assert.equal(fold.ok, true);
+    await adapter.apply(fold, adapter.plan(fold, await adapter.inspect()));
+    runner.calls = [];
+
+    const info = await adapter.restartInfo("examplebot");
+    assert.deepEqual(info, {
+      bot: "examplebot",
+      adapter: "docker",
+      supported: true,
+      container: "examplebot-runtime",
+      running: true,
+    });
+    const result = await adapter.restartBot("examplebot");
+    assert.deepEqual(result, {
+      bot: "examplebot",
+      adapter: "docker",
+      container: "examplebot-runtime",
+      restartedAt: "2026-12-30T20:00:00.000Z",
+    });
+    assert.deepEqual(runner.calls.map((call) => call.command), ["ssh"]);
+    assert.deepEqual(runner.calls[0].args, [
+      "worker-1",
+      "docker",
+      "restart",
+      "examplebot-runtime",
+    ]);
+    const history = adapter.listHistory();
+    assert.equal(history.length, 2);
+    const restartEntry = history[history.length - 1];
+    assert.equal(restartEntry.action, "restart-container");
+    assert.equal(restartEntry.container, "examplebot-runtime");
+    assert.equal(restartEntry.outcome, "restarted");
+    assert.equal(restartEntry.actor, "tester");
+    assert.equal(JSON.stringify({ info, result, history }).includes(fixture.canary), false);
+
+    const failing = new FakeRunner();
+    failing.failOn = "ssh";
+    const failingAdapter = new DockerAdapter({
+      root: fixture.stateRoot,
+      secretsDir: fixture.secretsDir,
+      runner: failing,
+    });
+    await assert.rejects(
+      () => failingAdapter.restartBot("examplebot"),
+      (error: unknown) =>
+        error instanceof PlanError &&
+        /Remote command failed/.test(error.message) &&
+        !error.message.includes(fixture.canary),
+    );
+    assert.equal(adapter.listHistory().length, 2);
+  } finally {
+    fixture.cleanup();
+  }
+});

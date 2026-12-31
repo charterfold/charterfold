@@ -118,6 +118,7 @@ class FakeOrcaRunner implements CommandRunner {
         ]),
       );
     }
+    if (args[0] === "restart") return this.ok(`${args[1] ?? ""}\n`);
     if (args[0] !== "exec") return this.fail(`unexpected command: ${args.join(" ")}`);
     let i = 1;
     if (args[i] === "-i") i++;
@@ -320,6 +321,48 @@ test("serves the Orca adapter through health, plan, apply, prompts, watch and se
       assert.equal(secrets.body.supported, false);
       assert.deepEqual(secrets.body.secrets, []);
 
+      const restartInfo = await request(handle.base, "/api/bot/restart?bot=examplebot");
+      assert.equal(restartInfo.status, 200, restartInfo.text);
+      assert.equal(restartInfo.body.ok, true);
+      assert.equal(restartInfo.body.supported, true);
+      assert.equal(restartInfo.body.container, CONTAINER);
+      assert.equal(restartInfo.body.running, true);
+      const restartUnknown = await request(
+        handle.base,
+        "/api/bot/restart?bot=missingbot",
+      );
+      assert.equal(restartUnknown.status, 400);
+      assert.match(String(restartUnknown.body.error), /not found in fold/);
+      const restartNoConfirm = await request(handle.base, "/api/bot/restart", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ bot: "examplebot" }),
+      });
+      assert.equal(restartNoConfirm.status, 400);
+      assert.match(String(restartNoConfirm.body.error), /explicit confirmation/);
+      const restart = await request(handle.base, "/api/bot/restart", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirm: true, bot: "examplebot" }),
+      });
+      assert.equal(restart.status, 200, restart.text);
+      assert.equal(restart.body.ok, true);
+      assert.equal(restart.body.bot, "examplebot");
+      assert.equal(restart.body.adapter, "orca");
+      assert.equal(restart.body.container, CONTAINER);
+      assert.equal(typeof restart.body.restartedAt, "string");
+      assert.equal(
+        runner.calls.some((args) => args[0] === "restart" && args[1] === CONTAINER),
+        true,
+      );
+      const historyAfterRestart = await request(handle.base, "/api/history");
+      const restartEntry = (
+        historyAfterRestart.body.history as Array<Record<string, unknown>>
+      ).find((entry) => entry.action === "restart-container");
+      assert.equal(restartEntry?.bot, "examplebot");
+      assert.equal(restartEntry?.container, CONTAINER);
+      assert.equal(restartEntry?.outcome, "restarted");
+
       const promptsBefore = await request(handle.base, "/api/prompts");
       assert.equal(promptsBefore.status, 200);
       assert.equal(
@@ -451,6 +494,8 @@ test("Orca API keeps health open, gates other routes with bearer token, and reje
       assert.equal(health.body.adapter, "orca");
       const noAuth = await request(handle.base, "/api/plan");
       assert.equal(noAuth.status, 401);
+      const noAuthRestart = await request(handle.base, "/api/bot/restart?bot=examplebot");
+      assert.equal(noAuthRestart.status, 401);
       const valid = await request(handle.base, "/api/plan", {
         headers: { authorization: `Bearer ${token}` },
       });

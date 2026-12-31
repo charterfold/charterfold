@@ -51,6 +51,7 @@ import type {
   OwnerAction,
   PlanAction,
   PromptDiff,
+  RestartResult,
   RestoreResult,
   RewriteApplyProposal,
   RewriteApplyResult,
@@ -79,6 +80,8 @@ Commands:
                                  Preview/confirm per-job desired-state CRUD
   adopt [fold]                   Preview/confirm adoption of a live runtime snapshot into a fold
   provision [fold]               Preview/confirm creating a new isolated bot, charter and keys
+  restart [fold] --bot <name> --confirm
+                                 Restart the bot's container in place (explicit)
   init [fold] --template <name>  Scaffold a workload template into a fold without overwriting
   history                        Show the local change history
   status [fold]                  Summarize liveness, model/key, run, and drift checks
@@ -89,7 +92,7 @@ Options:
   --adapter <id>                 Runtime adapter (default: inferred; local, docker, ssh)
   --state <dir>                  Local adapter state directory (or CHARTERFOLD_STATE_DIR)
   --secrets-dir <dir>            Source directory for local adapter secret files
-  --bot <name>                   Bot name for prompt diff/restore and jobs
+  --bot <name>                   Bot name for prompt diff/restore, jobs, and restart
   --job <name>                   Job name for jobs get/update/delete
   --schedule <cron>              Job cron schedule (create/update)
   --prompt <path>                Job prompt path (create/update)
@@ -113,7 +116,7 @@ Options:
   --max-tokens <n>               Max output tokens for prompt rewrite (optional)
   --stream                       Stream rewrite progress to stderr
   --preview                      Print a read-only preview/diff (jobs, adopt)
-  --confirm                      Explicitly confirm a jobs create/update/delete or adopt write
+  --confirm                      Explicitly confirm jobs create/update/delete, adopt write, or restart
   --override                     Allow adoption to overwrite differing fold files/owner resources
   --shared-model <model>         Shared model override for adoption when absent from snapshot
   --shared-effort <id>           Shared effort override for adoption (defaults to snapshot shared effort)
@@ -1453,6 +1456,73 @@ async function run(argv: string[]): Promise<number> {
       } else {
         process.stdout.write(
           `PROVISION ${result.bot} files=${result.files.join(",")} secretsWritten=${result.summary.secretsWritten}\n`,
+        );
+      }
+      return 0;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`charterfold: ${message}\n`);
+      return 2;
+    }
+  }
+
+  if (command === "restart") {
+    if (args.length > 1) {
+      process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
+      return 2;
+    }
+    if (values.bot === undefined || values.bot.trim() === "") {
+      process.stderr.write("charterfold: restart requires --bot <name>\n");
+      return 2;
+    }
+    if (!values.confirm) {
+      process.stderr.write("charterfold: restart requires --confirm to restart a container\n");
+      return 2;
+    }
+    const fold = loadFoldOrExit(args[0]);
+    if (typeof fold === "number") return fold;
+    if (!fold.ok) {
+      printValidation(fold, values.json);
+      return 1;
+    }
+    const botName = values.bot.trim();
+    const foldBot = fold.bots.find((entry) => entry.name === botName);
+    if (foldBot === undefined) {
+      process.stderr.write(`charterfold: bot "${botName}" not found in fold\n`);
+      return 2;
+    }
+    const adapter = createAdapter(values, fold);
+    if (typeof adapter === "string") {
+      process.stderr.write(`charterfold: ${adapter}\n`);
+      return 2;
+    }
+    const adapterError = unsupportedAdapterError(fold, adapter);
+    if (adapterError !== null) {
+      process.stderr.write(`charterfold: ${adapterError}\n`);
+      return 2;
+    }
+    if (foldBot.spec.runtime.adapter !== adapter.id) {
+      process.stderr.write(
+        `charterfold: bot "${botName}" uses adapter "${foldBot.spec.runtime.adapter}", not "${adapter.id}"\n`,
+      );
+      return 2;
+    }
+    const candidate = adapter as typeof adapter & {
+      restartBot?: (name: string) => Promise<RestartResult>;
+    };
+    if (typeof candidate.restartBot !== "function") {
+      process.stderr.write(
+        `charterfold: restart is not supported by the ${adapter.id} adapter (no container)\n`,
+      );
+      return 2;
+    }
+    try {
+      const result = await candidate.restartBot(botName);
+      if (values.json) {
+        process.stdout.write(`${JSON.stringify({ ok: true, ...result }, null, 2)}\n`);
+      } else {
+        process.stdout.write(
+          `RESTARTED ${result.bot} container=${result.container} at=${result.restartedAt}\n`,
         );
       }
       return 0;

@@ -55,6 +55,7 @@ import type {
   PromptDiff,
   PromptSelector,
   ProvisionBotInput,
+  RestartResult,
   RestoreResult,
   RewriteApplyProposal,
   RewriteProvider,
@@ -123,6 +124,7 @@ export interface CharterfoldBackend {
   botConfigGet(bot: string): Promise<unknown>;
   botConfigPreview(bot: string, request: BotConfigUpdateRequest): Promise<unknown>;
   botConfigUpdate(bot: string, request: BotConfigUpdateRequest): Promise<unknown>;
+  botRestart(bot: string): Promise<unknown>;
   provisionPreview(input: ProvisionBotInput): Promise<unknown>;
   provision(input: ProvisionBotInput): Promise<unknown>;
   apply(): Promise<unknown>;
@@ -650,6 +652,28 @@ export class LocalBackend implements CharterfoldBackend {
     });
   }
 
+  async botRestart(botName: string): Promise<unknown> {
+    const fold = this.validFold();
+    const foldBot = fold.bots.find((entry) => entry.name === botName);
+    if (foldBot === undefined) throw new PlanError(`Bot "${botName}" not found in fold`);
+    const adapter = this.adapterFor(fold);
+    if (foldBot.spec.runtime.adapter !== adapter.id) {
+      throw new PlanError(
+        `Bot "${botName}" uses adapter "${foldBot.spec.runtime.adapter}", not "${adapter.id}"`,
+      );
+    }
+    const candidate = adapter as Adapter & {
+      restartBot?: (name: string) => Promise<RestartResult>;
+    };
+    if (typeof candidate.restartBot !== "function") {
+      throw new PlanError(
+        `Restart is unavailable for the ${adapter.id} adapter — no container to restart.`,
+      );
+    }
+    const result = await candidate.restartBot(botName);
+    return { ok: true, ...result };
+  }
+
   async provisionPreview(input: ProvisionBotInput): Promise<unknown> {
     return previewProvision(this.options.foldRoot, input, {
       stateRoot: this.options.stateRoot,
@@ -972,6 +996,10 @@ export class HttpApiBackend implements CharterfoldBackend {
 
   async botConfigUpdate(bot: string, request: BotConfigUpdateRequest): Promise<unknown> {
     return this.request("POST", "/api/bot/config", { confirm: true, bot, ...request });
+  }
+
+  async botRestart(bot: string): Promise<unknown> {
+    return this.request("POST", "/api/bot/restart", { confirm: true, bot });
   }
 
   async provisionPreview(input: ProvisionBotInput): Promise<unknown> {

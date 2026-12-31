@@ -610,6 +610,59 @@ test("plan and apply reject missing state, unsupported adapters, invalid folds, 
   }
 });
 
+test("restart requires --bot and --confirm and rejects adapters without containers", () => {
+  const fixture = makeLocalFold();
+  try {
+    const noBot = runCli([
+      "restart",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--confirm",
+    ]);
+    assert.equal(noBot.status, 2);
+    assert.match(noBot.stderr, /restart requires --bot <name>/);
+
+    const noConfirm = runCli([
+      "restart",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--bot",
+      "examplebot",
+    ]);
+    assert.equal(noConfirm.status, 2);
+    assert.match(noConfirm.stderr, /restart requires --confirm/);
+
+    const unknown = runCli([
+      "restart",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--bot",
+      "missingbot",
+      "--confirm",
+    ]);
+    assert.equal(unknown.status, 2);
+    assert.match(unknown.stderr, /bot "missingbot" not found in fold/);
+
+    const unsupported = runCli([
+      "restart",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--bot",
+      "examplebot",
+      "--confirm",
+    ]);
+    assert.equal(unsupported.status, 2);
+    assert.match(unsupported.stderr, /restart is not supported by the local adapter/);
+    assert.doesNotMatch(unsupported.stderr, /\n\s+at /);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test("list shows bots with effective model policy, MCP config, runtime, and source", () => {
   const fixture = makeLocalFold({
     secrets: true,

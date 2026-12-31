@@ -246,6 +246,8 @@ export type {
   JobMutationAction,
   OwnerAction,
   PlanAction,
+  RestartInfo,
+  RestartResult,
   RestoreResult,
   RuntimeBot,
   RuntimeBotOwner,

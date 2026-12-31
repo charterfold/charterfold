@@ -572,6 +572,14 @@ the `orca-ide` container CLI observed at Orca `1.4.293`:
   actions and `ownerActions` in apply results, never faked; bot removal is an
   owner-only refusal. Apply appends `history.jsonl` audit entries and returns
   backups/changed bots.
+- **Restart**: `OrcaAdapter.restartInfo(bot)` inspects live containers and
+  returns `{ bot, adapter, supported, container?, running?, reason? }`
+  (`supported: false` with a clear reason when the container is stopped,
+  missing, or inspection fails). `OrcaAdapter.restartBot(bot)` requires a
+  supported running container and runs `docker restart <container>` through the
+  injected command runner, then appends a secret-free `restart-container`
+  history entry (`actor`, `timestamp`, `bot`, `container`, `outcome`). It never
+  changes desired state, reads secret values, or exposes raw paths/stacks.
 - **Drift**: `verify` reports normal plan drift plus
   `drift.container-not-running`, `drift.isolation` (multi-bot container),
   `drift.bot-alias`, `drift.model-not-in-catalog`, and
@@ -610,6 +618,11 @@ the `orca-ide` container CLI observed at Orca `1.4.293`:
   `CHARTERFOLD_SSH_KEY_FILE`/`CHARTERFOLD_SSH_KNOWN_HOSTS_FILE`
   (`ssh-deploy-key`). Compose, manifest, logs and argv never contain secret
   values.
+- Restart for deployed container bots: `restartInfo(bot)` validates local
+  state, runner availability, placement, and `runtimeSpec.container.name`;
+  `restartBot(bot)` runs `ssh <target> docker restart <container>` via the
+  injected runner and appends secret-free `restart-container` history.
+  Generated-dir-only mode without a runner reports unsupported.
 - Plan emits deterministic `create-bot`/`update-bot`/per-job/prompt/secret/MCP/
   agent-config actions plus `update-container` (`mode`, `changes`, Compose
   hash) when image/container/ports/volumes/env/secretBindings or the Compose
@@ -883,6 +896,17 @@ confirm-gated `POST /api/bot/config`, and MCP
   modals, validation errors, unsaved-changes confirmation, loading/saving,
   error/success states, and applies only after explicit save (runtime apply
   stays explicit).
+- The console bot detail panel (desktop and mobile) includes a confirm-gated
+  **Restart container** action backed by `GET/POST /api/bot/restart`. It warns
+  that running jobs and active sessions may be interrupted, desired state stays
+  unchanged, and env-loaded keys reload from secret files. It shows a disabled
+  state with explanation when the adapter has no container or the container is
+  stopped/unknown, an in-progress state (`Restarting…`, controls disabled),
+  success feedback with refreshed live state, and an error alert with
+  Retry/Cancel. Restart is an explicit live action only: it never changes
+  desired state or secrets, never auto-restarts after key rotation, and is
+  recorded as secret-free `restart-container` history (`bot`, `container`,
+  `outcome`).
 
 ### Shared skills library
 
@@ -939,6 +963,7 @@ charterfold prompt restore --state <dir> --bot <name> [--backup <path>] [--json]
 charterfold jobs list|get|create|update|delete [fold] ... [--preview] [--confirm] [--state <dir>] [--json]
 charterfold adopt [fold] --state <dir> [--adapter <id>] [--shared-model <model>] [--shared-effort <id>] [--preview|--confirm] [--override] [--json]
 charterfold provision [fold] --name <bot> --state <dir> [--adapter <id>] [--secrets-dir <dir>] [--preview|--confirm] [--json]
+charterfold restart [fold] --bot <name> --confirm [--state <dir>] [--adapter <id>] [--json]
 charterfold init [fold] --template <name> [--override] [--json]
 charterfold history --state <dir> [--json]
 charterfold status [fold] --state <dir> [--now <iso>] [--json]
@@ -976,12 +1001,20 @@ charterfold secrets [fold] --state <dir> [--secrets-dir <dir>] [--json]
 - `prompt restore` restores a bot's `state.json` and prompt files from a backup
   under `backups/<bot>/` (latest by default; `--backup` takes a state-relative
   path), leaves secrets alone, and records a `restore` history entry.
+- `restart` requires both `--bot <name>` and explicit `--confirm` and restarts
+  the bot's live container in place for container-backed adapters (Orca runs
+  `docker restart <container>`; Docker/SSH runs `ssh <target> docker restart
+  <container>` from state placement/runtimeSpec). Adapters without containers
+  (local) fail clearly with exit `2`. Success records secret-free
+  `restart-container` history; `--json` prints `{ ok, bot, adapter, container,
+  restartedAt }`.
 - `history` prints local apply/restore/edit entries (`timestamp`, `actor`,
   `action`, `changedBots`, `actions`, `backups`, and optional `bot`/`backup`/
   `model`/`target`/`job`/`declared`/`oldSha256`/`newSha256`/`jobAction`/
-  `changes`/`promptOldSha256`/`promptNewSha256`/`files`) as JSON or human lines.
-  It includes `adopt` and `edit-job` entries and never includes secret values or
-  prompt contents.
+  `changes`/`promptOldSha256`/`promptNewSha256`/`files`/`container`/`outcome`)
+  as JSON or human lines. It includes `adopt`, `edit-job`, and
+  `restart-container` entries and never includes secret values or prompt
+  contents.
 - `status` runs the watch checks (liveness, model/key, run history, drift) and
   summarizes findings; `--json` prints
   `{ ok, fold, adapter, findings, summary: { bots, errors, warnings } }`.
@@ -1181,6 +1214,8 @@ POST /api/job/preview                     -> read-only job create/update/delete 
 POST /api/job/create|update|delete        -> requires {"confirm": true}; per-job CRUD
 GET  /api/adopt                           -> read-only adoption report from adapter snapshot
 POST /api/adopt                           -> requires {"confirm": true}; writes adopted fold with backups/history
+GET  /api/bot/restart?bot=                -> { ok, bot, adapter, supported, container?, running?, reason? }
+POST /api/bot/restart                     -> requires {"confirm": true, "bot": "..."}; restarts container, records restart-container history
 ```
 
 - API responses are derived from core and never return secret values; fold
@@ -1362,8 +1397,8 @@ this spec why it cannot/should not be exposed).
 - **Mutating tools are opt-in and confirm-gated.** `charterfold_apply`,
   `charterfold_policy_edit`, `charterfold_prompt_edit`,
   `charterfold_prompt_restore`, `charterfold_prompt_rewrite_apply`,
-  `charterfold_adopt`, `charterfold_job_create`, `charterfold_job_update` and
-  `charterfold_job_delete` are omitted from `tools/list` unless the server was
+  `charterfold_adopt`, `charterfold_job_create`, `charterfold_job_update`,
+  `charterfold_job_delete` and `charterfold_bot_restart` are omitted from `tools/list` unless the server was
   started with `--enable-mutations` or `CHARTERFOLD_MCP_ENABLE_MUTATIONS=1`.
   Even then every call requires `confirm: true`; preview tools remain read-only.
   Mutations keep the same core contract: `editSharedModel`/`editPrompt`/job CRUD

@@ -9,6 +9,7 @@ import BotLibraryAccess from "./BotLibraryAccess.tsx";
 import BotConfigEditor from "./BotConfigEditor.tsx";
 import type { CapabilityRow, McpPresetRow, SkillRow } from "./LibraryPage.tsx";
 import type { WorkloadTemplateView } from "./newBotForm.ts";
+import { formatRestartTime } from "./restart.ts";
 import {
   apiFetch,
   forgetApiToken,
@@ -237,6 +238,24 @@ interface ApplyResponse {
   backups: string[];
 }
 
+interface RestartInfoResponse {
+  ok: boolean;
+  bot: string;
+  adapter: string;
+  supported: boolean;
+  container?: string;
+  running?: boolean;
+  reason?: string;
+}
+
+interface RestartResponse {
+  ok: boolean;
+  bot: string;
+  adapter: string;
+  container: string;
+  restartedAt: string;
+}
+
 interface SecretBindingView {
   targetDir: string;
   fileName: string;
@@ -438,6 +457,12 @@ export default function App() {
   const [configBotName, setConfigBotName] = useState<string | null>(null);
   const [newBotMessage, setNewBotMessage] = useState<string | null>(null);
   const [automationMessage, setAutomationMessage] = useState<string | null>(null);
+  const [restartInfo, setRestartInfo] = useState<RestartInfoResponse | null>(null);
+  const [restartInfoLoading, setRestartInfoLoading] = useState(false);
+  const [restartConfirmOpen, setRestartConfirmOpen] = useState(false);
+  const [restartingBot, setRestartingBot] = useState<string | null>(null);
+  const [restartResult, setRestartResult] = useState<RestartResponse | null>(null);
+  const [restartError, setRestartError] = useState<string | null>(null);
   const [reviewTab, setReviewTab] = useState<"plan" | "watch">("plan");
   const [activeAdapter, setActiveAdapter] = useState("local");
   const [token, setToken] = useState(getApiToken());
@@ -580,6 +605,66 @@ export default function App() {
       cancelled = true;
     };
   }, [fold, editBot, editTarget, editJob]);
+
+  const foldLoaded = fold !== null;
+  useEffect(() => {
+    let cancelled = false;
+    setRestartInfo(null);
+    setRestartInfoLoading(false);
+    setRestartConfirmOpen(false);
+    setRestartResult(null);
+    setRestartError(null);
+    if (selectedBot === "" || !foldLoaded) return;
+    setRestartInfoLoading(true);
+    getJson<RestartInfoResponse>(`/api/bot/restart?bot=${encodeURIComponent(selectedBot)}`)
+      .then((data) => {
+        if (!cancelled) setRestartInfo(data);
+      })
+      .catch((caught) => {
+        if (!cancelled) {
+          setRestartInfo({
+            ok: false,
+            bot: selectedBot,
+            adapter: activeAdapter,
+            supported: false,
+            reason: caught instanceof Error ? caught.message : String(caught),
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRestartInfoLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedBot, foldLoaded, activeAdapter]);
+
+  async function performRestart(botName: string) {
+    setRestartingBot(botName);
+    setRestartError(null);
+    setRestartResult(null);
+    try {
+      const data = await getJson<RestartResponse>("/api/bot/restart", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirm: true, bot: botName }),
+      });
+      setRestartResult(data);
+      setRestartInfo({
+        ok: true,
+        bot: data.bot,
+        adapter: data.adapter,
+        supported: true,
+        container: data.container,
+        running: true,
+      });
+      await loadAll();
+    } catch (caught) {
+      setRestartError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setRestartingBot(null);
+    }
+  }
 
   async function saveModel() {
     setModelSaving(true);
@@ -765,6 +850,19 @@ export default function App() {
 
   const bots = fold?.bots ?? [];
   const selectedBotObj = bots.find((bot) => bot.name === selectedBot) ?? bots[0];
+  const restartBusy = selectedBotObj !== undefined && restartingBot === selectedBotObj.name;
+  const selectedContainerName = selectedBotObj?.runtime?.container?.name;
+  const restartContainerLabel =
+    restartInfo?.container ??
+    (typeof selectedContainerName === "string" ? selectedContainerName : undefined) ??
+    selectedBotObj?.name ??
+    "";
+  const restartUnavailableReason =
+    restartInfo !== null && !restartInfo.supported
+      ? restartInfo.reason ?? `Restart is unavailable for the ${selectedBotObj?.adapter ?? activeAdapter} adapter.`
+      : null;
+  const restartUnavailableId =
+    selectedBotObj !== undefined ? `restart-unavailable-${selectedBotObj.name}` : undefined;
   const planChanges = plan?.summary.changes ?? 0;
   const promptChanged = prompts?.summary.changed ?? 0;
   const watchErrors = watch?.summary.errors ?? 0;
@@ -1310,15 +1408,26 @@ export default function App() {
                         </button>
                       </div>
                       <div className="detail-actions">
-                        <button className="btn primary small" type="button" onClick={() => openPrompt(selectedBotObj.name, "charter")}>
+                        <button
+                          className="btn primary small"
+                          type="button"
+                          disabled={restartBusy}
+                          onClick={() => openPrompt(selectedBotObj.name, "charter")}
+                        >
                           Edit charter
                         </button>
-                        <button className="btn ghost small" type="button" onClick={() => setConfigBotName(selectedBotObj.name)}>
+                        <button
+                          className="btn ghost small"
+                          type="button"
+                          disabled={restartBusy}
+                          onClick={() => setConfigBotName(selectedBotObj.name)}
+                        >
                           Edit config
                         </button>
                         <button
                           className="btn ghost small"
                           type="button"
+                          disabled={restartBusy}
                           onClick={() => {
                             const firstJob = selectedBotObj.jobs[0];
                             if (firstJob) openPrompt(selectedBotObj.name, "job", firstJob.name);
@@ -1330,6 +1439,7 @@ export default function App() {
                         <button
                           className="btn ghost small"
                           type="button"
+                          disabled={restartBusy}
                           onClick={() => {
                             setAutomationMessage(null);
                             setNewAutomationOpen(true);
@@ -1337,7 +1447,84 @@ export default function App() {
                         >
                           Add automation
                         </button>
+                        <button
+                          className="btn ghost small restart-btn"
+                          type="button"
+                          disabled={restartBusy || restartInfoLoading || !restartInfo?.supported}
+                          aria-busy={restartBusy ? "true" : undefined}
+                          aria-describedby={
+                            restartUnavailableReason !== null ? restartUnavailableId : undefined
+                          }
+                          title={
+                            restartBusy
+                              ? "Restarting container…"
+                              : restartInfoLoading
+                                ? "Checking container availability…"
+                                : restartUnavailableReason ??
+                                  "Restart the bot container in place"
+                          }
+                          onClick={() => {
+                            setRestartError(null);
+                            setRestartConfirmOpen(true);
+                          }}
+                        >
+                          <span aria-hidden="true">↻</span>{" "}
+                          {restartBusy ? "◌ Restarting…" : "Restart container"}
+                        </button>
                       </div>
+                      {restartUnavailableReason !== null && (
+                        <p className="muted small detail-status" id={restartUnavailableId}>
+                          {restartUnavailableReason}
+                        </p>
+                      )}
+                      {restartResult !== null && restartResult.bot === selectedBotObj.name && (
+                        <div className="restart-banner" role="status">
+                          <div className="restart-banner-head">
+                            <strong>✓ Container restarted</strong>
+                            <button
+                              className="link-btn"
+                              type="button"
+                              onClick={() => setRestartResult(null)}
+                            >
+                              Dismiss
+                            </button>
+                          </div>
+                          <span>
+                            {restartResult.container} · {formatRestartTime(restartResult.restartedAt)}
+                          </span>
+                          <span className="muted small">
+                            Env-loaded keys reload from their secret files · automations resume on
+                            their schedule.
+                          </span>
+                        </div>
+                      )}
+                      {restartError !== null && (
+                        <div className="restart-error alert error" role="alert">
+                          <strong>Could not restart {restartContainerLabel}</strong>
+                          <span>{restartError}</span>
+                          <div className="restart-error-actions">
+                            <button
+                              className="btn ghost small"
+                              type="button"
+                              disabled={restartBusy}
+                              onClick={() => void performRestart(selectedBotObj.name)}
+                            >
+                              Retry
+                            </button>
+                            <button
+                              className="btn ghost small"
+                              type="button"
+                              disabled={restartBusy}
+                              onClick={() => setRestartError(null)}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                          <span className="muted small">
+                            Desired state and secret files are untouched.
+                          </span>
+                        </div>
+                      )}
                       {automationMessage !== null && (
                         <p className="success small detail-status" role="status">
                           {automationMessage}
@@ -2059,6 +2246,70 @@ export default function App() {
             </div>
           )}
         </main>
+
+        {restartConfirmOpen && selectedBotObj !== undefined && (
+          <div className="automation-overlay" role="presentation">
+            <section
+              className="automation-modal restart-confirm"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="restart-confirm-title"
+            >
+              <div className="automation-modal-head">
+                <div>
+                  <span className="eyebrow">Confirm · restart container</span>
+                  <h2 id="restart-confirm-title">Restart {restartContainerLabel}?</h2>
+                  <span className="muted small">
+                    Running jobs and active sessions may be interrupted. The container restarts in
+                    place — desired state stays unchanged, and env-loaded keys reload from their
+                    secret files.
+                  </span>
+                </div>
+                <button
+                  className="icon-btn"
+                  type="button"
+                  aria-label="Close restart confirmation"
+                  onClick={() => setRestartConfirmOpen(false)}
+                  disabled={restartBusy}
+                >
+                  ×
+                </button>
+              </div>
+              <div className="restart-confirm-info">
+                <div>
+                  <span className="field-label">Container</span>
+                  <strong>{restartContainerLabel}</strong>
+                </div>
+                <div>
+                  <span className="field-label">Recorded in history</span>
+                  <strong>restart-container · desired state unchanged</strong>
+                </div>
+              </div>
+              <p className="muted small">Takes a few seconds · live state refreshes after restart.</p>
+              <div className="automation-actions">
+                <button
+                  className="btn ghost small"
+                  type="button"
+                  onClick={() => setRestartConfirmOpen(false)}
+                  disabled={restartBusy}
+                >
+                  Cancel
+                </button>
+                <button
+                  className="btn primary small danger-btn"
+                  type="button"
+                  onClick={() => {
+                    setRestartConfirmOpen(false);
+                    void performRestart(selectedBotObj.name);
+                  }}
+                  disabled={restartBusy}
+                >
+                  Restart container
+                </button>
+              </div>
+            </section>
+          </div>
+        )}
 
         {configBotName !== null && (
           <BotConfigEditor

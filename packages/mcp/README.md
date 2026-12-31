@@ -118,6 +118,8 @@ enabled, and every call also requires `confirm: true`:
   `charterfold_prompt_restore`, `charterfold_prompt_rewrite_apply`
 - `charterfold_adopt`
 - `charterfold_job_create`, `charterfold_job_update`, `charterfold_job_delete`
+- `charterfold_bot_restart` — restart a container-backed bot's live container
+  in place; records secret-free `restart-container` history
 - `charterfold_capabilities_save`, `charterfold_mcp_presets_save`,
   `charterfold_skills_save`, `charterfold_bot_config_update`,
   `charterfold_provision_bot`

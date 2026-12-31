@@ -103,6 +103,9 @@ npm run charterfold -- watch examples/localbot --state /tmp/charterfold-state
 
 # Redacted secret metadata/fingerprints (values never printed)
 npm run charterfold -- secrets examples/localbot --state /tmp/charterfold-state --secrets-dir /path/to/secrets
+
+# Restart a container-backed bot in place (explicit confirmation; Orca/Docker/SSH)
+npm run charterfold -- restart /path/to/fold --state /path/to/state --bot examplebot --confirm --json
 ```
 
 Secrets are per-bot by default and sourced outside the fold under
@@ -296,9 +299,13 @@ API endpoints: `GET /api/health`, `/api/models`, `/api/fold`, `/api/validate`,
 `GET/POST /api/capabilities`, `GET/POST /api/mcp-presets`, `GET/POST /api/skills`,
 `GET /api/templates`, `POST /api/provision/preview`, `POST /api/provision`,
 `GET /api/bot/config`, `POST /api/bot/config/preview`, `POST /api/bot/config`,
-and `POST /api/apply` (explicit confirmation). Bot config edits are
-previewable, confirm-gated, backed up, and recorded as hash-only `edit-config`
-history; secret values are write-only and written as `0600` files. `/api/models` returns the live
+`GET/POST /api/bot/restart` (explicit confirmation), and `POST /api/apply`.
+Bot config edits are previewable, confirm-gated, backed up, and recorded as
+hash-only `edit-config` history; secret values are write-only and written as
+`0600` files. The console bot detail panel's **Restart container** action warns
+before restarting a live container, records secret-free `restart-container`
+history, and shows disabled/in-progress/success/error states without changing
+desired state. `/api/models` returns the live
 sanitized model catalog with supported efforts and defaults (or `models: []`
 plus a clear `error` when unavailable); the console uses it for shared
 model/effort selects, and `/api/policy` rejects unknown models or unsupported

@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { stringify } from "yaml";
-import type { Adapter, ApplyResult, DriftFinding, HistoryEntry, PlanAction, RestoreResult, RuntimeBot, RuntimeJob, RuntimeProvisioningSnapshot, RuntimeSnapshot, WatchSignals } from "./adapter.ts";
+import type { Adapter, ApplyResult, DriftFinding, HistoryEntry, PlanAction, RestartInfo, RestartResult, RestoreResult, RuntimeBot, RuntimeJob, RuntimeProvisioningSnapshot, RuntimeSnapshot, WatchSignals } from "./adapter.ts";
 import { resolveAgentConfigForBot } from "./agent-config.ts";
 import { writeFileInPlace } from "./inplace.ts";
 import { mcpRuntimeConfigForBot } from "./mcp.ts";
@@ -1005,6 +1005,92 @@ export class DockerAdapter implements Adapter {
     const target = storedFile(botDir, declared);
     if (!existsSync(target) || !statSync(target).isFile()) return null;
     return readFileSync(target, "utf8");
+  }
+
+  async restartInfo(botName: string): Promise<RestartInfo> {
+    const botDir = path.join(this.root, "bots", botName);
+    if (!existsSync(botDir)) {
+      return {
+        bot: botName,
+        adapter: this.id,
+        supported: false,
+        reason: "Container is not deployed; apply the fold to create it first.",
+      };
+    }
+    let state: DockerBotState;
+    try {
+      state = readState(botDir, botName);
+    } catch {
+      return {
+        bot: botName,
+        adapter: this.id,
+        supported: false,
+        reason: "Container state is unavailable; deploy it first.",
+      };
+    }
+    const container =
+      typeof state.runtimeSpec?.container?.name === "string"
+        ? state.runtimeSpec.container.name
+        : undefined;
+    if (container === undefined) {
+      return {
+        bot: botName,
+        adapter: this.id,
+        supported: false,
+        reason: "Container has not been deployed; apply the fold first.",
+      };
+    }
+    if (this.runner === undefined) {
+      return {
+        bot: botName,
+        adapter: this.id,
+        supported: false,
+        container,
+        reason: `Restart requires a command runner for the ${this.id} adapter.`,
+      };
+    }
+    if (this.hostTarget(state.placement) === null) {
+      return {
+        bot: botName,
+        adapter: this.id,
+        supported: false,
+        container,
+        reason: "Container placement is not configured; start it on the host first.",
+      };
+    }
+    return { bot: botName, adapter: this.id, supported: true, container, running: true };
+  }
+
+  async restartBot(botName: string): Promise<RestartResult> {
+    const info = await this.restartInfo(botName);
+    if (!info.supported || info.container === undefined) {
+      throw new PlanError(info.reason ?? `Restart is unavailable for bot "${botName}"`);
+    }
+    const botDir = path.join(this.root, "bots", botName);
+    const state = readState(botDir, botName);
+    const target = this.hostTarget(state.placement);
+    if (target === null || this.runner === undefined) {
+      throw new PlanError(`Restart is unavailable for bot "${botName}"`);
+    }
+    await this.runChecked("ssh", [target, "docker", "restart", info.container]);
+    const timestamp = this.clock().toISOString();
+    this.appendHistory({
+      timestamp,
+      actor: this.actor,
+      action: "restart-container",
+      changedBots: [],
+      actions: [],
+      backups: [],
+      bot: botName,
+      container: info.container,
+      outcome: "restarted",
+    });
+    return {
+      bot: botName,
+      adapter: this.id,
+      container: info.container,
+      restartedAt: timestamp,
+    };
   }
 
   async signals(): Promise<WatchSignals> {
