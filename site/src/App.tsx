@@ -25,7 +25,7 @@ const pillars = [
   {
     n: "03",
     title: "Prompt",
-    body: "Keep every bot's charter and job prompts versioned, reviewed and aligned. Change one shared model policy across the fold, diff and back up every edit, or let the prompt agent propose batch rewrites for approval before anything writes.",
+    body: "Keep every bot's charter and job prompts versioned, reviewed and aligned. Change one shared model policy across the flock, diff and back up every edit, or let the prompt agent propose batch rewrites for approval before anything writes.",
     points: [
       "Versioned charters + automation prompts",
       "Review-gated bulk prompt agent",
@@ -48,7 +48,7 @@ const concepts = [
   ["Bot", "A named, always-on agent identity: purpose, optional repo/forge identity, runtime and prompts."],
   ["Charter", "The bot's SOUL.md — its behavioural charter and guardrails."],
   ["Jobs", "Scheduled prompts that run inside the bot's container, each with its own cadence and checks."],
-  ["Fold", "A managed group of bots on one or more hosts — the fold you tend. On disk, its ordered bots/*.yaml files are the desired state."],
+  ["Fold", "A managed group of bots on one or more hosts — the flock you tend. On disk, its ordered bots/*.yaml files are the desired state."],
   ["Library", "Shared, opt-in CLI capabilities, MCP presets and skills that bots inherit or override."],
   ["Adapter", "How Charterfold talks to a runtime: local, Orca, Docker/SSH and more."],
   ["Drift", "The difference between what you declared and what is actually running."],
@@ -205,7 +205,7 @@ export default function App() {
         </section>
 
         <section id="pillars" className="section">
-          <p className="eyebrow">Four jobs, one fold</p>
+          <p className="eyebrow">Four jobs, one flock</p>
           <div className="pillars">
             {pillars.map((p) => (
               <article className="pillar" key={p.n}>
@@ -331,7 +331,7 @@ export default function App() {
       <footer className="site-footer">
         <div>
           <span className="wordmark small">charterfold</span>
-          <span className="footer-tag">Tend your fold.</span>
+          <span className="footer-tag">Tend your bot flock.</span>
         </div>
         <div className="footer-links">
           <a href={REPO} target="_blank" rel="noreferrer">

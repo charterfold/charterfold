@@ -1,8 +1,8 @@
-![Charterfold — Provision, prompt, and watch your fold.](brand/charterfold-readme-banner.png)
+![Charterfold — Provision, prompt, and watch your bot flock.](brand/charterfold-readme-banner.png)
 
 # Charterfold
 
-> Provision, prompt, and watch your fold.
+> Provision, prompt, and watch your bot flock.
 
 Charterfold is a self-hosted control plane for always-on agent bots: declarative
 provisioning, versioned prompt and model governance, and operations monitoring
