@@ -18,7 +18,7 @@ issues for remaining work.
 | Term | Meaning |
 |---|---|
 | **Bot** | A named, always-on agent identity: purpose, optional repo/forge identity, runtime and prompts. |
-| **Fold** | A managed group of bots on one or more hosts — the flock you tend. A fold is a directory on disk; its ordered `bots/*.yaml` files are the desired state. |
+| **Fold** | A managed group of bots on one or more hosts — the fold you tend. A fold is a directory on disk; its ordered `bots/*.yaml` files are the desired state. |
 | **Charter** | The bot's `SOUL.md` — its behavioural charter and guardrails. |
 | **Job** | A scheduled prompt that runs inside the bot's container, with its own cadence and checks. |
 | **Adapter** | How Charterfold talks to a runtime. Orca first, then Docker/SSH (and later Kubernetes). |
@@ -861,7 +861,7 @@ The console adds a top-level **Library** page for shared provisioning resources:
 - MCP exposes `charterfold_mcp_presets_list` and confirm-gated
   `charterfold_mcp_presets_save` alongside the capability catalog tools.
 
-The console adds a **New bot** dialog from the fleet view with template picker,
+The console adds a **New bot** dialog from the fold view with template picker,
 top-level AI provider panel (model policy, model/effort, write-only model
 credential for `OPENROUTER_API_KEY`), optional forge/repo/identity fields,
 charter, runtime/reachability/container fields, opt-in capability checkboxes,
@@ -1273,7 +1273,7 @@ POST /api/bot/restart                     -> requires {"confirm": true, "bot": "
   which triggers the token prompt on `401`; no token values appear in logs,
   responses or DOM outside the password input.
 - The console is a four-view app shell (desktop sidebar, mobile bottom nav):
-  **Fleet** shows the shared model/effort policy strip above a compact fleet
+  **Fold** shows the shared model/effort policy strip above a compact fold
   table with an on-demand detail drawer on desktop / bottom sheet on mobile;
   bot detail also offers an **Add automation** dialog for that bot: it collects
   the job name, cron schedule, prompt path/content and optional timezone, agent,
@@ -1281,7 +1281,7 @@ POST /api/bot/restart                     -> requires {"confirm": true, "bot": "
   `POST /api/job/preview` to show the bot-spec and prompt diffs, and only writes
   through `POST /api/job/create` with `confirm: true` after explicit review
   (backups/history follow the job CRUD contract; invalid input keeps the draft
-  and shows the error); Fleet also offers the **New bot** wizard (templates,
+  and shows the error); Fold also offers the **New bot** wizard (templates,
   forge-neutral identity, charter, runtime capabilities, shared skills, keys,
   MCP servers, preview/confirm) and a **Library access** tab in bot detail;
   **Library** manages CLI capabilities, MCP presets, and shared skills with
@@ -1508,7 +1508,7 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    time-series metrics store, auto-remediation, hosted alerting.
 5. **Console + HTTP API** — Node 26 JSON API and brand-token React console over
    the shared core, explicit confirm apply, read-only plan/prompts/watch views,
-   focused Fleet/Prompts/Review app shell and review-gated prompt-agent panel
+   focused Fold/Prompts/Review app shell and review-gated prompt-agent panel
    ([#6](https://github.com/charterfold/charterfold/issues/6),
    [#41](https://github.com/charterfold/charterfold/issues/41)), packaged in
    the Docker image via `server` mode
@@ -1552,4 +1552,5 @@ and not lost in PR prose:
 - [#14](https://github.com/charterfold/charterfold/issues/14) — prompt evaluation and smoke-run harness
 - [#16](https://github.com/charterfold/charterfold/issues/16) — browser-level console UI tests and screenshots
 - [#46](https://github.com/charterfold/charterfold/issues/46) — npm bootstrap/trust and GHCR visibility for `@charterfold/mcp`
+- [#59](https://github.com/charterfold/charterfold/issues/59) — re-export brand banner and social card with "fold" copy (Penpot)
 

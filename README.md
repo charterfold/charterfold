@@ -1,8 +1,8 @@
-![Charterfold — Provision, prompt, and watch your bot flock.](brand/charterfold-readme-banner.png)
+![Charterfold — Provision, prompt, and watch your fold.](brand/charterfold-readme-banner.png)
 
 # Charterfold
 
-> Provision, prompt, and watch your bot flock.
+> Provision, prompt, and watch your fold.
 
 Charterfold is a self-hosted control plane for always-on agent bots: declarative
 provisioning, versioned prompt and model governance, and operations monitoring
@@ -320,7 +320,7 @@ run logs under `<state>/rewrite-runs/` (`0600`, latest 50). Configure its
 OpenRouter key with `CHARTERFOLD_OPENROUTER_KEY_FILE` (a `0600` key file path,
 read per request) or `CHARTERFOLD_OPENROUTER_API_KEY` / `OPENROUTER_API_KEY`
 (and optional `CHARTERFOLD_OPENROUTER_ENDPOINT`), never in argv/fold files.
-The console is a focused four-view workspace: **Fleet** (compact rows, shared
+The console is a focused four-view workspace: **Fold** (compact rows, shared
 model/effort policy strip, an on-demand detail drawer/sheet with Summary,
 Config, and Library access tabs, plus the New bot provisioning wizard),
 **Edit config** in the bot detail drawer (identity/forge, runtime adapter and

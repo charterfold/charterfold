@@ -67,7 +67,7 @@ truth.
   cancellation, max output tokens, editable proposals, secret-free run logs and
   confirm-gated apply (#13, #21, #42).
 - **Console + API + Docker image** — Node 26 JSON API, optional bearer-token
-  auth with console token prompt/persistence, focused Fleet/Prompts/Review
+  auth with console token prompt/persistence, focused Fold/Prompts/Review
   console shell, and a non-root multi-arch GHCR image with `server` mode
   (#6, #15, #22, #40, #41).
 

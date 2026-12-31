@@ -19,7 +19,7 @@ import {
 } from "./api.ts";
 
 type Policy = "shared" | { model: string; effort?: string };
-type View = "fleet" | "prompts" | "review" | "library";
+type View = "fold" | "prompts" | "review" | "library";
 type EditorMode = "edit" | "diff";
 
 interface Finding {
@@ -354,7 +354,7 @@ function statusLabel(status: string): string {
   }
 }
 
-function Icon({ name }: { name: "fleet" | "prompts" | "review" | "library" | "refresh" | "close" | "chevron" }) {
+function Icon({ name }: { name: "fold" | "prompts" | "review" | "library" | "refresh" | "close" | "chevron" }) {
   if (name === "library") {
     return (
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -365,7 +365,7 @@ function Icon({ name }: { name: "fleet" | "prompts" | "review" | "library" | "re
       </svg>
     );
   }
-  if (name === "fleet") {
+  if (name === "fold") {
     return (
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
         <rect x="2" y="2" width="5" height="5" rx="1" fill="currentColor" />
@@ -414,7 +414,7 @@ function Icon({ name }: { name: "fleet" | "prompts" | "review" | "library" | "re
 }
 
 export default function App() {
-  const [view, setView] = useState<View>("fleet");
+  const [view, setView] = useState<View>("fold");
   const [fold, setFold] = useState<FoldResponse | null>(null);
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
   const [plan, setPlan] = useState<PlanResponse | null>(null);
@@ -930,8 +930,8 @@ export default function App() {
     .filter((entry) => entry.items.length > 0);
 
   const viewMeta: Record<View, { title: string; subtitle: string }> = {
-    fleet: {
-      title: "Fleet",
+    fold: {
+      title: "Fold",
       subtitle: `${fold?.summary.bots ?? 0} bots · ${planChanges + promptChanged} drift`,
     },
     prompts: {
@@ -969,12 +969,12 @@ export default function App() {
         <nav className="side-nav" aria-label="Primary">
           <button
             type="button"
-            className={`nav-item${view === "fleet" ? " active" : ""}`}
-            aria-current={view === "fleet" ? "page" : undefined}
-            onClick={() => setView("fleet")}
+            className={`nav-item${view === "fold" ? " active" : ""}`}
+            aria-current={view === "fold" ? "page" : undefined}
+            onClick={() => setView("fold")}
           >
-            <span className="nav-icon"><Icon name="fleet" /></span>
-            <span>Fleet</span>
+            <span className="nav-icon"><Icon name="fold" /></span>
+            <span>Fold</span>
             <span className="nav-count">{bots.length}</span>
           </button>
           <button
@@ -1175,7 +1175,7 @@ export default function App() {
             />
           )}
 
-          {fold !== null && fold.ok && view === "fleet" && (
+          {fold !== null && fold.ok && view === "fold" && (
             <div className="view-stack">
               <section className="policy-strip" id="policy" aria-label="Shared model policy">
                 <div className="policy-label">
@@ -1316,10 +1316,10 @@ export default function App() {
                 )}
               </section>
 
-              <div className="fleet-layout">
-                <section className="panel fleet-card" id="bots" aria-label="Fleet">
-                  <div className="fleet-header-row">
-                    <div className="fleet-columns" aria-hidden="true">
+              <div className="fold-layout">
+                <section className="panel fold-card" id="bots" aria-label="Fold">
+                  <div className="fold-header-row">
+                    <div className="fold-columns" aria-hidden="true">
                       <span>Bot</span>
                       <span>State</span>
                       <span>Model / Effort</span>
@@ -1331,7 +1331,7 @@ export default function App() {
                   {bots.length === 0 ? (
                     <p className="muted empty-state">No bots declared in this fold.</p>
                   ) : (
-                    <div className="fleet-list">
+                    <div className="fold-list">
                       {bots.map((bot) => {
                         const status = botStatus(bot);
                         const mcpNames = bot.mcp?.servers.map((server) => server.name).join(", ") || "—";
@@ -1340,7 +1340,7 @@ export default function App() {
                           <button
                             type="button"
                             key={bot.name}
-                            className={`fleet-row${isSelected ? " selected" : ""}`}
+                            className={`fold-row${isSelected ? " selected" : ""}`}
                             onClick={() => {
                               setSelectedBot(bot.name);
                               setDetailTab("summary");
@@ -1377,22 +1377,22 @@ export default function App() {
                       })}
                     </div>
                   )}
-                  <div className="fleet-footer">
+                  <div className="fold-footer">
                     <span>All {bots.length} bots on shared policy</span>
                     <span className="pill ok-pill">{planChanges + promptChanged === 0 ? "0 drift" : `${planChanges + promptChanged} drift`}</span>
                   </div>
-                  <p className="muted small fleet-hint">Select a bot to inspect details</p>
+                  <p className="muted small fold-hint">Select a bot to inspect details</p>
                 </section>
 
                 {selectedBotObj !== undefined && (
                   <>
                     <div
-                      className={`fleet-scrim${detailOpen ? " open" : ""}`}
+                      className={`fold-scrim${detailOpen ? " open" : ""}`}
                       onClick={() => setDetailOpen(false)}
                       aria-hidden="true"
                     />
                     <aside
-                      className={`fleet-detail${detailOpen ? " open" : ""}`}
+                      className={`fold-detail${detailOpen ? " open" : ""}`}
                       aria-label={`${selectedBotObj.name} details`}
                     >
                       <div className="detail-head">
@@ -1644,7 +1644,7 @@ export default function App() {
                           >
                             Open prompt workspace →
                           </button>
-                          <p className="muted small">Details stay on demand — the fleet stays scannable.</p>
+                          <p className="muted small">Details stay on demand — the fold stays scannable.</p>
                         </div>
                       ) : detailTab === "config" ? (
                         <div className="detail-body">
@@ -2359,12 +2359,12 @@ export default function App() {
         <nav className="mobile-nav" aria-label="Primary mobile navigation">
           <button
             type="button"
-            className={view === "fleet" ? "active" : ""}
-            aria-current={view === "fleet" ? "page" : undefined}
-            onClick={() => setView("fleet")}
+            className={view === "fold" ? "active" : ""}
+            aria-current={view === "fold" ? "page" : undefined}
+            onClick={() => setView("fold")}
           >
-            <span className="mobile-nav-icon"><Icon name="fleet" /></span>
-            <span>Fleet</span>
+            <span className="mobile-nav-icon"><Icon name="fold" /></span>
+            <span>Fold</span>
             <span className="mobile-nav-count">{bots.length}</span>
           </button>
           <button
