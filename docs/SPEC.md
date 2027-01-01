@@ -536,18 +536,57 @@ the `orca-ide` container CLI observed at Orca `1.4.293`:
   string instead of throwing, and `signals()` carries the same sanitized info.
   When a container is stopped, bot names fall back to labels or the host-side
   `<orca-home>/bots` directory.
+- **Container provisioning** ([#70](https://github.com/charterfold/charterfold/issues/70)):
+  for a missing Orca bot or a bot whose declared `runtime` fields differ from
+  live/recorded state, `buildOrcaRuntime` (`packages/core/src/orca-runtime.ts`)
+  deterministically renders the host tree, thin per-bot image context, Compose
+  file, path-only env manifest and rendered `agent-config.json`. Apply is
+  confirm-gated by the normal plan/apply flow and uses the injected
+  `CommandRunner` only: it creates bind-mount source directories from declared
+  `runtime.volumes` (plus a default managed Orca-home directory), seeds
+  single-file mounts such as `opencode.json` only when absent (never clobbering
+  existing content or bot-owned `MEMORY.md`), rejects symlink/system-path
+  escapes and path escapes from the adapter state root, builds the optional
+  tool-profile base derivation and then the thin `Dockerfile.bot`-style per-bot
+  image (`charterfold/<bot>-runtime:<hash>`), and starts the dedicated
+  container with declared name/hostname/`INSTANCE_ID`/user/restart/sizes/
+  command, port parity, user volumes, non-secret env, read-only secret mounts
+  and `charterfold.bot`/`charterfold.bots`/`charterfold.adapter` labels.
+  `runtime.secretBindings` are materialized as readonly per-file mounts from
+  `0600` copies in `0700` state dirs plus the env manifest and
+  `CHARTERFOLD_GH_TOKEN_FILE`/`CHARTERFOLD_GIT_TOKEN_FILE`/
+  `CHARTERFOLD_SSH_KEY_FILE`/`CHARTERFOLD_SSH_KNOWN_HOSTS_FILE` env wiring;
+  secret values never appear in Dockerfiles, Compose, argv, build args, logs,
+  backups, history, API responses or errors. Provisioning writes are
+  transactional: on build/start failure newly created host paths are rolled
+  back, a half-created container is removed, old Compose/config is restored on
+  update failure, and the error names the relative path/step (`image/Dockerfile`,
+  `compose.yaml`, `secrets/<name>`) with host paths and secret values scrubbed,
+  leaving a retryable state. Stale plans are refused via the `composeSha256`
+  check before mutation, and changing `runtime.container.name` on an existing
+  managed container fails with an actionable error instead of pretending
+  success. A container that exists before the owner creates the Orca bot card
+  is reported with `botExists: false`; plan/apply treat the runtime as
+  provisioned, report only the remaining owner actions and wait for the bot
+  card before syncing prompts/jobs/skills.
 - **Plan** reuses `planFold` with Orca live state: bot/runtime metadata, per-job
   `create-job`/`update-job`/`remove-job` (enriched with expected `automationId`,
   including prompt-update actions), prompt sync, agent-config updates, and
   shared/exception model propagation to the agent config and every automation.
-  Secret file actions are filtered out because Orca secret injection stays
-  deployment-managed. `update-agent-config` is emitted only when the live
-  agent default model or normalized MCP servers differ from desired, so extra
-  keys in `opencode.json` (permissions, unknown fields) do not cause endless
-  drift. Missing bots emit `create-bot` plus an explicit `owner-action` pending;
-  existing bots missing avatar/home-chat emit owner-action pending entries;
-  owner-overridden automations and asset mismatches surface in `verify` drift.
-  Plan is read-only.
+  Secret file actions are filtered out because Orca mounts the deployment's
+  secret files read-only as part of container provisioning. `update-agent-config`
+  is emitted only when the live agent default model or normalized MCP servers
+  differ from desired, so extra keys in `opencode.json` (permissions, unknown
+  fields) do not cause endless drift. Missing bots emit `create-bot`, a
+  deterministic `update-container` (`mode: "create"`, `changes`,
+  `composeSha256`) plus explicit pending owner actions
+  (`owner-action`: accept/create the bot card, `pair-environment`, home-chat
+  initialization, avatar); existing bots missing avatar/home-chat emit
+  owner-action pending entries. Declared runtime drift (image, container
+  policy, ports, volumes/mounts, env, secret bindings/rotation, Compose) emits
+  `update-container` (`mode: "update"`) and `drift.container-config` instead
+  of a silent no-op; owner-overridden automations and asset mismatches surface
+  in `verify` drift. Plan is read-only.
 - **Apply** validates the effective bot/job models against the container model
   catalog first, then re-reads automations before each create/update/remove.
   Duplicate names, missing targets, automation ID churn (expected ID differs
@@ -569,9 +608,12 @@ the `orca-ide` container CLI observed at Orca `1.4.293`:
   `mcp.servers`/flat layout are preserved. Old content is backed up under
   `<stateRoot>/backups/<bot>/<timestamp>/` (`0600`/`0700`); `MEMORY.md`
   (bot-owned) is never overwritten and history entries contain hashes only —
-  no secrets or prompt contents. Owner-only actions (bot/container creation,
-  avatar, home-chat initialization) are reported as pending/external in plan
-  actions and `ownerActions` in apply results, never faked. Bot removal
+  no secrets or prompt contents. Owner-only actions (bot card/UI creation,
+  pairing the container as an Orca environment, avatar, home-chat
+  initialization) are reported as pending/external in plan actions and
+  `ownerActions` in apply results, never faked, and pairing links/codes are
+  never printed. After the owner creates the bot card in Orca, existing apply
+  reconciles SOUL, agent config, skills and jobs as before. Bot removal
   deletes the bot's dedicated single-bot container via `docker rm -f
   <container>` (and its local state directory); multi-bot/shared containers are
   refused with an actionable error so sibling bots are never affected.
@@ -587,13 +629,15 @@ the `orca-ide` container CLI observed at Orca `1.4.293`:
   history entry (`actor`, `timestamp`, `bot`, `container`, `outcome`). It never
   changes desired state, reads secret values, or exposes raw paths/stacks.
 - **Drift**: `verify` reports normal plan drift plus
-  `drift.container-not-running`, `drift.isolation` (multi-bot container),
-  `drift.bot-alias`, `drift.model-not-in-catalog`, and
-  `drift.owner-overridden`.
+  `drift.container-config` (declared runtime image/container/ports/volumes/
+  env/secret/Compose drift), `drift.container-not-running`,
+  `drift.isolation` (multi-bot container), `drift.bot-alias`,
+  `drift.model-not-in-catalog`, and `drift.owner-overridden`.
 - **CLI**: `plan`/`apply`/`status`/`watch` infer `orca` when the fold's bots use
   `spec.runtime.adapter: orca` (or accept `--adapter orca`); `--state` supplies
-  the local history/backups/state root. `secrets` remains deployment-managed for
-  Orca. `signals()` derives per-bot watch signals from live inspection
+  the local history/backups/state root and `--secrets-dir` supplies per-bot/
+  shared `0600` secret sources for read-only container mounts. `secrets`
+  remains deployment-managed for Orca. `signals()` derives per-bot watch signals from live inspection
   (liveness, container running/isolation/mounts, owner artifacts, automations
   with IDs/enabled/owner-override, agent-config model, model catalog) and merges
   optional `<state>/signals.json` fixture overrides on top; values are sanitized
@@ -1718,7 +1762,10 @@ Mapping of site phases to GitHub issues (see the issue list for current state):
    ([#9](https://github.com/charterfold/charterfold/issues/9)); live Orca
    runtime transport with in-container automation ops, owner-action reporting,
    in-place config writes and model catalog validation
-   ([#8](https://github.com/charterfold/charterfold/issues/8)); read-only
+   ([#8](https://github.com/charterfold/charterfold/issues/8)); confirm-gated
+   Orca container provisioning from the declarative `runtime` spec (host tree,
+   per-bot image, Compose/container, read-only secret mounts, drift, rollback
+   and owner handoff) ([#70](https://github.com/charterfold/charterfold/issues/70)); read-only
    adoption preview and confirm/override-gated fold import
    ([#28](https://github.com/charterfold/charterfold/issues/28)).
 3. **Prompt + model governance** — shared/exception model policy resolution,

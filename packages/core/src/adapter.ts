@@ -62,6 +62,15 @@ export interface RuntimeContainerInfo {
   agentConfigPath?: string;
   promptRoot?: string;
   mounts?: RuntimeMountInfo[];
+  image?: string;
+  labels?: Record<string, string>;
+  restart?: string;
+  shmSize?: number;
+  memoryMax?: number;
+  memorySwapMax?: number;
+  env?: Record<string, string>;
+  ports?: string[];
+  command?: string[];
 }
 
 export interface PromptLookup {
@@ -87,6 +96,8 @@ export interface RuntimeBot {
   container?: RuntimeContainerInfo;
   owner?: RuntimeBotOwner;
   provisioning?: RuntimeProvisioningSnapshot;
+  /** False when the Orca container exists but the owner has not created the bot card yet. */
+  botExists?: boolean;
   prompts: {
     charter: RuntimePrompt;
     jobs: RuntimeJob[];
@@ -124,7 +135,7 @@ export interface RuntimeSnapshot {
 
 export interface OwnerAction {
   bot: string;
-  action: "create-bot" | "set-avatar" | "init-home-chat";
+  action: "create-bot" | "set-avatar" | "init-home-chat" | "pair-environment";
   status: "pending";
   message: string;
 }

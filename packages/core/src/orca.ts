@@ -2,12 +2,15 @@ import {
   appendFileSync,
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  rmdirSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -42,6 +45,13 @@ import type { CommandRunner } from "./docker.ts";
 import { resolveSkillsForBot } from "./skills.ts";
 import { writeFileInPlace } from "./inplace.ts";
 import { mcpConfigsEqual, mcpRuntimeConfigForBot, normalizeMcpRuntimeConfig } from "./mcp.ts";
+import {
+  buildOrcaRuntime,
+  ORCA_AGENT_CONFIG_TARGET,
+  ORCA_RUNTIME_TEMPLATES_DIR,
+  runtimeDriftChanges,
+} from "./orca-runtime.ts";
+import type { OrcaRuntimeBuild, OrcaRuntimeSummary } from "./orca-runtime.ts";
 import { driftFindings, hashPrompt, hashSecret, PlanError, planFold } from "./plan.ts";
 import { resolveJobModelPolicies, resolveModelPolicies } from "./policy.ts";
 import type {
@@ -54,7 +64,7 @@ import type {
   ModelPolicy,
   RuntimeAgentConfig,
 } from "./types.ts";
-import { compareText } from "./util.ts";
+import { compareText, isOutside } from "./util.ts";
 
 export interface OrcaAdapterOptions {
   root: string;
@@ -70,6 +80,10 @@ export interface OrcaAdapterOptions {
   runtimeUser?: string;
   /** Agent id used to query the model catalog when bot entries omit one. */
   agent?: string;
+  /** Optional recipe -> base image reference map for runtime.image.recipe. */
+  images?: Record<string, string>;
+  /** Directory containing the generic runtime templates (Dockerfile.bot, wrappers). */
+  templatesDir?: string;
 }
 
 interface OrcaLocalState {
@@ -81,6 +95,8 @@ interface OrcaLocalState {
   mcp?: McpRuntimeConfig;
   sharedModel?: string;
   skills?: Array<{ name: string; access: "read-only" | "read-write"; sha256: string }>;
+  runtimeSpec?: OrcaRuntimeSummary;
+  runtimeSpecSha256?: string;
 }
 
 interface ContainerEntry {
@@ -96,6 +112,14 @@ interface ContainerInspect {
   user: string;
   labels: Record<string, string>;
   mounts: RuntimeMountInfo[];
+  image?: string;
+  restart?: string;
+  shmSize?: number;
+  memoryMax?: number;
+  memorySwapMax?: number;
+  env?: Record<string, string>;
+  ports?: string[];
+  command?: string[];
 }
 
 interface BotListEntry {
@@ -171,7 +195,7 @@ function effortSupportedByModel(
   return entry.efforts.some((candidate) => candidate.value === effort);
 }
 
-const DEFAULT_AGENT_CONFIG_PATH = "/home/node/.config/opencode/opencode.json";
+const DEFAULT_AGENT_CONFIG_PATH = ORCA_AGENT_CONFIG_TARGET;
 const DEFAULT_ORCA_HOME = "/home/node/.orca";
 const DEFAULT_RUNTIME_USER = "node";
 const DEFAULT_ORCA_BIN = "orca-ide";
@@ -249,6 +273,77 @@ function parseJson(text: string): unknown {
 
 function firstLine(text: string): string {
   return (text.trim().split("\n")[0] ?? "").slice(0, 200);
+}
+
+function scrubHostPaths(message: string, roots: string[]): string {
+  let text = message;
+  const sorted = [...new Set(roots.filter((root) => root.length > 1))].sort(
+    (a, b) => b.length - a.length,
+  );
+  for (const root of sorted) {
+    text = text.split(root).join("<path>");
+  }
+  text = text.replace(
+    /(^|[\s"'`(=:,])\/[^\s"'`),:]+/g,
+    "$1<host-path>",
+  );
+  return firstLine(text);
+}
+
+function isProvisionedByCharterfold(bot: Fold["bots"][number]): boolean {
+  const runtime = bot.spec.runtime;
+  if (
+    runtime.container !== undefined ||
+    runtime.ports !== undefined ||
+    runtime.volumes !== undefined ||
+    runtime.env !== undefined ||
+    runtime.secretBindings !== undefined
+  ) {
+    return true;
+  }
+  const image = runtime.image;
+  if (image === undefined) return false;
+  if (image.override?.base !== undefined) return true;
+  return image.recipe !== ORCA_IMAGE_RECIPE;
+}
+
+function parsePortBindings(raw: unknown): string[] | undefined {
+  if (!isRecord(raw)) return undefined;
+  const ports: string[] = [];
+  for (const [containerPortRaw, bindings] of Object.entries(raw)) {
+    const slash = containerPortRaw.indexOf("/");
+    const containerPort = slash >= 0 ? containerPortRaw.slice(0, slash) : containerPortRaw;
+    const protocol = slash >= 0 ? containerPortRaw.slice(slash + 1) : "tcp";
+    if (!Array.isArray(bindings)) continue;
+    for (const binding of bindings) {
+      if (!isRecord(binding)) continue;
+      const hostPort = typeof binding.HostPort === "string" ? binding.HostPort : "";
+      if (hostPort.length === 0) continue;
+      const hostIp = typeof binding.HostIp === "string" && binding.HostIp.length > 0 ? binding.HostIp : "";
+      ports.push(
+        `${hostIp.length > 0 ? `${hostIp}:` : ""}${hostPort}:${containerPort}/${protocol}`,
+      );
+    }
+  }
+  return ports.sort(compareText);
+}
+
+function parseEnvArray(raw: unknown): Record<string, string> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const env: Record<string, string> = {};
+  for (const entry of raw) {
+    if (typeof entry !== "string") continue;
+    const index = entry.indexOf("=");
+    if (index <= 0) continue;
+    env[entry.slice(0, index)] = entry.slice(index + 1);
+  }
+  return env;
+}
+
+function parseStringArray(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  if (!raw.every((entry) => typeof entry === "string")) return undefined;
+  return [...(raw as string[])];
 }
 
 function normalizeOrcaSchedule(value: unknown): string {
@@ -484,6 +579,9 @@ export class OrcaAdapter implements Adapter {
   private readonly orcaBin: string;
   private readonly runtimeUser: string;
   private readonly defaultAgent: string;
+  private readonly secretsDir: string | undefined;
+  private readonly images: Record<string, string>;
+  private readonly templatesDir: string;
   private lastCatalogInfo: ModelCatalogInfo | undefined;
   private readonly botLocations = new Map<
     string,
@@ -502,6 +600,9 @@ export class OrcaAdapter implements Adapter {
     this.orcaBin = options.orcaBin ?? DEFAULT_ORCA_BIN;
     this.runtimeUser = options.runtimeUser ?? DEFAULT_RUNTIME_USER;
     this.defaultAgent = options.agent ?? "opencode";
+    this.secretsDir = options.secretsDir !== undefined ? path.resolve(options.secretsDir) : undefined;
+    this.images = { ...(options.images ?? {}) };
+    this.templatesDir = path.resolve(options.templatesDir ?? ORCA_RUNTIME_TEMPLATES_DIR);
   }
 
   private execArgs(
@@ -591,6 +692,32 @@ export class OrcaAdapter implements Adapter {
       mounts,
     };
     if (typeof config.Hostname === "string") info.hostname = config.Hostname;
+    if (typeof config.Image === "string" && config.Image.length > 0) info.image = config.Image;
+    else if (typeof obj.Image === "string" && obj.Image.length > 0) info.image = obj.Image;
+    const hostConfig = isRecord(obj.HostConfig) ? obj.HostConfig : undefined;
+    if (hostConfig !== undefined) {
+      const restartPolicy = isRecord(hostConfig.RestartPolicy)
+        ? hostConfig.RestartPolicy.Name
+        : undefined;
+      if (typeof restartPolicy === "string" && restartPolicy.length > 0) {
+        info.restart = restartPolicy;
+      }
+      if (typeof hostConfig.ShmSize === "number") info.shmSize = hostConfig.ShmSize;
+      if (typeof hostConfig.Memory === "number") info.memoryMax = hostConfig.Memory;
+      if (typeof hostConfig.MemorySwap === "number") info.memorySwapMax = hostConfig.MemorySwap;
+      const portBindings = parsePortBindings(hostConfig.PortBindings);
+      if (portBindings !== undefined) info.ports = portBindings;
+    }
+    const network = isRecord(obj.NetworkSettings) ? obj.NetworkSettings : undefined;
+    if (info.ports === undefined && network !== undefined) {
+      const networkPorts = parsePortBindings(network.Ports);
+      if (networkPorts !== undefined) info.ports = networkPorts;
+    }
+    const env = parseEnvArray(config.Env);
+    if (env !== undefined) info.env = env;
+    const command = parseStringArray(config.Cmd);
+    if (command !== undefined && command.length > 0) info.command = command;
+    else if (typeof config.Cmd === "string" && config.Cmd.length > 0) info.command = [config.Cmd];
     return info;
   }
 
@@ -611,25 +738,38 @@ export class OrcaAdapter implements Adapter {
 
   /**
    * Enumerate regular files inside the container's secret bind mount source(s)
-   * (`/run/secrets` and custom `/run/*-secrets` directories) on the host and
-   * return names with SHA-256 fingerprints only. Secret contents are never
-   * returned, logged, or passed to docker commands.
+   * (`/run/secrets` and custom `/run/*-secrets` directories, or single-file
+   * mounts inside those directories) on the host and return names with SHA-256
+   * fingerprints only. Secret contents are never returned, logged, or passed to
+   * docker commands.
    */
   private readMountedSecrets(mounts: RuntimeMountInfo[]): RuntimeSecret[] {
     const merged = new Map<string, RuntimeSecret>();
     for (const mount of mounts) {
-      if (!this.isSecretMountTarget(mount.target)) continue;
       try {
-        if (!existsSync(mount.source) || !statSync(mount.source).isDirectory()) continue;
-        for (const entry of readdirSync(mount.source, { withFileTypes: true })) {
-          if (!entry.isFile() || !SECRET_NAME_RE.test(entry.name) || merged.has(entry.name)) {
-            continue;
+        const normalizedTarget = mount.target.replace(/\/+$/, "");
+        if (this.isSecretMountTarget(normalizedTarget)) {
+          if (!existsSync(mount.source) || !statSync(mount.source).isDirectory()) continue;
+          for (const entry of readdirSync(mount.source, { withFileTypes: true })) {
+            if (!entry.isFile() || !SECRET_NAME_RE.test(entry.name) || merged.has(entry.name)) {
+              continue;
+            }
+            merged.set(entry.name, {
+              name: entry.name,
+              sha256: hashSecret(readFileSync(path.join(mount.source, entry.name))),
+            });
           }
-          merged.set(entry.name, {
-            name: entry.name,
-            sha256: hashSecret(readFileSync(path.join(mount.source, entry.name))),
-          });
+          continue;
         }
+        const parent = path.posix.dirname(normalizedTarget);
+        if (!this.isSecretMountTarget(parent)) continue;
+        if (!existsSync(mount.source) || !statSync(mount.source).isFile()) continue;
+        const name = path.basename(mount.source);
+        if (!SECRET_NAME_RE.test(name) || merged.has(name)) continue;
+        merged.set(name, {
+          name,
+          sha256: hashSecret(readFileSync(mount.source)),
+        });
       } catch {
         // Unreadable mount source: skip it; other mounts may still contribute.
         continue;
@@ -759,7 +899,87 @@ export class OrcaAdapter implements Adapter {
       if (typeof raw.agent === "string") entryBot.agent = raw.agent;
       botEntries.push(entryBot);
     }
-    if (botEntries.length === 0) return [];
+    if (botEntries.length === 0) {
+      const labelBots = botsFromLabels(labels);
+      const fallback = labelBots.length > 0 ? labelBots : entry.bots;
+      if (fallback.length === 0) return [];
+      const mountedSecrets = this.readMountedSecrets(inspect.mounts);
+      const configMount = inspect.mounts.find(
+        (mount) =>
+          mount.target === DEFAULT_AGENT_CONFIG_PATH || mount.target.endsWith("/opencode.json"),
+      );
+      const configPath = configMount?.target ?? DEFAULT_AGENT_CONFIG_PATH;
+      const configText = await this.readAgentConfigText(
+        containerName,
+        inspect.user,
+        configPath,
+        inspect.mounts,
+      );
+      let agentConfigSha: string | null = null;
+      let parsedConfig: ParsedOpencodeConfig | undefined;
+      if (configText !== null) {
+        agentConfigSha = hashPrompt(configText);
+        try {
+          parsedConfig = parseOpencodeConfig(configText);
+        } catch {
+          parsedConfig = undefined;
+        }
+      }
+      return fallback.map((botName) => {
+        const local = this.readLocalState(botName);
+        const container: RuntimeContainerInfo = {
+          name: containerName,
+          running: inspect.running,
+          hostname: inspect.hostname,
+          user: inspect.user,
+          bots: fallback,
+          isolation: fallback.length > 1 ? "multi-bot" : "ok",
+          agentConfigPath: configPath,
+          mounts: inspect.mounts,
+          ...(inspect.image !== undefined ? { image: inspect.image } : {}),
+          labels,
+          ...(inspect.restart !== undefined ? { restart: inspect.restart } : {}),
+          ...(inspect.shmSize !== undefined ? { shmSize: inspect.shmSize } : {}),
+          ...(inspect.memoryMax !== undefined ? { memoryMax: inspect.memoryMax } : {}),
+          ...(inspect.memorySwapMax !== undefined ? { memorySwapMax: inspect.memorySwapMax } : {}),
+          ...(inspect.env !== undefined ? { env: inspect.env } : {}),
+          ...(inspect.ports !== undefined ? { ports: inspect.ports } : {}),
+          ...(inspect.command !== undefined ? { command: inspect.command } : {}),
+        };
+        const bot: RuntimeBot = {
+          name: botName,
+          adapter: this.id,
+          alias: botName,
+          modelPolicy: local?.modelPolicy ?? "shared",
+          secrets: mountedSecrets,
+          prompts: {
+            charter: { declared: `prompts/${botName}/SOUL.md`, sha256: null },
+            jobs: [],
+          },
+          container,
+          owner: { avatar: false, homeChat: false },
+          botExists: false,
+          runtimeSpecSha256:
+            local?.runtimeSpec?.composeSha256 ?? local?.runtimeSpecSha256 ?? null,
+        };
+        if (parsedConfig !== undefined) bot.mcp = parsedConfig.mcp;
+        if (agentConfigSha !== null) {
+          const agentConfig: RuntimeAgentConfig = {
+            profile: "opencode",
+            sha256: agentConfigSha,
+          };
+          if (parsedConfig !== undefined) agentConfig.model = parsedConfig.model;
+          bot.agentConfig = agentConfig;
+        }
+        if (local?.placement !== undefined) bot.placement = local.placement;
+        this.botLocations.set(botName, {
+          container: containerName,
+          user: inspect.user,
+          promptRoot: path.posix.join(DEFAULT_ORCA_HOME, "bots", botName),
+        });
+        return bot;
+      });
+    }
 
     const automationsRaw = await this.execOrcaJson(
       containerName,
@@ -968,6 +1188,15 @@ export class OrcaAdapter implements Adapter {
         agentConfigPath,
         promptRoot: botDir,
         mounts: inspect.mounts,
+        ...(inspect.image !== undefined ? { image: inspect.image } : {}),
+        labels,
+        ...(inspect.restart !== undefined ? { restart: inspect.restart } : {}),
+        ...(inspect.shmSize !== undefined ? { shmSize: inspect.shmSize } : {}),
+        ...(inspect.memoryMax !== undefined ? { memoryMax: inspect.memoryMax } : {}),
+        ...(inspect.memorySwapMax !== undefined ? { memorySwapMax: inspect.memorySwapMax } : {}),
+        ...(inspect.env !== undefined ? { env: inspect.env } : {}),
+        ...(inspect.ports !== undefined ? { ports: inspect.ports } : {}),
+        ...(inspect.command !== undefined ? { command: inspect.command } : {}),
       };
       const bot: RuntimeBot = {
         name: botInfo.name,
@@ -988,6 +1217,9 @@ export class OrcaAdapter implements Adapter {
           homeChat: botInfo.chatsHome,
         },
       };
+      if (local?.runtimeSpec !== undefined) {
+        bot.runtimeSpecSha256 = local.runtimeSpec.composeSha256;
+      }
       if (parsedConfig !== undefined) bot.mcp = parsedConfig.mcp;
       if (agentConfigSha !== null) {
         const agentConfig: RuntimeAgentConfig = {
@@ -1127,6 +1359,68 @@ export class OrcaAdapter implements Adapter {
     return false;
   }
 
+  private buildRuntime(desired: Fold, bot: Fold["bots"][number]): OrcaRuntimeBuild {
+    try {
+      return buildOrcaRuntime({
+        fold: desired,
+        bot,
+        root: this.root,
+        ...(this.secretsDir !== undefined ? { secretsDir: this.secretsDir } : {}),
+        images: this.images,
+        templatesDir: this.templatesDir,
+      });
+    } catch (error) {
+      if (error instanceof PlanError) throw error;
+      throw new PlanError(
+        `Cannot build Orca runtime for "${bot.name}": ${scrubHostPaths(errorMessage(error), [
+          this.root,
+          this.secretsDir ?? "",
+          this.templatesDir,
+        ])}`,
+      );
+    }
+  }
+
+  private pendingOwnerPlanActions(
+    botName: string,
+    options: { includeCreate: boolean; includePair: boolean },
+  ): PlanAction[] {
+    const actions: PlanAction[] = [];
+    if (options.includeCreate) {
+      actions.push({
+        kind: "owner-action",
+        bot: botName,
+        action: "create-bot",
+        status: "pending",
+        message: `Bot card for "${botName}" must be accepted or created in the Orca UI after pairing`,
+      });
+    }
+    if (options.includePair) {
+      actions.push({
+        kind: "owner-action",
+        bot: botName,
+        action: "pair-environment",
+        status: "pending",
+        message: `Pair the provisioned container for "${botName}" as an Orca environment from the owner's desktop; pairing links/codes are never printed`,
+      });
+    }
+    actions.push({
+      kind: "owner-action",
+      bot: botName,
+      action: "set-avatar",
+      status: "pending",
+      message: `Avatar for "${botName}" is an owner-only action in the Orca UI`,
+    });
+    actions.push({
+      kind: "owner-action",
+      bot: botName,
+      action: "init-home-chat",
+      status: "pending",
+      message: `Home chat initialization for "${botName}" is an owner-only action in the Orca UI`,
+    });
+    return actions;
+  }
+
   plan(desired: Fold, snapshot: RuntimeSnapshot): PlanAction[] {
     const liveBots = new Map(snapshot.bots.map((bot) => [bot.name, bot]));
     const base = planFold(desired, snapshot, {}).filter(
@@ -1158,13 +1452,43 @@ export class OrcaAdapter implements Adapter {
       if (liveBot === undefined) {
         const create = actionsFor(botName).find((action) => action.kind === "create-bot");
         if (create !== undefined) result.push(create);
+        const built = this.buildRuntime(desired, desiredBot);
         result.push({
-          kind: "owner-action",
+          kind: "update-container",
           bot: botName,
-          action: "create-bot",
-          status: "pending",
-          message: `Bot identity/container for "${botName}" must be created in the Orca UI`,
+          mode: "create",
+          changes: [
+            "image",
+            "container",
+            "ports",
+            "volumes",
+            "env",
+            "secretBindings",
+            "secrets",
+          ].sort(compareText),
+          composeSha256: built.composeSha256,
         });
+        result.push(
+          ...this.pendingOwnerPlanActions(botName, { includeCreate: true, includePair: true }),
+        );
+        continue;
+      }
+      const localState = this.readLocalState(botName);
+      if (liveBot.botExists === false) {
+        const built = this.buildRuntime(desired, desiredBot);
+        const changes = runtimeDriftChanges(built.summary, liveBot, localState?.runtimeSpec);
+        if (changes.length > 0) {
+          result.push({
+            kind: "update-container",
+            bot: botName,
+            mode: "update",
+            changes,
+            composeSha256: built.composeSha256,
+          });
+        }
+        result.push(
+          ...this.pendingOwnerPlanActions(botName, { includeCreate: true, includePair: true }),
+        );
         continue;
       }
       const actions = actionsFor(botName)
@@ -1209,11 +1533,23 @@ export class OrcaAdapter implements Adapter {
         });
       }
       const desiredSkillsForBot = this.desiredSkillsFor(desired, botName);
-      const liveStateForSkills = this.readLocalState(botName);
       if (
-        JSON.stringify(desiredSkillsForBot) !== JSON.stringify(liveStateForSkills?.skills ?? [])
+        JSON.stringify(desiredSkillsForBot) !== JSON.stringify(localState?.skills ?? [])
       ) {
         filtered.push({ kind: "update-skills", bot: botName, skills: desiredSkillsForBot });
+      }
+      if (localState?.runtimeSpec !== undefined || isProvisionedByCharterfold(desiredBot)) {
+        const built = this.buildRuntime(desired, desiredBot);
+        const changes = runtimeDriftChanges(built.summary, liveBot, localState?.runtimeSpec);
+        if (changes.length > 0) {
+          filtered.unshift({
+            kind: "update-container",
+            bot: botName,
+            mode: "update",
+            changes,
+            composeSha256: built.composeSha256,
+          });
+        }
       }
       if (liveBot.container?.isolation === "multi-bot") {
         // Reported by verify; never silently split a shared container.
@@ -1242,6 +1578,325 @@ export class OrcaAdapter implements Adapter {
       else result.push(...filtered);
     }
     return result;
+  }
+
+  private async applyOrcaProvisioning(
+    desired: Fold,
+    desiredBot: Fold["bots"][number],
+    action: Extract<PlanAction, { kind: "update-container" }>,
+    context: {
+      liveBot?: RuntimeBot;
+      backupFile?: (relative: string, absolute: string) => void;
+    },
+  ): Promise<OrcaRuntimeSummary> {
+    const botName = desiredBot.name;
+    const built = this.buildRuntime(desired, desiredBot);
+    if (built.composeSha256 !== action.composeSha256) {
+      throw new PlanError(
+        `Stale plan for bot "${botName}" container config; re-run plan`,
+      );
+    }
+    const containerName = String(built.summary.container.name);
+    if (
+      context.liveBot?.container !== undefined &&
+      context.liveBot.container.name !== containerName
+    ) {
+      throw new PlanError(
+        `Changing the container name for bot "${botName}" from "${context.liveBot.container.name}" to "${containerName}" is unsupported; remove and re-provision the bot`,
+      );
+    }
+    const declaredSecrets = desiredBot.spec.runtime.secrets ?? [];
+    if (declaredSecrets.length > 0 && this.secretsDir === undefined) {
+      throw new PlanError(
+        `Orca container provisioning requires --secrets-dir to materialize declared secrets for bot "${botName}"`,
+      );
+    }
+    for (const binding of built.summary.secretBindings) {
+      if (!built.secretFiles.some((entry) => entry.name === binding.secret)) {
+        throw new PlanError(
+          `Orca container provisioning requires a secret source for "${binding.secret}" on bot "${botName}"`,
+        );
+      }
+    }
+    const lstatIfExists = (file: string): ReturnType<typeof lstatSync> | undefined => {
+      try {
+        return lstatSync(file);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw error;
+      }
+    };
+    const checkNoSymlinkComponents = (baseDir: string, target: string, label: string): void => {
+      const resolvedBase = path.resolve(baseDir);
+      const resolvedTarget = path.resolve(target);
+      if (isOutside(resolvedBase, resolvedTarget)) return;
+      const baseStats = lstatIfExists(resolvedBase);
+      if (baseStats?.isSymbolicLink()) {
+        throw new PlanError(`Refusing to traverse symlink for ${label}`);
+      }
+      const parts = path.relative(resolvedBase, resolvedTarget).split(path.sep).filter(Boolean);
+      let current = resolvedBase;
+      for (const part of parts) {
+        current = path.join(current, part);
+        const stats = lstatIfExists(current);
+        if (stats === undefined) break;
+        if (stats.isSymbolicLink()) {
+          throw new PlanError(`Refusing to traverse symlink for ${label}`);
+        }
+      }
+    };
+    for (const dir of built.hostDirs) {
+      const stats = lstatIfExists(dir.absolute);
+      if (stats === undefined) continue;
+      if (stats.isSymbolicLink()) {
+        throw new PlanError(
+          `Refusing to use symlink as host data path for ${dir.relative}`,
+        );
+      }
+      if (!stats.isDirectory()) {
+        throw new PlanError(
+          `Host data path for ${dir.relative} exists and is not a directory`,
+        );
+      }
+    }
+    for (const file of built.files) {
+      if (path.basename(file.absolute) === "MEMORY.md") {
+        throw new PlanError("Refusing to overwrite bot-owned MEMORY.md");
+      }
+      const stats = lstatIfExists(file.absolute);
+      if (stats === undefined) continue;
+      if (stats.isSymbolicLink()) {
+        throw new PlanError(`Refusing to write through symlink for ${file.relative}`);
+      }
+      if (!stats.isFile()) {
+        throw new PlanError(
+          `Cannot write ${file.relative}: path exists and is not a regular file`,
+        );
+      }
+    }
+    const botDirForChecks = path.resolve(this.root, "bots", botName);
+    for (const file of built.files) {
+      if (!isOutside(botDirForChecks, file.absolute)) {
+        checkNoSymlinkComponents(botDirForChecks, file.absolute, file.relative);
+      }
+    }
+    for (const secret of built.secretFiles) {
+      if (!existsSync(secret.source) || !statSync(secret.source).isFile()) {
+        throw new PlanError(
+          `Secret source is missing for "${secret.name}" on bot "${botName}"`,
+        );
+      }
+      const stats = lstatIfExists(secret.target);
+      if (stats === undefined) continue;
+      if (stats.isSymbolicLink()) {
+        throw new PlanError(`Refusing to write through symlink for ${secret.relative}`);
+      }
+      if (!stats.isFile()) {
+        throw new PlanError(
+          `Cannot write ${secret.relative}: path exists and is not a regular file`,
+        );
+      }
+      checkNoSymlinkComponents(botDirForChecks, secret.target, secret.relative);
+    }
+
+    const botDir = path.resolve(this.root, "bots", botName);
+    const composePath = path.resolve(botDir, "compose.yaml");
+    const secretDir = path.resolve(botDir, "secrets");
+    const undo: Array<() => void> = [];
+    const trackDir = (dir: string, mode: number): void => {
+      const missing: string[] = [];
+      let current = dir;
+      while (!existsSync(current)) {
+        missing.unshift(current);
+        const parent = path.dirname(current);
+        if (parent === current) break;
+        current = parent;
+      }
+      for (const entry of missing) {
+        mkdirSync(entry, { mode });
+        chmodSync(entry, mode);
+        undo.push(() => {
+          try {
+            rmdirSync(entry);
+          } catch {
+            // Not empty or already gone; keep the directory.
+          }
+        });
+      }
+    };
+    const writeTracked = (
+      absolute: string,
+      data: string | Buffer,
+      mode: number,
+      options: {
+        display: string;
+        seedOnly?: boolean;
+        backupRelative?: string;
+      },
+    ): void => {
+      const stats = lstatIfExists(absolute);
+      if (stats !== undefined) {
+        if (stats.isSymbolicLink()) {
+          throw new PlanError(`Refusing to write through symlink for ${options.display}`);
+        }
+        if (!stats.isFile()) {
+          throw new PlanError(
+            `Cannot write ${options.display}: path exists and is not a regular file`,
+          );
+        }
+      }
+      if (options.seedOnly === true && stats !== undefined) return;
+      if (stats !== undefined && options.backupRelative !== undefined) {
+        context.backupFile?.(options.backupRelative, absolute);
+      }
+      const previous =
+        stats !== undefined
+          ? { data: readFileSync(absolute), mode: statSync(absolute).mode & 0o777 }
+          : undefined;
+      const parent = path.dirname(absolute);
+      const insideBot = !isOutside(botDir, absolute);
+      trackDir(parent, insideBot ? 0o700 : 0o755);
+      const temp = `${absolute}.tmp-${process.pid}-${Date.now()}`;
+      writeFileSync(temp, data, { mode });
+      chmodSync(temp, mode);
+      renameSync(temp, absolute);
+      undo.push(() => {
+        if (previous === undefined) {
+          if (existsSync(absolute)) unlinkSync(absolute);
+          return;
+        }
+        const restore = `${absolute}.restore-${process.pid}-${Date.now()}`;
+        writeFileSync(restore, previous.data, { mode: previous.mode });
+        chmodSync(restore, previous.mode);
+        renameSync(restore, absolute);
+      });
+    };
+
+    let composeAttempted = false;
+    const secretValuesToRedact: string[] = [];
+    const redactSecrets = (text: string): string => {
+      let output = text;
+      for (const value of secretValuesToRedact) {
+        if (value.length >= 4) output = output.split(value).join("<secret>");
+      }
+      return output;
+    };
+    const scrubRoots = [
+      this.root,
+      botDir,
+      built.imageBuild.contextDir,
+      composePath,
+      ...(this.secretsDir !== undefined ? [this.secretsDir] : []),
+      this.templatesDir,
+      ...built.hostDirs.map((dir) => dir.absolute),
+      ...built.files.map((file) => file.absolute),
+      ...built.secretFiles.flatMap((secret) => [secret.source, secret.target]),
+    ];
+    try {
+      trackDir(botDir, 0o700);
+      chmodSync(botDir, 0o700);
+      for (const dir of built.hostDirs) {
+        trackDir(dir.absolute, dir.mode);
+      }
+      for (const file of built.files) {
+        writeTracked(file.absolute, file.content, file.mode, {
+          display: file.relative,
+          ...(file.seedOnly === true ? { seedOnly: true } : {}),
+          ...(file.backupRelative !== undefined
+            ? { backupRelative: file.backupRelative }
+            : {}),
+        });
+      }
+      if (built.secretFiles.length > 0) {
+        trackDir(secretDir, 0o700);
+        chmodSync(secretDir, 0o700);
+        for (const secret of built.secretFiles) {
+          const data = readFileSync(secret.source);
+          const textValue = data.toString("utf8").trim();
+          if (textValue.length > 0) secretValuesToRedact.push(textValue);
+          writeTracked(secret.target, data, secret.mode, { display: secret.relative });
+        }
+      }
+
+      const runStep = async (
+        step: string,
+        relative: string,
+        args: string[],
+      ): Promise<void> => {
+        const result = await this.runner.run("docker", args);
+        if (result.exitCode !== 0) {
+          const detail = firstLine(result.stderr || result.stdout) || `exit ${result.exitCode}`;
+          throw new PlanError(
+            `Orca provisioning failed at ${step} (${relative}): ${redactSecrets(scrubHostPaths(detail, scrubRoots))}`,
+          );
+        }
+      };
+      const image = built.imageBuild;
+      if (image.baseToolsTag !== undefined) {
+        await runStep("base image build", "image/base.Dockerfile", [
+          "build",
+          "-f",
+          path.resolve(image.contextDir, "base.Dockerfile"),
+          "--build-arg",
+          `BASE_IMAGE=${image.baseRef}`,
+          ...(image.tools.length > 0
+            ? ["--build-arg", `TOOL_PROFILES=${image.tools.join(",")}`]
+            : []),
+          "-t",
+          image.baseToolsTag,
+          image.contextDir,
+        ]);
+      }
+      await runStep("per-bot image build", "image/Dockerfile", [
+        "build",
+        "-f",
+        path.resolve(image.contextDir, "Dockerfile"),
+        "--build-arg",
+        `BASE_IMAGE=${image.finalBaseRef}`,
+        "-t",
+        image.imageTag,
+        image.contextDir,
+      ]);
+      composeAttempted = true;
+      await runStep("container start", "compose.yaml", [
+        "compose",
+        "-f",
+        composePath,
+        "up",
+        "-d",
+        "--remove-orphans",
+        "--force-recreate",
+      ]);
+    } catch (error) {
+      for (const step of [...undo].reverse()) {
+        try {
+          step();
+        } catch {
+          // Best-effort rollback; surface the original failure below.
+        }
+      }
+      if (composeAttempted) {
+        try {
+          if (context.liveBot !== undefined) {
+            await this.runner.run("docker", [
+              "compose",
+              "-f",
+              composePath,
+              "up",
+              "-d",
+              "--remove-orphans",
+            ]);
+          } else {
+            await this.runner.run("docker", ["rm", "-f", containerName]);
+          }
+        } catch {
+          // Best-effort cleanup; the original failure is more actionable.
+        }
+      }
+      const message = error instanceof PlanError ? error.message : errorMessage(error);
+      throw new PlanError(redactSecrets(scrubHostPaths(message, scrubRoots)));
+    }
+    return built.summary;
   }
 
   async apply(desired: Fold, actions: PlanAction[]): Promise<ApplyResult> {
@@ -1289,14 +1944,41 @@ export class OrcaAdapter implements Adapter {
         for (const action of botActions) {
           if (action.kind === "owner-action") ownerFromAction(action);
           else if (action.kind === "create-bot") {
+            if (desiredBot !== undefined) {
+              applied++;
+              changedBots.add(botName);
+            }
             if (!ownerActions.some((entry) => entry.bot === botName && entry.action === "create-bot")) {
               ownerActions.push({
                 bot: botName,
                 action: "create-bot",
                 status: "pending",
-                message: `Bot identity/container for "${botName}" must be created in the Orca UI`,
+                message: `Bot card for "${botName}" must be accepted or created in the Orca UI after pairing`,
               });
             }
+          } else if (action.kind === "update-container" && desiredBot !== undefined) {
+            const summary = await this.applyOrcaProvisioning(desired, desiredBot, action, {});
+            const nextState: OrcaLocalState = {
+              version: 1,
+              name: botName,
+              adapter: desiredBot.spec.runtime.adapter,
+              modelPolicy: desiredBot.spec.modelPolicy,
+              runtimeSpec: summary,
+              runtimeSpecSha256: summary.composeSha256,
+            };
+            if (desiredBot.spec.runtime.placement !== undefined) {
+              nextState.placement = desiredBot.spec.runtime.placement;
+            }
+            if (desired.sharedModelPolicy !== undefined) {
+              nextState.sharedModel = desired.sharedModelPolicy.model;
+            }
+            atomicWrite(
+              path.join(this.root, "bots", botName, "state.json"),
+              `${JSON.stringify(nextState, null, 2)}\n`,
+              0o600,
+            );
+            applied++;
+            changedBots.add(botName);
           } else if (action.kind === "remove-bot") {
             // No live container to delete; clean up any local state and count it.
             const localDir = path.join(this.root, "bots", botName);
@@ -1353,6 +2035,15 @@ export class OrcaAdapter implements Adapter {
         mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
         chmodSync(path.dirname(target), 0o700);
         writeFileSync(target, text, { mode: 0o600 });
+        chmodSync(target, 0o600);
+      };
+      const backupLocalFile = (relative: string, absolute: string): void => {
+        if (!existsSync(absolute) || !statSync(absolute).isFile()) return;
+        const dir = ensureBackupDir();
+        const target = path.join(dir, relative);
+        mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+        chmodSync(path.dirname(target), 0o700);
+        writeFileSync(target, readFileSync(absolute), { mode: 0o600 });
         chmodSync(target, 0o600);
       };
       const backupRelative = async (remotePath: string, relative: string): Promise<string | null> => {
@@ -1785,8 +2476,28 @@ export class OrcaAdapter implements Adapter {
           case "remove-secret":
             // Secret values stay deployment-managed; never touched by Orca adapter.
             break;
-          case "update-container":
+          case "update-container": {
+            const summary = await this.applyOrcaProvisioning(desired, desiredBot, action, {
+              liveBot,
+              backupFile: backupLocalFile,
+            });
+            const next: OrcaLocalState = state ?? {
+              version: 1,
+              name: botName,
+              adapter: desiredBot.spec.runtime.adapter,
+              modelPolicy: desiredBot.spec.modelPolicy,
+            };
+            next.adapter = desiredBot.spec.runtime.adapter;
+            next.modelPolicy = desiredBot.spec.modelPolicy;
+            if (desiredBot.spec.runtime.placement === undefined) delete next.placement;
+            else next.placement = desiredBot.spec.runtime.placement;
+            next.runtimeSpec = summary;
+            next.runtimeSpecSha256 = summary.composeSha256;
+            state = next;
+            stateChanged = true;
+            applied++;
             break;
+          }
           case "remove-bot":
             // Handled before the per-action loop (removes the dedicated container).
             break;

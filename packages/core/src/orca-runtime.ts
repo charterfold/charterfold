@@ -1,1686 +1,936 @@
-import { createHash } from "node:crypto";
-import {
-  appendFileSync,
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
-import type { HistoryEntry } from "./adapter.ts";
-import { LocalCommandRunner } from "./docker.ts";
+import { fileURLToPath } from "node:url";
+import { stringify } from "yaml";
+import { resolveAgentConfigForBot } from "./agent-config.ts";
 import type { CommandRunner } from "./docker.ts";
-import { PlanError } from "./plan.ts";
-import { resolveJobModelPolicies, resolveModelPolicies } from "./policy.ts";
-import type { Fold } from "./types.ts";
-import { compareText } from "./util.ts";
+import { hashPrompt, hashSecret, PlanError } from "./plan.ts";
+import { secretScopeFor } from "./secrets.ts";
+import type {
+  Fold,
+  LoadedBot,
+  RuntimeAgentConfig,
+  RuntimeContainerSpec,
+  RuntimeSecretBinding,
+  RuntimeVolumeSpec,
+} from "./types.ts";
+import { compareText, isOutside } from "./util.ts";
 
-export const ORCA_RUNTIME_MANIFEST = "manifest.json";
-const DEFAULT_RELEASE_REPO = "stablyai/orca";
-const DEFAULT_RELEASE_ASSET = "orca-server-linux-x64.tar.gz";
-const DEFAULT_RELEASE_CHECKSUMS = "orca-server-sha256sums.txt";
-const DEFAULT_VERIFY_TIMEOUT_MS = 60_000;
-const DEFAULT_POLL_INTERVAL_MS = 2_000;
-const VERSION_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-const IMAGE_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
-const BOT_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
-const CONTAINER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
-const AGENT_RE = /^[a-z0-9][a-z0-9._-]*$/;
-const BUILD_ARG_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const ASSET_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
-const TAG_PREFIX_RE = /^[A-Za-z0-9._-]*$/;
-const ROLLBACK_NOTE =
-  "If a build or container fails, bots already recreated roll back to their previous image and the previous server tarball is restored. Other console actions stay untouched.";
+export const ORCA_RUNTIME_TEMPLATES_DIR = path.resolve(
+  fileURLToPath(new URL("../../../templates/runtime", import.meta.url)),
+);
+export const ORCA_AGENT_CONFIG_TARGET = "/home/node/.config/opencode/opencode.json";
+export const ORCA_HOME_TARGET = "/home/node/.orca";
+export const ORCA_ENV_MANIFEST_TARGET = "/run/charterfold/env-at-startup.list";
 
-export interface OrcaRuntimeFetchResponse {
-  ok: boolean;
-  status: number;
-  arrayBuffer(): Promise<ArrayBuffer>;
-  text(): Promise<string>;
-  json?(): Promise<unknown>;
-}
+const AGENT_CONFIG_FILENAME = "agent-config.json";
+const COMPOSE_FILENAME = "compose.yaml";
+const MANIFEST_FILENAME = "env-at-startup.list";
+const RUNTIME_WRAPPER_FILES = [
+  "gh-wrapper.sh",
+  "git-credential-helper.sh",
+  "load-secret-env.sh",
+  "entrypoint.sh",
+];
+const DEFAULT_ORCA_IMAGES: Record<string, string> = {
+  "example-runtime": "example/runtime-base:1.2.3",
+  "orca-runtime": "example/runtime-base:1.2.3",
+};
+const FORBIDDEN_BIND_PREFIXES = [
+  "/etc",
+  "/bin",
+  "/sbin",
+  "/usr",
+  "/lib",
+  "/lib64",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/boot",
+  "/root",
+];
 
-export type OrcaRuntimeFetch = (
-  url: string,
-  init?: { headers?: Record<string, string> },
-) => Promise<OrcaRuntimeFetchResponse>;
+export const DEFAULT_ORCA_IMAGES_MAP = DEFAULT_ORCA_IMAGES;
+export const ORCA_AGENT_CONFIG_FILENAME = AGENT_CONFIG_FILENAME;
+export const ORCA_COMPOSE_FILENAME = COMPOSE_FILENAME;
+export const ORCA_MANIFEST_FILENAME = MANIFEST_FILENAME;
+export const ORCA_RUNTIME_WRAPPER_FILES = RUNTIME_WRAPPER_FILES;
 
-export interface OrcaRuntimeManagerOptions {
-  runtimeRoot?: string;
-  fold?: Fold;
-  runner?: CommandRunner;
-  fetch?: OrcaRuntimeFetch;
-  clock?: () => Date;
-  actor?: string;
-  stateRoot?: string;
-  orcaBin?: string;
-  runtimeUser?: string;
-  targetVersion?: string;
-  verifyTimeoutMs?: number;
-  pollIntervalMs?: number;
-  sleep?: (ms: number) => Promise<void>;
-}
-
-export interface OrcaRuntimeBaseStatus {
+export interface OrcaRuntimeSummary {
+  recipe: string;
+  baseImage: string;
+  finalBaseImage: string;
+  tools: string[];
   image: string;
-  tag: string | null;
-  context: string;
-  dockerfile: string;
-  tarball: string;
-  tarballPresent: boolean;
-  sourceUrl: string | null;
-  checksumsUrl: string | null;
+  container: Record<string, unknown>;
+  ports: string[];
+  volumes: string[];
+  mounts: Array<{ source: string; target: string; readOnly: boolean }>;
+  env: Record<string, string>;
+  environment: Record<string, string>;
+  labels: Record<string, string>;
+  secretBindings: RuntimeSecretBinding[];
+  secretFingerprints: Record<string, string>;
+  composeSha256: string;
 }
 
-export interface OrcaRuntimeBotStatus {
+export interface OrcaRuntimeManagedFile {
+  absolute: string;
+  /** Relative to the Orca bot state directory when inside it, else a safe label. */
+  relative: string;
+  content: string;
+  mode: number;
+  /** Seed only when the file is absent; never clobber existing content. */
+  seedOnly?: boolean;
+  /** Backup relative path under `<state>/backups/<bot>/<stamp>/` (non-secret only). */
+  backupRelative?: string;
+}
+
+export interface OrcaRuntimeSecretFile {
   name: string;
-  container: string;
-  image: string;
-  tag: string | null;
-  context: string;
-  dockerfile: string;
-  composeFile: string;
-  composeService: string;
-  running: boolean;
-  runningVersion: string | null;
-  runningImage: string | null;
-  targetVersion: string | null;
-  updateNeeded: boolean;
-  models: string[];
-  warnings: string[];
+  source: string;
+  target: string;
+  relative: string;
+  backupRelative?: never;
+  mode: number;
 }
 
-export type OrcaRuntimeTargetSource = "explicit" | "latest" | null;
-
-export interface OrcaRuntimeStatus {
-  ok: true;
-  supported: boolean;
-  reason?: string;
-  warnings: string[];
-  latestVersion: string | null;
-  targetVersion: string | null;
-  targetSource: OrcaRuntimeTargetSource;
-  lastAppliedVersion: string | null;
-  releaseError: string | null;
-  updateAvailable: boolean;
-  upToDate: boolean;
-  checkedAt: string;
-  base: OrcaRuntimeBaseStatus | null;
-  bots: OrcaRuntimeBotStatus[];
-}
-
-export interface OrcaRuntimeUpdatePreview extends OrcaRuntimeStatus {
-  preview: true;
-  ready: boolean;
-  rollbackNote: string;
-}
-
-export interface OrcaRuntimeUpdateStep {
-  step: string;
-  status: "done" | "failed" | "skipped";
-  bot?: string;
-  message?: string;
-}
-
-export interface OrcaRuntimeRollbackOutcome {
-  attempted: boolean;
-  succeeded: boolean;
-  restoredBots: string[];
-  failedBots: string[];
-  tarballRestored: boolean;
-  manifestRestored: boolean;
-  errors: string[];
-}
-
-export interface OrcaRuntimeUpdateBotResult {
-  name: string;
-  container: string;
-  image: string;
-  from: string | null;
-  to: string;
-  built: boolean;
-  recreated: boolean;
-  verified: boolean;
-  rolledBack: boolean;
-}
-
-export interface OrcaRuntimeUpdateResult {
-  ok: boolean;
-  preview: false;
-  supported: boolean;
-  targetVersion: string;
-  fromVersion: string | null;
-  base: {
-    image: string;
-    tag: string;
-    built: boolean;
-    backupPath: string | null;
+export interface OrcaRuntimeBuild {
+  summary: OrcaRuntimeSummary;
+  compose: string;
+  composeSha256: string;
+  manifest: string;
+  manifestLines: string[];
+  agentConfig: {
+    profile: RuntimeAgentConfig["profile"];
+    content: string;
+    sha256: string | null;
+    model: string | null;
+    servers: string[];
+    disabled: string[];
   };
-  bots: OrcaRuntimeUpdateBotResult[];
-  steps: OrcaRuntimeUpdateStep[];
-  error?: { step: string; bot?: string; models?: string[]; message: string };
-  rollback: OrcaRuntimeRollbackOutcome;
-  historyRecorded: boolean;
-  manifestUpdated: boolean;
-  timestamp: string;
-}
-
-export class OrcaRuntimeUpdateError extends PlanError {
-  readonly result: OrcaRuntimeUpdateResult;
-
-  constructor(message: string, result: OrcaRuntimeUpdateResult) {
-    super(message);
-    this.name = "OrcaRuntimeUpdateError";
-    this.result = result;
-  }
-}
-
-interface ParsedManifestBase {
-  image: string;
-  context: string;
-  contextAbs: string;
-  dockerfile: string;
-  dockerfileAbs: string;
-  tarball: string;
-  tarballAbs: string;
-  versionArg: string;
-}
-
-interface ParsedManifestBot {
-  name: string;
-  image: string;
-  context: string;
-  contextAbs: string;
-  dockerfile: string;
-  dockerfileAbs: string;
-  composeFile: string;
-  composeFileAbs: string;
-  composeService: string;
-  container: string;
-  baseArg: string;
-  versionArg: string;
-  agent: string;
-  user?: string;
-}
-
-interface ParsedManifest {
-  rootAbs: string;
-  rootReal: string;
-  manifestPath: string;
-  manifestMode: number;
-  raw: Record<string, unknown>;
-  schemaVersion: 1;
-  lastAppliedVersion: string | null;
-  release: {
-    repo: string;
-    tagPrefix: string;
-    asset: string;
-    checksumsAsset: string;
+  imageBuild: {
+    contextDir: string;
+    relativeContextDir: string;
+    imageTag: string;
+    baseRef: string;
+    finalBaseRef: string;
+    tools: string[];
+    baseToolsTag?: string;
+    baseDockerfile?: string;
+    dockerfile: string;
+    contextFiles: Array<{ relative: string; content: string }>;
   };
-  base: ParsedManifestBase;
-  bots: ParsedManifestBot[];
-  verify: {
-    timeoutMs?: number;
-    pollIntervalMs?: number;
-  };
+  files: OrcaRuntimeManagedFile[];
+  hostDirs: Array<{ absolute: string; relative: string; mode: number }>;
+  secretFiles: OrcaRuntimeSecretFile[];
 }
 
-interface BuildInputCheck {
-  errors: string[];
-  warnings: string[];
-}
-
-interface LiveContainerState {
-  running: boolean;
-  image: string | null;
-  user: string;
-  error?: string;
-}
-
-class StepFailure extends Error {
-  readonly step: string;
-  readonly bot?: string;
-  readonly models?: string[];
-
-  constructor(step: string, message: string, bot?: string, models?: string[]) {
-    super(message);
-    this.name = "StepFailure";
-    this.step = step;
-    if (bot !== undefined) this.bot = bot;
-    if (models !== undefined) this.models = models;
-  }
+export interface OrcaRuntimeBuildOptions {
+  fold: Fold;
+  bot: LoadedBot;
+  root: string;
+  templatesDir?: string;
+  images?: Record<string, string>;
+  secretsDir?: string;
 }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function firstLine(text: string): string {
-  return (text.trim().split("\n")[0] ?? "").slice(0, 240);
+function confined(root: string, candidate: string, label: string): string {
+  const resolvedRoot = path.resolve(root);
+  const resolved = path.resolve(candidate);
+  if (isOutside(resolvedRoot, resolved)) {
+    throw new PlanError(`Path escapes the Orca bot state directory: ${label}`);
+  }
+  return resolved;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function botRelative(root: string, botName: string, absolute: string): string {
+  const botDir = path.resolve(root, "bots", botName);
+  if (!isOutside(botDir, absolute)) {
+    return path.relative(botDir, absolute).split(path.sep).join("/");
+  }
+  return absolute;
 }
 
-function normalizeVersion(raw: string, field: string): string {
-  const trimmed = raw.trim();
-  if (!VERSION_RE.test(trimmed)) {
-    throw new PlanError(`${field} must be a valid Orca version (for example 1.4.329)`);
+function assertSafeBindSource(source: string, target: string): void {
+  if (source.includes("\0") || source.split("/").includes("..")) {
+    throw new PlanError(`Bind volume source for "${target}" must be a safe absolute path without .. segments`);
   }
-  return trimmed.startsWith("v") ? trimmed.slice(1) : trimmed;
-}
-
-function requireString(
-  raw: Record<string, unknown>,
-  field: string,
-  label: string,
-  fallback?: string,
-): string {
-  const value = raw[field] === undefined ? fallback : raw[field];
-  if (typeof value !== "string" || value.trim().length === 0) {
-    throw new PlanError(`${label}.${field} must be a non-empty string`);
+  const resolved = path.resolve(source);
+  if (resolved === path.parse(resolved).root) {
+    throw new PlanError(`Bind volume source for "${target}" cannot be the host root path`);
   }
-  return value.trim();
-}
-
-function validateImageRepo(value: string, field: string): string {
-  if (!IMAGE_REPO_RE.test(value) || value.includes("..")) {
-    throw new PlanError(`${field} must be an image repository name without a tag`);
-  }
-  return value;
-}
-
-function validateBuildArg(value: string, field: string): string {
-  if (!BUILD_ARG_RE.test(value)) {
-    throw new PlanError(`${field} must be a valid build argument name`);
-  }
-  return value;
-}
-
-function nearestExistingAncestor(target: string): string {
-  let cursor = target;
-  while (!existsSync(cursor)) {
-    const parent = path.dirname(cursor);
-    if (parent === cursor) break;
-    cursor = parent;
-  }
-  return cursor;
-}
-
-function resolveContainedPath(
-  rootAbs: string,
-  rootReal: string,
-  baseAbs: string,
-  relative: string,
-  field: string,
-): string {
-  if (
-    typeof relative !== "string" ||
-    relative.trim().length === 0 ||
-    relative.includes("\0") ||
-    path.isAbsolute(relative)
-  ) {
-    throw new PlanError(`${field} must be a relative path inside the runtime root`);
-  }
-  const normalized = relative.replace(/\\/g, "/");
-  if (normalized.startsWith("/")) {
-    throw new PlanError(`${field} must be a relative path inside the runtime root`);
-  }
-  const target = path.resolve(baseAbs, normalized);
-  const withinBase = path.relative(baseAbs, target);
-  if (withinBase === "" || withinBase === ".." || withinBase.startsWith(`..${path.sep}`) || path.isAbsolute(withinBase)) {
-    const rootScoped = path.resolve(baseAbs) === path.resolve(rootAbs);
-    throw new PlanError(
-      `${field} escapes ${rootScoped ? "the runtime root" : "its build context"}`,
-    );
-  }
-  const withinRoot = path.relative(rootAbs, target);
-  if (withinRoot === "" || withinRoot === ".." || withinRoot.startsWith(`..${path.sep}`) || path.isAbsolute(withinRoot)) {
-    throw new PlanError(`${field} escapes the runtime root`);
-  }
-  const existing = nearestExistingAncestor(target);
-  const realExisting = realpathSync(existing);
-  const suffix = path.relative(existing, target);
-  const resolvedReal = path.resolve(realExisting, suffix);
-  const realWithinRoot = path.relative(rootReal, resolvedReal);
-  if (
-    realWithinRoot === ".." ||
-    realWithinRoot.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(realWithinRoot)
-  ) {
-    throw new PlanError(`${field} resolves outside the runtime root`);
-  }
-  return target;
-}
-
-function parseManifest(runtimeRoot: string): ParsedManifest {
-  const rootAbs = path.resolve(runtimeRoot);
-  if (!existsSync(rootAbs) || !statSync(rootAbs).isDirectory()) {
-    throw new PlanError("the configured Orca runtime root directory does not exist");
-  }
-  const rootReal = realpathSync(rootAbs);
-  const manifestPath = path.join(rootAbs, ORCA_RUNTIME_MANIFEST);
-  if (!existsSync(manifestPath) || !statSync(manifestPath).isFile()) {
-    throw new PlanError(`${ORCA_RUNTIME_MANIFEST} is missing from the configured runtime root`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as unknown;
-  } catch (error) {
-    throw new PlanError(`${ORCA_RUNTIME_MANIFEST} is not valid JSON: ${firstLine(errorMessage(error))}`);
-  }
-  if (!isRecord(parsed)) {
-    throw new PlanError(`${ORCA_RUNTIME_MANIFEST} must be a JSON object`);
-  }
-  if (parsed.schemaVersion !== 1) {
-    throw new PlanError(`${ORCA_RUNTIME_MANIFEST} schemaVersion must be 1`);
-  }
-
-  const rawRelease = isRecord(parsed.release) ? parsed.release : {};
-  const release = {
-    repo:
-      typeof rawRelease.repo === "string" && rawRelease.repo.trim().length > 0
-        ? rawRelease.repo.trim()
-        : DEFAULT_RELEASE_REPO,
-    tagPrefix:
-      typeof rawRelease.tagPrefix === "string"
-        ? rawRelease.tagPrefix
-        : "v",
-    asset:
-      typeof rawRelease.asset === "string" && rawRelease.asset.trim().length > 0
-        ? rawRelease.asset.trim()
-        : DEFAULT_RELEASE_ASSET,
-    checksumsAsset:
-      typeof rawRelease.checksumsAsset === "string" && rawRelease.checksumsAsset.trim().length > 0
-        ? rawRelease.checksumsAsset.trim()
-        : DEFAULT_RELEASE_CHECKSUMS,
-  };
-  if (!REPO_RE.test(release.repo)) {
-    throw new PlanError("release.repo must be a GitHub owner/repo pair");
-  }
-  if (!TAG_PREFIX_RE.test(release.tagPrefix)) {
-    throw new PlanError("release.tagPrefix must contain only tag-safe characters");
-  }
-  if (!ASSET_RE.test(release.asset)) {
-    throw new PlanError("release.asset must be a safe asset filename");
-  }
-  if (!ASSET_RE.test(release.checksumsAsset)) {
-    throw new PlanError("release.checksumsAsset must be a safe asset filename");
-  }
-
-  if (!isRecord(parsed.base)) {
-    throw new PlanError("manifest.base must be a mapping");
-  }
-  const rawBase = parsed.base;
-  const baseContext = requireString(rawBase, "context", "manifest.base");
-  const baseContextAbs = resolveContainedPath(
-    rootAbs,
-    rootReal,
-    rootAbs,
-    baseContext,
-    "manifest.base.context",
-  );
-  const baseDockerfile = requireString(rawBase, "dockerfile", "manifest.base", "Dockerfile");
-  const baseDockerfileAbs = resolveContainedPath(
-    rootAbs,
-    rootReal,
-    baseContextAbs,
-    baseDockerfile,
-    "manifest.base.dockerfile",
-  );
-  const baseTarball = requireString(rawBase, "tarball", "manifest.base");
-  const baseTarballAbs = resolveContainedPath(
-    rootAbs,
-    rootReal,
-    baseContextAbs,
-    baseTarball,
-    "manifest.base.tarball",
-  );
-  const baseImage = validateImageRepo(
-    requireString(rawBase, "image", "manifest.base"),
-    "manifest.base.image",
-  );
-  const baseVersionArg = validateBuildArg(
-    typeof rawBase.versionArg === "string" && rawBase.versionArg.trim().length > 0
-      ? rawBase.versionArg.trim()
-      : "ORCA_VERSION",
-    "manifest.base.versionArg",
-  );
-  const base: ParsedManifestBase = {
-    image: baseImage,
-    context: baseContext.replace(/\\/g, "/"),
-    contextAbs: baseContextAbs,
-    dockerfile: baseDockerfile.replace(/\\/g, "/"),
-    dockerfileAbs: baseDockerfileAbs,
-    tarball: baseTarball.replace(/\\/g, "/"),
-    tarballAbs: baseTarballAbs,
-    versionArg: baseVersionArg,
-  };
-
-  if (!Array.isArray(parsed.bots)) {
-    throw new PlanError("manifest.bots must be a list");
-  }
-  const bots: ParsedManifestBot[] = [];
-  const seenNames = new Set<string>();
-  const seenContainers = new Set<string>();
-  for (const [index, rawBot] of parsed.bots.entries()) {
-    const label = `manifest.bots[${index}]`;
-    if (!isRecord(rawBot)) throw new PlanError(`${label} must be a mapping`);
-    const name = requireString(rawBot, "name", label);
-    if (!BOT_NAME_RE.test(name)) {
-      throw new PlanError(`${label}.name must be a lowercase bot identifier`);
-    }
-    if (seenNames.has(name)) throw new PlanError(`duplicate bot "${name}" in manifest.bots`);
-    seenNames.add(name);
-    const image = validateImageRepo(requireString(rawBot, "image", label), `${label}.image`);
-    const context = requireString(rawBot, "context", label);
-    const contextAbs = resolveContainedPath(rootAbs, rootReal, rootAbs, context, `${label}.context`);
-    const dockerfile = requireString(rawBot, "dockerfile", label, "Dockerfile");
-    const dockerfileAbs = resolveContainedPath(
-      rootAbs,
-      rootReal,
-      contextAbs,
-      dockerfile,
-      `${label}.dockerfile`,
-    );
-    const composeFile = requireString(rawBot, "composeFile", label);
-    const composeFileAbs = resolveContainedPath(
-      rootAbs,
-      rootReal,
-      rootAbs,
-      composeFile,
-      `${label}.composeFile`,
-    );
-    const composeService =
-      typeof rawBot.composeService === "string" && rawBot.composeService.trim().length > 0
-        ? rawBot.composeService.trim()
-        : "orca";
-    if (!CONTAINER_RE.test(composeService)) {
-      throw new PlanError(`${label}.composeService must be a safe service name`);
-    }
-    const container = requireString(rawBot, "container", label);
-    if (!CONTAINER_RE.test(container)) {
-      throw new PlanError(`${label}.container must be a safe container name`);
-    }
-    if (seenContainers.has(container)) {
-      throw new PlanError(`duplicate container "${container}" in manifest.bots`);
-    }
-    seenContainers.add(container);
-    const baseArg = validateBuildArg(
-      typeof rawBot.baseArg === "string" && rawBot.baseArg.trim().length > 0
-        ? rawBot.baseArg.trim()
-        : "BASE_IMAGE",
-      `${label}.baseArg`,
-    );
-    const versionArg = validateBuildArg(
-      typeof rawBot.versionArg === "string" && rawBot.versionArg.trim().length > 0
-        ? rawBot.versionArg.trim()
-        : "ORCA_VERSION",
-      `${label}.versionArg`,
-    );
-    const agent =
-      typeof rawBot.agent === "string" && rawBot.agent.trim().length > 0
-        ? rawBot.agent.trim()
-        : "opencode";
-    if (!AGENT_RE.test(agent)) throw new PlanError(`${label}.agent must be a safe agent id`);
-    let user: string | undefined;
-    if (rawBot.user !== undefined) {
-      if (typeof rawBot.user !== "string" || rawBot.user.trim().length === 0) {
-        throw new PlanError(`${label}.user must be a non-empty string`);
+  const checkForbidden = (candidate: string): void => {
+    for (const prefix of FORBIDDEN_BIND_PREFIXES) {
+      if (candidate === prefix || candidate.startsWith(`${prefix}/`)) {
+        throw new PlanError(`Bind volume source for "${target}" resolves under a protected host directory`);
       }
-      user = rawBot.user.trim();
     }
-    bots.push({
-      name,
-      image,
-      context: context.replace(/\\/g, "/"),
-      contextAbs,
-      dockerfile: dockerfile.replace(/\\/g, "/"),
-      dockerfileAbs,
-      composeFile: composeFile.replace(/\\/g, "/"),
-      composeFileAbs,
-      composeService,
-      container,
-      baseArg,
-      versionArg,
-      agent,
-      ...(user !== undefined ? { user } : {}),
-    });
-  }
-  bots.sort((a, b) => compareText(a.name, b.name));
-
-  let lastAppliedVersion: string | null = null;
-  if (parsed.lastAppliedVersion !== null && parsed.lastAppliedVersion !== undefined) {
-    if (typeof parsed.lastAppliedVersion !== "string") {
-      throw new PlanError("manifest.lastAppliedVersion must be a string");
-    }
-    lastAppliedVersion = normalizeVersion(parsed.lastAppliedVersion, "manifest.lastAppliedVersion");
-  }
-  let verifyTimeoutMs: number | undefined;
-  let verifyPollIntervalMs: number | undefined;
-  if (parsed.verify !== undefined) {
-    if (!isRecord(parsed.verify)) throw new PlanError("manifest.verify must be a mapping");
-    for (const [field, assign] of [
-      ["timeoutMs", (value: number) => (verifyTimeoutMs = value)],
-      ["pollIntervalMs", (value: number) => (verifyPollIntervalMs = value)],
-    ] as const) {
-      const value = parsed.verify[field];
-      if (value === undefined) continue;
-      if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
-        throw new PlanError(`manifest.verify.${field} must be a positive integer`);
-      }
-      assign(value);
-    }
-  }
-
-  return {
-    rootAbs,
-    rootReal,
-    manifestPath,
-    manifestMode: statSync(manifestPath).mode & 0o777,
-    raw: parsed,
-    schemaVersion: 1,
-    lastAppliedVersion,
-    release,
-    base,
-    bots,
-    verify: {
-      ...(verifyTimeoutMs !== undefined ? { timeoutMs: verifyTimeoutMs } : {}),
-      ...(verifyPollIntervalMs !== undefined ? { pollIntervalMs: verifyPollIntervalMs } : {}),
-    },
   };
-}
-
-function runtimeRunner(options: OrcaRuntimeManagerOptions): CommandRunner {
-  return options.runner ?? new LocalCommandRunner();
-}
-
-function runtimeFetch(options: OrcaRuntimeManagerOptions): OrcaRuntimeFetch | undefined {
-  if (options.fetch !== undefined) return options.fetch;
-  const candidate = (globalThis as { fetch?: unknown }).fetch;
-  return typeof candidate === "function" ? (candidate as OrcaRuntimeFetch) : undefined;
-}
-
-function runtimeClock(options: OrcaRuntimeManagerOptions): () => Date {
-  return options.clock ?? (() => new Date());
-}
-
-function sleepFor(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function releaseUrls(
-  manifest: ParsedManifest,
-  targetVersion: string,
-): { sourceUrl: string; checksumsUrl: string } {
-  const tag = `${manifest.release.tagPrefix}${targetVersion}`;
-  const base = `https://github.com/${manifest.release.repo}/releases/download/${tag}`;
-  return {
-    sourceUrl: `${base}/${manifest.release.asset}`,
-    checksumsUrl: `${base}/${manifest.release.checksumsAsset}`,
-  };
-}
-
-function configuredModelsByBot(fold: Fold | undefined): Map<string, string[]> {
-  const result = new Map<string, Set<string>>();
-  if (fold === undefined) return new Map();
-  const ensure = (bot: string): Set<string> => {
-    let set = result.get(bot);
-    if (set === undefined) {
-      set = new Set<string>();
-      result.set(bot, set);
-    }
-    return set;
-  };
-  for (const policy of resolveModelPolicies(fold)) {
-    if (typeof policy.model === "string" && policy.model.length > 0) {
-      ensure(policy.bot).add(policy.model);
+  checkForbidden(resolved);
+  const existingStats = lstatSafe(resolved);
+  if (existingStats?.isSymbolicLink()) {
+    throw new PlanError(`Refusing to use symlink as bind volume source for target "${target}"`);
+  }
+  let ancestor = path.dirname(resolved);
+  while (!existsSync(ancestor)) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) break;
+    ancestor = parent;
+  }
+  if (existsSync(ancestor)) {
+    const realAncestor = realpathSync.native(ancestor);
+    if (realAncestor === path.parse(realAncestor).root) {
+      // A parent under `/` is normal; only the resolved bind path itself
+      // cannot be the filesystem root.
+      checkForbidden(realAncestor === "/" ? "/__none__" : realAncestor);
+    } else {
+      checkForbidden(realAncestor);
     }
   }
-  for (const policy of resolveJobModelPolicies(fold)) {
-    if (typeof policy.model === "string" && policy.model.length > 0) {
-      ensure(policy.bot).add(policy.model);
-    }
-  }
-  return new Map(
-    [...result.entries()].map(([bot, models]) => [bot, [...models].sort(compareText)]),
-  );
 }
 
-function checkBuildInputs(manifest: ParsedManifest): BuildInputCheck {
-  const errors: string[] = [];
-  const warnings: string[] = [];
-  if (!existsSync(manifest.base.contextAbs) || !statSync(manifest.base.contextAbs).isDirectory()) {
-    errors.push(`base context directory is missing: ${manifest.base.context}`);
-  }
-  if (
-    !existsSync(manifest.base.dockerfileAbs) ||
-    !statSync(manifest.base.dockerfileAbs).isFile()
-  ) {
-    errors.push(`base Dockerfile is missing: ${posixJoin(manifest.base.context, manifest.base.dockerfile)}`);
-  }
-  if (!existsSync(manifest.base.tarballAbs) || !statSync(manifest.base.tarballAbs).isFile()) {
-    warnings.push(
-      `base tarball is missing: ${posixJoin(manifest.base.context, manifest.base.tarball)} (update will download it)`,
-    );
-  }
-  for (const bot of manifest.bots) {
-    if (!existsSync(bot.contextAbs) || !statSync(bot.contextAbs).isDirectory()) {
-      errors.push(`image context directory for bot "${bot.name}" is missing: ${bot.context}`);
-    }
-    if (!existsSync(bot.dockerfileAbs) || !statSync(bot.dockerfileAbs).isFile()) {
-      errors.push(
-        `Dockerfile for bot "${bot.name}" is missing: ${posixJoin(bot.context, bot.dockerfile)}`,
-      );
-    }
-    if (!existsSync(bot.composeFileAbs) || !statSync(bot.composeFileAbs).isFile()) {
-      errors.push(`compose file for bot "${bot.name}" is missing: ${bot.composeFile}`);
-    }
-  }
-  return { errors, warnings };
+function looksLikeSingleFileTarget(target: string): boolean {
+  const base = path.posix.basename(target);
+  return /\.(?:json|ya?ml|toml|conf|cfg|ini|env|txt|md|sh|list|key|pub|pem)$/i.test(base);
 }
 
-function posixJoin(...parts: string[]): string {
-  return path.posix.join(...parts.map((part) => part.replace(/\\/g, "/")));
-}
-
-async function fetchLatestReleaseVersion(
-  fetchImpl: OrcaRuntimeFetch | undefined,
-  manifest: ParsedManifest,
-): Promise<string> {
-  if (fetchImpl === undefined) {
-    throw new PlanError("latest Orca release lookup requires a fetch implementation");
-  }
-  const url = `https://api.github.com/repos/${manifest.release.repo}/releases/latest`;
-  let response: OrcaRuntimeFetchResponse;
+function lstatSafe(file: string): ReturnType<typeof lstatSync> | undefined {
   try {
-    response = await fetchImpl(url, {
-      headers: { Accept: "application/vnd.github+json", "User-Agent": "charterfold" },
-    });
+    return lstatSync(file);
   } catch (error) {
-    throw new PlanError(`latest Orca release lookup failed: ${firstLine(errorMessage(error))}`);
-  }
-  if (!response.ok) {
-    throw new PlanError(`latest Orca release lookup failed (HTTP ${response.status})`);
-  }
-  let body: unknown;
-  try {
-    if (typeof response.json !== "function") {
-      throw new Error("response has no JSON body");
-    }
-    body = await response.json();
-  } catch (error) {
-    throw new PlanError(`latest Orca release response was invalid: ${firstLine(errorMessage(error))}`);
-  }
-  if (!isRecord(body) || typeof body.tag_name !== "string" || body.tag_name.trim().length === 0) {
-    throw new PlanError("latest Orca release response did not include tag_name");
-  }
-  let tag = body.tag_name.trim();
-  if (
-    manifest.release.tagPrefix.length > 0 &&
-    tag.startsWith(manifest.release.tagPrefix)
-  ) {
-    tag = tag.slice(manifest.release.tagPrefix.length);
-  } else if (tag.startsWith("v")) {
-    tag = tag.slice(1);
-  }
-  return normalizeVersion(tag, "latest Orca release version");
-}
-
-async function inspectContainer(
-  bot: ParsedManifestBot,
-  options: OrcaRuntimeManagerOptions,
-  runner: CommandRunner,
-): Promise<LiveContainerState> {
-  const result = await runner.run("docker", ["inspect", bot.container]);
-  if (result.exitCode !== 0) {
-    return {
-      running: false,
-      image: null,
-      user: bot.user ?? options.runtimeUser ?? "node",
-      error: `container "${bot.container}" is not available`,
-    };
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(result.stdout) as unknown;
-  } catch {
-    return {
-      running: false,
-      image: null,
-      user: bot.user ?? options.runtimeUser ?? "node",
-      error: `docker inspect returned invalid JSON for container "${bot.container}"`,
-    };
-  }
-  const entry = Array.isArray(parsed) ? parsed[0] : parsed;
-  if (!isRecord(entry)) {
-    return {
-      running: false,
-      image: null,
-      user: bot.user ?? options.runtimeUser ?? "node",
-      error: `container "${bot.container}" could not be inspected`,
-    };
-  }
-  const state = isRecord(entry.State) ? entry.State : {};
-  const config = isRecord(entry.Config) ? entry.Config : {};
-  const running = state.Running === true;
-  const image = typeof config.Image === "string" && config.Image.length > 0 ? config.Image : null;
-  const user =
-    typeof config.User === "string" && config.User.trim().length > 0
-      ? config.User.trim()
-      : bot.user ?? options.runtimeUser ?? "node";
-  return { running, image, user };
-}
-
-async function readRunningVersion(
-  bot: ParsedManifestBot,
-  user: string,
-  options: OrcaRuntimeManagerOptions,
-  runner: CommandRunner,
-): Promise<string | null> {
-  const orcaBin = options.orcaBin ?? "orca-ide";
-  const result = await runner.run("docker", [
-    "exec",
-    "-u",
-    user,
-    bot.container,
-    orcaBin,
-    "--version",
-  ]);
-  if (result.exitCode !== 0) return null;
-  const match = /(?:^|\s)v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)/.exec(
-    result.stdout.trim(),
-  );
-  return match?.[1] ?? null;
-}
-
-async function readModelCatalog(
-  bot: ParsedManifestBot,
-  user: string,
-  options: OrcaRuntimeManagerOptions,
-  runner: CommandRunner,
-): Promise<{ models: Set<string> | null; error: string | null }> {
-  const orcaBin = options.orcaBin ?? "orca-ide";
-  const result = await runner.run("docker", [
-    "exec",
-    "-u",
-    user,
-    bot.container,
-    orcaBin,
-    "agent",
-    "models",
-    "--agent",
-    bot.agent,
-    "--json",
-  ]);
-  if (result.exitCode !== 0) {
-    return { models: null, error: firstLine(result.stderr || result.stdout) || "catalog command failed" };
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(result.stdout) as unknown;
-  } catch {
-    return { models: null, error: "model catalog returned invalid JSON" };
-  }
-  if (!isRecord(parsed) || parsed.ok === false) {
-    return { models: null, error: "model catalog command failed" };
-  }
-  const resultObj = isRecord(parsed.result) ? parsed.result : {};
-  if (!Array.isArray(resultObj.models)) {
-    return { models: null, error: "model catalog did not include a models list" };
-  }
-  const models = new Set<string>();
-  for (const model of resultObj.models) {
-    if (isRecord(model) && typeof model.id === "string" && model.id.length > 0) {
-      models.add(model.id);
-    }
-  }
-  return { models, error: null };
-}
-
-function unsupportedStatus(
-  reason: string,
-  clock: () => Date,
-): OrcaRuntimeStatus {
-  const checkedAt = clock().toISOString();
-  return {
-    ok: true,
-    supported: false,
-    reason,
-    warnings: [reason],
-    latestVersion: null,
-    targetVersion: null,
-    targetSource: null,
-    lastAppliedVersion: null,
-    releaseError: null,
-    updateAvailable: false,
-    upToDate: false,
-    checkedAt,
-    base: null,
-    bots: [],
-  };
-}
-
-async function buildStatusForManifest(
-  manifest: ParsedManifest,
-  options: OrcaRuntimeManagerOptions,
-  clock: () => Date,
-): Promise<OrcaRuntimeStatus> {
-  const warnings: string[] = [];
-  const fetchImpl = runtimeFetch(options);
-  const runner = runtimeRunner(options);
-  const inputCheck = checkBuildInputs(manifest);
-  warnings.push(...inputCheck.warnings, ...inputCheck.errors);
-
-  let explicitTarget: string | undefined;
-  if (options.targetVersion !== undefined && options.targetVersion.trim().length > 0) {
-    explicitTarget = normalizeVersion(options.targetVersion, "targetVersion");
-  }
-  let latestVersion: string | null = null;
-  let releaseError: string | null = null;
-  try {
-    latestVersion = await fetchLatestReleaseVersion(fetchImpl, manifest);
-  } catch (error) {
-    releaseError = firstLine(errorMessage(error));
-    warnings.push(releaseError);
-  }
-  const targetVersion = explicitTarget ?? latestVersion;
-  const targetSource: OrcaRuntimeTargetSource = explicitTarget !== undefined
-    ? "explicit"
-    : latestVersion !== null
-      ? "latest"
-      : null;
-  const urls = targetVersion !== null ? releaseUrls(manifest, targetVersion) : null;
-  const baseTag =
-    targetVersion !== null ? `${manifest.base.image}:${targetVersion}` : null;
-  const base: OrcaRuntimeBaseStatus = {
-    image: manifest.base.image,
-    tag: baseTag,
-    context: manifest.base.context,
-    dockerfile: manifest.base.dockerfile,
-    tarball: manifest.base.tarball,
-    tarballPresent:
-      existsSync(manifest.base.tarballAbs) && statSync(manifest.base.tarballAbs).isFile(),
-    sourceUrl: urls?.sourceUrl ?? null,
-    checksumsUrl: urls?.checksumsUrl ?? null,
-  };
-
-  const foldBots = new Map(
-    (options.fold?.bots ?? []).map((bot) => [bot.name, bot] as const),
-  );
-  for (const botName of [...foldBots.keys()].sort(compareText)) {
-    const foldBot = foldBots.get(botName);
-    if (foldBot?.spec.runtime.adapter !== "orca") continue;
-    if (!manifest.bots.some((entry) => entry.name === botName)) {
-      warnings.push(`fold bot "${botName}" has no entry in the Orca runtime manifest`);
-    }
-  }
-  const modelMap = configuredModelsByBot(options.fold);
-  const bots: OrcaRuntimeBotStatus[] = [];
-  for (const bot of manifest.bots) {
-    const botWarnings: string[] = [];
-    if (options.fold !== undefined && !foldBots.has(bot.name)) {
-      botWarnings.push(`runtime manifest bot "${bot.name}" is not in the fold`);
-    }
-    if (!existsSync(bot.contextAbs) || !statSync(bot.contextAbs).isDirectory()) {
-      botWarnings.push(`image context directory is missing: ${bot.context}`);
-    }
-    if (!existsSync(bot.dockerfileAbs) || !statSync(bot.dockerfileAbs).isFile()) {
-      botWarnings.push(`Dockerfile is missing: ${posixJoin(bot.context, bot.dockerfile)}`);
-    }
-    if (!existsSync(bot.composeFileAbs) || !statSync(bot.composeFileAbs).isFile()) {
-      botWarnings.push(`compose file is missing: ${bot.composeFile}`);
-    }
-    const live = await inspectContainer(bot, options, runner);
-    if (live.error !== undefined) botWarnings.push(live.error);
-    let runningVersion: string | null = null;
-    if (live.running) {
-      runningVersion = await readRunningVersion(bot, live.user, options, runner);
-      if (runningVersion === null) {
-        botWarnings.push(`container "${bot.container}" did not report an orca-ide version`);
-      }
-    } else if (live.error === undefined) {
-      botWarnings.push(`container "${bot.container}" is not running`);
-    }
-    const targetTag = targetVersion !== null ? `${bot.image}:${targetVersion}` : null;
-    const updateNeeded =
-      targetVersion !== null && (runningVersion !== targetVersion || !live.running);
-    bots.push({
-      name: bot.name,
-      container: bot.container,
-      image: bot.image,
-      tag: targetTag,
-      context: bot.context,
-      dockerfile: bot.dockerfile,
-      composeFile: bot.composeFile,
-      composeService: bot.composeService,
-      running: live.running,
-      runningVersion,
-      runningImage: live.image,
-      targetVersion,
-      updateNeeded,
-      models: modelMap.get(bot.name) ?? [],
-      warnings: botWarnings,
-    });
-    warnings.push(...botWarnings);
-  }
-  const manifestLag =
-    targetVersion !== null && manifest.lastAppliedVersion !== targetVersion;
-  const hasDrift = bots.some((bot) => bot.updateNeeded);
-  const updateAvailable = targetVersion !== null && (hasDrift || manifestLag);
-  const upToDate = targetVersion !== null && !hasDrift && !manifestLag;
-  return {
-    ok: true,
-    supported: true,
-    warnings,
-    latestVersion,
-    targetVersion,
-    targetSource,
-    lastAppliedVersion: manifest.lastAppliedVersion,
-    releaseError,
-    updateAvailable,
-    upToDate,
-    checkedAt: clock().toISOString(),
-    base,
-    bots,
-  };
-}
-
-export async function getOrcaRuntimeStatus(
-  options: OrcaRuntimeManagerOptions,
-): Promise<OrcaRuntimeStatus> {
-  const clock = runtimeClock(options);
-  if (options.runtimeRoot === undefined || options.runtimeRoot.trim().length === 0) {
-    return unsupportedStatus(
-      "Orca runtime root is not configured (--runtime-root or CHARTERFOLD_RUNTIME_ROOT)",
-      clock,
-    );
-  }
-  let manifest: ParsedManifest;
-  try {
-    manifest = parseManifest(options.runtimeRoot);
-  } catch (error) {
-    return unsupportedStatus(firstLine(errorMessage(error)), clock);
-  }
-  return buildStatusForManifest(manifest, options, clock);
-}
-
-export async function previewOrcaRuntimeUpdate(
-  options: OrcaRuntimeManagerOptions,
-): Promise<OrcaRuntimeUpdatePreview> {
-  const status = await getOrcaRuntimeStatus(options);
-  let ready = false;
-  if (status.supported && status.targetVersion !== null) {
-    try {
-      const manifest = parseManifest(options.runtimeRoot as string);
-      const inputs = checkBuildInputs(manifest);
-      ready =
-        inputs.errors.length === 0 &&
-        (options.targetVersion !== undefined || status.releaseError === null);
-    } catch {
-      ready = false;
-    }
-  }
-  return {
-    ...status,
-    preview: true,
-    ready,
-    rollbackNote: ROLLBACK_NOTE,
-  };
-}
-
-function tarballBackupPath(manifest: ParsedManifest): string {
-  return `${manifest.base.tarballAbs}.previous`;
-}
-
-function displayRelativePath(rootAbs: string, targetAbs: string): string {
-  return path.relative(rootAbs, targetAbs).split(path.sep).join("/");
-}
-
-function writeFileAtomic(filePath: string, data: string | Buffer, mode: number): void {
-  const dir = path.dirname(filePath);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const temp = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  writeFileSync(temp, data, { mode });
-  chmodSync(temp, mode);
-  try {
-    renameSync(temp, filePath);
-  } catch (error) {
-    try {
-      rmSync(temp, { force: true });
-    } catch {
-      // ignore cleanup failure
-    }
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
 }
 
-function parseChecksums(text: string): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) continue;
-    const match = /^([a-fA-F0-9]{64})\s+\*?(.+?)\s*$/.exec(trimmed);
-    if (!match) continue;
-    const name = path.posix.basename(match[2].trim());
-    map.set(name, match[1].toLowerCase());
-  }
-  return map;
-}
-
-async function fetchReleaseFile(
-  fetchImpl: OrcaRuntimeFetch | undefined,
-  url: string,
+function validateSingleFileSource(
+  source: string,
   label: string,
-): Promise<OrcaRuntimeFetchResponse> {
-  if (fetchImpl === undefined) {
-    throw new StepFailure("download", `cannot download ${label}: no fetch implementation is available`);
-  }
-  let response: OrcaRuntimeFetchResponse;
-  try {
-    response = await fetchImpl(url, { headers: { "User-Agent": "charterfold" } });
-  } catch (error) {
-    throw new StepFailure("download", `failed to download ${label}: ${firstLine(errorMessage(error))}`);
-  }
-  if (!response.ok) {
-    throw new StepFailure("download", `failed to download ${label} (HTTP ${response.status})`);
-  }
-  return response;
-}
-
-async function downloadVerifiedTarball(
-  manifest: ParsedManifest,
-  targetVersion: string,
-  options: OrcaRuntimeManagerOptions,
-): Promise<{ bytes: Buffer; sourceUrl: string; checksumsUrl: string }> {
-  const urls = releaseUrls(manifest, targetVersion);
-  const fetchImpl = runtimeFetch(options);
-  const checksumsResponse = await fetchReleaseFile(
-    fetchImpl,
-    urls.checksumsUrl,
-    manifest.release.checksumsAsset,
-  );
-  let checksumsText: string;
-  try {
-    checksumsText = await checksumsResponse.text();
-  } catch (error) {
-    throw new StepFailure(
-      "download",
-      `failed to read ${manifest.release.checksumsAsset}: ${firstLine(errorMessage(error))}`,
-    );
-  }
-  const expected = parseChecksums(checksumsText).get(path.posix.basename(manifest.release.asset));
-  if (expected === undefined) {
-    throw new StepFailure(
-      "verify-checksum",
-      `checksum file does not contain ${manifest.release.asset}`,
-    );
-  }
-  const tarballResponse = await fetchReleaseFile(
-    fetchImpl,
-    urls.sourceUrl,
-    manifest.release.asset,
-  );
-  let bytes: Buffer;
-  try {
-    bytes = Buffer.from(await tarballResponse.arrayBuffer());
-  } catch (error) {
-    throw new StepFailure(
-      "download",
-      `failed to read ${manifest.release.asset}: ${firstLine(errorMessage(error))}`,
-    );
-  }
-  const actual = createHash("sha256").update(bytes).digest("hex");
-  if (actual !== expected) {
-    throw new StepFailure(
-      "verify-checksum",
-      `SHA-256 mismatch for ${manifest.release.asset}`,
-    );
-  }
-  return { bytes, ...urls };
-}
-
-function replaceTarball(
-  manifest: ParsedManifest,
-  bytes: Buffer,
-  backupAbs: string,
-): { backupPath: string | null } {
-  const oldExists =
-    existsSync(manifest.base.tarballAbs) && statSync(manifest.base.tarballAbs).isFile();
-  let backupPath: string | null = null;
-  if (oldExists) {
-    const backupTemp = `${backupAbs}.tmp-${process.pid}-${Date.now()}`;
-    copyFileSync(manifest.base.tarballAbs, backupTemp);
-    chmodSync(backupTemp, 0o600);
-    renameSync(backupTemp, backupAbs);
-    backupPath = displayRelativePath(manifest.rootAbs, backupAbs);
-  }
-  const temp = `${manifest.base.tarballAbs}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(temp, bytes, { mode: 0o644 });
-  chmodSync(temp, 0o644);
-  try {
-    renameSync(temp, manifest.base.tarballAbs);
-  } catch (error) {
-    try {
-      rmSync(temp, { force: true });
-    } catch {
-      // ignore cleanup failure
-    }
-    throw error;
-  }
-  return { backupPath };
-}
-
-function restoreTarball(
-  manifest: ParsedManifest,
-  backupAbs: string,
-  hadPrevious: boolean,
-): void {
-  if (hadPrevious) {
-    if (!existsSync(backupAbs)) {
-      throw new Error("previous tarball backup is missing");
-    }
-    const temp = `${manifest.base.tarballAbs}.restore-${process.pid}-${Date.now()}`;
-    copyFileSync(backupAbs, temp);
-    chmodSync(temp, 0o644);
-    renameSync(temp, manifest.base.tarballAbs);
-    return;
-  }
-  rmSync(manifest.base.tarballAbs, { force: true });
-}
-
-function composeArgs(bot: ParsedManifestBot): string[] {
-  return [
-    "compose",
-    "-f",
-    bot.composeFileAbs,
-    "up",
-    "-d",
-    "--no-build",
-    "--force-recreate",
-    bot.composeService,
-  ];
-}
-
-function composeEnv(
-  version: string,
-  image: string,
-  baseImage: string,
-): Record<string, string> {
-  return {
-    ORCA_VERSION: version,
-    ORCA_IMAGE: image,
-    ORCA_BASE_IMAGE: `${baseImage}:${version}`,
-  };
-}
-
-async function verifyRecreatedBot(
-  manifest: ParsedManifest,
-  bot: ParsedManifestBot,
-  user: string,
-  targetVersion: string,
-  models: string[],
-  options: OrcaRuntimeManagerOptions,
-  runner: CommandRunner,
-): Promise<void> {
-  const timeoutMs =
-    options.verifyTimeoutMs ??
-    manifest.verify.timeoutMs ??
-    DEFAULT_VERIFY_TIMEOUT_MS;
-  const pollIntervalMs =
-    options.pollIntervalMs ??
-    manifest.verify.pollIntervalMs ??
-    DEFAULT_POLL_INTERVAL_MS;
-  const sleep = options.sleep ?? sleepFor;
-  const attempts = Math.max(1, Math.ceil(timeoutMs / Math.max(1, pollIntervalMs)));
-  let lastVersion: string | null = null;
-  let lastMissing: string[] = [...models];
-  let catalogEverSucceeded = false;
-  let lastCatalogError: string | null = null;
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    lastVersion = await readRunningVersion(bot, user, options, runner);
-    if (lastVersion === targetVersion) {
-      if (models.length === 0) return;
-      const catalog = await readModelCatalog(bot, user, options, runner);
-      if (catalog.error === null && catalog.models !== null) {
-        catalogEverSucceeded = true;
-        lastMissing = models.filter((model) => !catalog.models?.has(model));
-        if (lastMissing.length === 0) return;
-      } else {
-        lastCatalogError = catalog.error;
-      }
-    }
-    if (attempt < attempts - 1) await sleep(pollIntervalMs);
-  }
-  if (lastVersion !== targetVersion) {
-    throw new StepFailure(
-      "verify",
-      `verify failed for bot "${bot.name}": container did not report Orca ${targetVersion}${lastVersion !== null ? ` (last saw ${lastVersion})` : ""}`,
-      bot.name,
-    );
-  }
-  if (models.length > 0) {
-    const missing = lastMissing.length > 0 ? lastMissing : models;
-    const reason =
-      catalogEverSucceeded
-        ? `model catalog missing configured model(s): ${missing.join(", ")}`
-        : `model catalog did not become ready for configured model(s): ${missing.join(", ")}${lastCatalogError ? ` (${lastCatalogError})` : ""}`;
-    throw new StepFailure(
-      "verify",
-      `verify failed for bot "${bot.name}": ${reason}`,
-      bot.name,
-      missing,
-    );
-  }
-}
-
-function historyRootFor(manifest: ParsedManifest, options: OrcaRuntimeManagerOptions): string {
-  return options.stateRoot !== undefined && options.stateRoot.trim().length > 0
-    ? path.resolve(options.stateRoot)
-    : path.join(manifest.rootAbs, "state");
-}
-
-function appendRuntimeHistory(
-  manifest: ParsedManifest,
-  options: OrcaRuntimeManagerOptions,
-  entry: HistoryEntry,
-): void {
-  const root = historyRootFor(manifest, options);
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  const file = path.join(root, "history.jsonl");
-  appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-  chmodSync(file, 0o600);
-}
-
-export async function updateOrcaRuntime(
-  options: OrcaRuntimeManagerOptions,
-): Promise<OrcaRuntimeUpdateResult> {
-  const clock = runtimeClock(options);
-  const timestamp = clock().toISOString();
-  if (options.runtimeRoot === undefined || options.runtimeRoot.trim().length === 0) {
+): "missing" | "file" {
+  const stats = lstatSafe(source);
+  if (stats === undefined) return "missing";
+  if (stats.isSymbolicLink()) {
     throw new PlanError(
-      "Orca runtime root is not configured (--runtime-root or CHARTERFOLD_RUNTIME_ROOT)",
+      `Refusing to use symlink as single-file mount source for ${label}`,
     );
   }
-  const manifest = parseManifest(options.runtimeRoot);
-  const runner = runtimeRunner(options);
-  const fetchImpl = runtimeFetch(options);
-  const explicitVersion =
-    options.targetVersion !== undefined && options.targetVersion.trim().length > 0
-      ? normalizeVersion(options.targetVersion, "targetVersion")
+  if (!stats.isFile()) {
+    throw new PlanError(
+      `Single-file mount source for ${label} must be a regular file (found a directory or special file)`,
+    );
+  }
+  return "file";
+}
+
+function normalizeContainer(bot: LoadedBot): Record<string, unknown> {
+  const container: RuntimeContainerSpec = bot.spec.runtime.container ?? {};
+  const name = container.name ?? `${bot.name}-orca`;
+  const commandParts: string[] = [];
+  if (container.command !== undefined) commandParts.push(container.command);
+  if (container.args !== undefined) commandParts.push(...container.args);
+  const summary: Record<string, unknown> = {
+    name,
+    hostname: container.hostname ?? name,
+    user: container.user ?? "node",
+    restart: container.restart ?? "unless-stopped",
+  };
+  if (container.instanceId !== undefined) summary.instanceId = container.instanceId;
+  if (container.shmSize !== undefined) summary.shmSize = container.shmSize;
+  if (container.memoryMax !== undefined) summary.memoryMax = container.memoryMax;
+  if (container.memorySwapMax !== undefined) summary.memorySwapMax = container.memorySwapMax;
+  if (commandParts.length > 0) summary.command = commandParts;
+  return summary;
+}
+
+function normalizePorts(bot: LoadedBot): string[] {
+  return (bot.spec.runtime.ports ?? [])
+    .map((port) => {
+      const bind = port.bind !== undefined ? `${port.bind}:` : "";
+      return `${bind}${port.publish}:${port.target}/${port.protocol ?? "tcp"}`;
+    })
+    .sort(compareText);
+}
+
+function normalizeVolumes(volumes: RuntimeVolumeSpec[]): string[] {
+  return volumes.map((volume) => `${volume.source}:${volume.target}${volume.readOnly ? ":ro" : ""}`);
+}
+
+function normalizeEnv(env: Record<string, string> | undefined): Record<string, string> {
+  const sorted: Record<string, string> = {};
+  for (const key of Object.keys(env ?? {}).sort(compareText)) {
+    sorted[key] = (env as Record<string, string>)[key];
+  }
+  return sorted;
+}
+
+function normalizeBindings(bot: LoadedBot): RuntimeSecretBinding[] {
+  return [...(bot.spec.runtime.secretBindings ?? [])]
+    .sort((a, b) => compareText(a.secret, b.secret))
+    .map((binding) => ({ ...binding }));
+}
+
+function resolveBaseImage(bot: LoadedBot, images: Record<string, string>): {
+  recipe: string;
+  baseRef: string;
+  tools: string[];
+} {
+  const spec = bot.spec.runtime.image;
+  const recipe = spec?.recipe ?? "orca-runtime";
+  const tools = [...(spec?.override?.tools ?? [])];
+  const baseRef =
+    spec?.override?.base ?? images[recipe] ?? DEFAULT_ORCA_IMAGES[recipe] ?? recipe;
+  return { recipe, baseRef, tools };
+}
+
+function readRuntimeTemplate(templatesDir: string, relative: string): string {
+  const file = path.resolve(templatesDir, relative);
+  if (isOutside(path.resolve(templatesDir), file)) {
+    throw new PlanError(`Runtime template path escapes templates directory: ${relative}`);
+  }
+  if (!existsSync(file) || !statSync(file).isFile()) {
+    throw new PlanError(`Runtime template is missing: ${relative}`);
+  }
+  return readFileSync(file, "utf8");
+}
+
+export function buildOrcaRuntime(options: OrcaRuntimeBuildOptions): OrcaRuntimeBuild {
+  const { fold, bot, root } = options;
+  const botName = bot.name;
+  const botDir = path.resolve(root, "bots", botName);
+  const templatesDir = path.resolve(options.templatesDir ?? ORCA_RUNTIME_TEMPLATES_DIR);
+  const images = { ...DEFAULT_ORCA_IMAGES, ...(options.images ?? {}) };
+  const secretsDir = options.secretsDir !== undefined ? path.resolve(options.secretsDir) : undefined;
+
+  const container = normalizeContainer(bot);
+  const containerName = String(container.name);
+  const ports = normalizePorts(bot);
+  const userEnv = normalizeEnv(bot.spec.runtime.env);
+  const secretBindings = normalizeBindings(bot);
+  const declaredSecrets = [...(bot.spec.runtime.secrets ?? [])].sort(compareText);
+  const userVolumes = bot.spec.runtime.volumes ?? [];
+
+  // Build context: thin per-bot Dockerfile + the generic wrapper/entrypoint
+  // templates. No credentials or secret values are copied into it.
+  const { recipe, baseRef, tools } = resolveBaseImage(bot, images);
+  const wrapperContents = new Map<string, string>();
+  for (const relative of RUNTIME_WRAPPER_FILES) {
+    wrapperContents.set(relative, readRuntimeTemplate(templatesDir, relative));
+  }
+  const botDockerfileTemplate = readRuntimeTemplate(templatesDir, "Dockerfile.bot");
+  const baseToolsTag =
+    tools.length > 0
+      ? `charterfold/${botName}-base:${hashPrompt(
+          JSON.stringify({ baseRef, tools }),
+        ).slice(0, 12)}`
       : undefined;
-  const targetVersion =
-    explicitVersion ?? (await fetchLatestReleaseVersion(fetchImpl, manifest));
-  const inputCheck = checkBuildInputs(manifest);
-  if (inputCheck.errors.length > 0) {
-    throw new PlanError(`Cannot update Orca runtime: ${inputCheck.errors.join("; ")}`);
+  const finalBaseRef = baseToolsTag ?? baseRef;
+  const imageHash = hashPrompt(
+    JSON.stringify({
+      recipe,
+      baseRef,
+      finalBaseRef,
+      tools,
+      wrappers: [...wrapperContents.entries()].map(([name, content]) => [
+        name,
+        hashPrompt(content),
+      ]),
+    }),
+  );
+  const imageTag = `charterfold/${botName}-runtime:${imageHash.slice(0, 12)}`;
+  const baseDockerfile =
+    baseToolsTag !== undefined
+      ? [
+          "# syntax=docker/dockerfile:1",
+          "# Generated by Charterfold: base image plus declared tool profiles.",
+          `ARG BASE_IMAGE=${baseRef}`,
+          "FROM ${BASE_IMAGE}",
+          "USER root",
+          `ARG TOOL_PROFILES=${tools.join(",")}`,
+          'RUN set -eux; /opt/charterfold/profiles/install.sh "${TOOL_PROFILES}"',
+          "USER node",
+          "",
+        ].join("\n")
+      : undefined;
+  const dockerfile = botDockerfileTemplate.replace(
+    /^ARG BASE_IMAGE=.*$/m,
+    `ARG BASE_IMAGE=${finalBaseRef}`,
+  );
+
+  // Resolve host-side managed mount sources and seed files.
+  const userByTarget = new Map<string, RuntimeVolumeSpec>();
+  for (const volume of userVolumes) {
+    if (userByTarget.has(volume.target)) {
+      throw new PlanError(`Duplicate volume target "${volume.target}"`);
+    }
+    userByTarget.set(volume.target, volume);
   }
 
-  const previous = new Map<
-    string,
-    { runningVersion: string; runningImage: string; user: string }
-  >();
-  for (const bot of manifest.bots) {
-    const live = await inspectContainer(bot, options, runner);
-    if (!live.running) {
-      throw new PlanError(
-        `Cannot update Orca runtime: container "${bot.container}" for bot "${bot.name}" is not running`,
-      );
+  const agentConfigTarget = ORCA_AGENT_CONFIG_TARGET;
+  const manifestTarget = ORCA_ENV_MANIFEST_TARGET;
+  const resolveBindOrManaged = (
+    target: string,
+    defaultRelative: string,
+    label: string,
+  ): { absolute: string; relative: string; managed: boolean; userVolume?: RuntimeVolumeSpec } => {
+    const user = userByTarget.get(target);
+    if (user !== undefined && (user.type ?? "bind") === "bind") {
+      assertSafeBindSource(user.source, target);
+      const absolute = path.resolve(user.source);
+      return { absolute, relative: `volume:${target}`, managed: false, userVolume: user };
     }
-    if (live.image === null || live.image.length === 0) {
-      throw new PlanError(
-        `Cannot update Orca runtime: container "${bot.container}" for bot "${bot.name}" has no inspectable image`,
-      );
+    const absolute = confined(botDir, path.join(botDir, defaultRelative), label);
+    return { absolute, relative: defaultRelative, managed: true };
+  };
+
+  const agentConfigPath = resolveBindOrManaged(
+    agentConfigTarget,
+    AGENT_CONFIG_FILENAME,
+    AGENT_CONFIG_FILENAME,
+  );
+  const manifestPath = resolveBindOrManaged(
+    manifestTarget,
+    MANIFEST_FILENAME,
+    MANIFEST_FILENAME,
+  );
+
+  let orcaHomeSource: string;
+  const userOrcaHome = userByTarget.get(ORCA_HOME_TARGET);
+  if (userOrcaHome !== undefined) {
+    if ((userOrcaHome.type ?? "bind") === "bind") {
+      assertSafeBindSource(userOrcaHome.source, ORCA_HOME_TARGET);
+      orcaHomeSource = path.resolve(userOrcaHome.source);
+    } else {
+      orcaHomeSource = userOrcaHome.source;
     }
-    const runningVersion = await readRunningVersion(bot, live.user, options, runner);
-    if (runningVersion === null) {
-      throw new PlanError(
-        `Cannot update Orca runtime: container "${bot.container}" for bot "${bot.name}" did not report an orca-ide version`,
-      );
-    }
-    previous.set(bot.name, {
-      runningVersion,
-      runningImage: live.image,
-      user: live.user,
-    });
+  } else {
+    orcaHomeSource = confined(botDir, path.join(botDir, "orca-home"), "orca-home");
   }
 
-  const baseTag = `${manifest.base.image}:${targetVersion}`;
-  const modelMap = configuredModelsByBot(options.fold);
-  const fromVersion = manifest.lastAppliedVersion;
-  const backupAbs = tarballBackupPath(manifest);
-  const backupDisplay = displayRelativePath(manifest.rootAbs, backupAbs);
-  const oldTarballExisted =
-    existsSync(manifest.base.tarballAbs) && statSync(manifest.base.tarballAbs).isFile();
-  const oldManifestText = readFileSync(manifest.manifestPath, "utf8");
-  const steps: OrcaRuntimeUpdateStep[] = [];
-  const botResults = new Map<string, OrcaRuntimeUpdateBotResult>();
-  for (const bot of manifest.bots) {
-    botResults.set(bot.name, {
-      name: bot.name,
-      container: bot.container,
-      image: bot.image,
-      from: previous.get(bot.name)?.runningVersion ?? null,
-      to: targetVersion,
-      built: false,
-      recreated: false,
-      verified: false,
-      rolledBack: false,
-    });
+  const hostDirs: Array<{ absolute: string; relative: string; mode: number }> = [];
+  const hostDirSeen = new Set<string>();
+  const addHostDir = (absolute: string, relative: string, mode: number): void => {
+    if (hostDirSeen.has(absolute)) return;
+    hostDirSeen.add(absolute);
+    hostDirs.push({ absolute, relative, mode });
+  };
+  if (orcaHomeSource.startsWith("/") && !hostDirSeen.has(orcaHomeSource)) {
+    // `orca-home` is always a directory bind source (named volumes are not host dirs).
+    addHostDir(orcaHomeSource, botRelative(root, botName, orcaHomeSource), 0o755);
   }
-
-  let tarballReplaced = false;
-  let tarballBackupCreated = false;
-  let manifestUpdated = false;
-  let historyRecorded = false;
-  let currentStep = "download";
-  let currentBot: string | undefined;
-  const attemptedBots: ParsedManifestBot[] = [];
-
-  const rollback = async (): Promise<OrcaRuntimeRollbackOutcome> => {
-    const restoredBots: string[] = [];
-    const failedBots: string[] = [];
-    const errors: string[] = [];
-    for (const bot of [...attemptedBots].reverse()) {
-      const prev = previous.get(bot.name);
-      if (prev === undefined) {
-        failedBots.push(bot.name);
-        errors.push(`rollback bot "${bot.name}" has no recorded previous version`);
+  const singleFileBindTargets = new Set<string>();
+  for (const volume of userVolumes) {
+    if ((volume.type ?? "bind") !== "bind") continue;
+    assertSafeBindSource(volume.source, volume.target);
+    const source = path.resolve(volume.source);
+    if (volume.target === agentConfigTarget || volume.target === manifestTarget) {
+      singleFileBindTargets.add(volume.target);
+      continue;
+    }
+    const stats = lstatSafe(source);
+    if (stats !== undefined) {
+      if (stats.isSymbolicLink()) {
+        throw new PlanError(
+          `Refusing to use symlink as bind volume source for target "${volume.target}"`,
+        );
+      }
+      if (stats.isFile()) {
+        singleFileBindTargets.add(volume.target);
         continue;
       }
-      const result = await runner.run("docker", composeArgs(bot), {
-        env: composeEnv(prev.runningVersion, prev.runningImage, manifest.base.image),
-      });
-      if (result.exitCode === 0) {
-        restoredBots.push(bot.name);
-        const botResult = botResults.get(bot.name);
-        if (botResult !== undefined) botResult.rolledBack = true;
-      } else {
-        failedBots.push(bot.name);
-        errors.push(
-          `rollback bot "${bot.name}" failed: ${firstLine(result.stderr || result.stdout)}`,
+      if (!stats.isDirectory()) {
+        throw new PlanError(
+          `Bind volume source for target "${volume.target}" must be a file or directory`,
         );
       }
+    } else if (looksLikeSingleFileTarget(volume.target)) {
+      singleFileBindTargets.add(volume.target);
+      continue;
     }
-    let tarballRestored = !tarballReplaced;
-    if (tarballReplaced) {
-      try {
-        restoreTarball(manifest, backupAbs, oldTarballExisted);
-        tarballRestored = true;
-      } catch (error) {
-        tarballRestored = false;
-        errors.push(`restore tarball failed: ${firstLine(errorMessage(error))}`);
-      }
+    addHostDir(source, `volume:${volume.target}`, 0o755);
+  }
+
+  // Agent config is rendered deterministically; seed single-file mounts only
+  // when absent so existing operator/bot content is never clobbered.
+  const resolvedAgent = resolveAgentConfigForBot(fold, botName);
+  validateSingleFileSource(agentConfigPath.absolute, `${agentConfigTarget} (agent config)`);
+  const files: OrcaRuntimeManagedFile[] = [];
+  const addManagedFile = (
+    absolute: string,
+    relative: string,
+    content: string,
+    mode: number,
+    options: { seedOnly?: boolean; backupRelative?: string } = {},
+  ): void => {
+    if (basenameForMemoryCheck(absolute)) {
+      throw new PlanError("Refusing to overwrite bot-owned MEMORY.md");
     }
-    let manifestRestored = !manifestUpdated;
-    if (manifestUpdated) {
-      try {
-        writeFileAtomic(manifest.manifestPath, oldManifestText, manifest.manifestMode);
-        manifestRestored = true;
-      } catch (error) {
-        manifestRestored = false;
-        errors.push(`restore manifest failed: ${firstLine(errorMessage(error))}`);
-      }
-    }
-    const attempted =
-      attemptedBots.length > 0 || tarballReplaced || manifestUpdated;
-    const succeeded =
-      !attempted ||
-      (errors.length === 0 &&
-        failedBots.length === 0 &&
-        (!tarballReplaced || tarballRestored) &&
-        (!manifestUpdated || manifestRestored));
-    return {
-      attempted,
-      succeeded,
-      restoredBots,
-      failedBots,
-      tarballRestored,
-      manifestRestored,
-      errors,
-    };
+    files.push({
+      absolute,
+      relative,
+      content,
+      mode,
+      ...(options.seedOnly === true ? { seedOnly: true } : {}),
+      ...(options.backupRelative !== undefined ? { backupRelative: options.backupRelative } : {}),
+    });
   };
+  addManagedFile(
+    agentConfigPath.absolute,
+    agentConfigPath.relative,
+    resolvedAgent.content,
+    0o600,
+    {
+      seedOnly: true,
+      ...(agentConfigPath.managed
+        ? { backupRelative: AGENT_CONFIG_FILENAME }
+        : {}),
+    },
+  );
 
-  try {
-    currentStep = "download";
-    const downloaded = await downloadVerifiedTarball(manifest, targetVersion, options);
-    steps.push({ step: "download", status: "done" });
-    steps.push({ step: "verify-checksum", status: "done" });
-    currentStep = "replace-tarball";
-    try {
-      const replaced = replaceTarball(manifest, downloaded.bytes, backupAbs);
-      tarballReplaced = true;
-      tarballBackupCreated = replaced.backupPath !== null || oldTarballExisted;
-    } catch (error) {
-      throw new StepFailure("replace-tarball", firstLine(errorMessage(error)));
-    }
-    steps.push({ step: "replace-tarball", status: "done" });
+  // Other user single-file binds are seeded empty only when missing.
+  for (const target of [...singleFileBindTargets].sort(compareText)) {
+    if (target === agentConfigTarget || target === manifestTarget) continue;
+    const volume = userByTarget.get(target);
+    if (volume === undefined) continue;
+    const absolute = path.resolve(volume.source);
+    validateSingleFileSource(absolute, `target "${target}"`);
+    if (basenameForMemoryCheck(absolute)) continue;
+    addManagedFile(absolute, `volume:${target}`, "", 0o600, { seedOnly: true });
+  }
 
-    currentStep = "base-build";
-    const baseBuild = await runner.run("docker", [
-      "build",
-      "-t",
-      baseTag,
-      "--build-arg",
-      `${manifest.base.versionArg}=${targetVersion}`,
-      "-f",
-      manifest.base.dockerfileAbs,
-      manifest.base.contextAbs,
-    ]);
-    if (baseBuild.exitCode !== 0) {
-      throw new StepFailure(
-        "base-build",
-        `base-build failed (exit ${baseBuild.exitCode}): ${firstLine(baseBuild.stderr || baseBuild.stdout)}`,
-      );
-    }
-    steps.push({ step: "base-build", status: "done" });
-
-    for (const bot of manifest.bots) {
-      currentStep = "bot-build";
-      currentBot = bot.name;
-      const botTag = `${bot.image}:${targetVersion}`;
-      const build = await runner.run("docker", [
-        "build",
-        "-t",
-        botTag,
-        "--build-arg",
-        `${bot.baseArg}=${baseTag}`,
-        "--build-arg",
-        `${bot.versionArg}=${targetVersion}`,
-        "-f",
-        bot.dockerfileAbs,
-        bot.contextAbs,
-      ]);
-      if (build.exitCode !== 0) {
-        throw new StepFailure(
-          "bot-build",
-          `bot-build failed for bot "${bot.name}" (exit ${build.exitCode}): ${firstLine(build.stderr || build.stdout)}`,
-          bot.name,
-        );
-      }
-      const botResult = botResults.get(bot.name);
-      if (botResult !== undefined) botResult.built = true;
-      steps.push({ step: "bot-build", status: "done", bot: bot.name });
-    }
-
-    for (const bot of manifest.bots) {
-      currentStep = "recreate";
-      currentBot = bot.name;
-      attemptedBots.push(bot);
-      const image = `${bot.image}:${targetVersion}`;
-      const up = await runner.run("docker", composeArgs(bot), {
-        env: composeEnv(targetVersion, image, manifest.base.image),
-      });
-      if (up.exitCode !== 0) {
-        throw new StepFailure(
-          "recreate",
-          `recreate failed for bot "${bot.name}" (exit ${up.exitCode}): ${firstLine(up.stderr || up.stdout)}`,
-          bot.name,
-        );
-      }
-      const botResult = botResults.get(bot.name);
-      if (botResult !== undefined) botResult.recreated = true;
-      steps.push({ step: "recreate", status: "done", bot: bot.name });
-    }
-
-    for (const bot of manifest.bots) {
-      currentStep = "verify";
-      currentBot = bot.name;
-      const prev = previous.get(bot.name);
-      await verifyRecreatedBot(
-        manifest,
-        bot,
-        prev?.user ?? bot.user ?? options.runtimeUser ?? "node",
-        targetVersion,
-        modelMap.get(bot.name) ?? [],
-        options,
-        runner,
-      );
-      const botResult = botResults.get(bot.name);
-      if (botResult !== undefined) botResult.verified = true;
-      steps.push({ step: "verify", status: "done", bot: bot.name });
-    }
-
-    currentStep = "manifest";
-    currentBot = undefined;
-    const nextManifest = {
-      ...manifest.raw,
-      lastAppliedVersion: targetVersion,
-    };
-    try {
-      writeFileAtomic(
-        manifest.manifestPath,
-        `${JSON.stringify(nextManifest, null, 2)}\n`,
-        manifest.manifestMode,
-      );
-      manifestUpdated = true;
-    } catch (error) {
-      throw new StepFailure("manifest", `manifest update failed: ${firstLine(errorMessage(error))}`);
-    }
-    steps.push({ step: "manifest", status: "done" });
-
-    currentStep = "history";
-    const historyEntry: HistoryEntry = {
-      timestamp,
-      actor: options.actor ?? process.env.USER ?? "unknown",
-      action: "update-orca-runtime",
-      changedBots: manifest.bots.map((bot) => bot.name).sort(compareText),
-      actions: [],
-      backups: tarballBackupCreated ? [backupDisplay] : [],
-      runtimeUpdate: {
-        fromVersion,
-        toVersion: targetVersion,
-        baseImage: baseTag,
-        bots: manifest.bots.map((bot) => ({
-          name: bot.name,
-          container: bot.container,
-          image: `${bot.image}:${targetVersion}`,
-          from: previous.get(bot.name)?.runningVersion ?? null,
-          to: targetVersion,
-        })),
-      },
-    };
-    try {
-      appendRuntimeHistory(manifest, options, historyEntry);
-      historyRecorded = true;
-    } catch (error) {
-      throw new StepFailure("history", `history append failed: ${firstLine(errorMessage(error))}`);
-    }
-    steps.push({ step: "history", status: "done" });
-
-    const noRollback: OrcaRuntimeRollbackOutcome = {
-      attempted: false,
-      succeeded: true,
-      restoredBots: [],
-      failedBots: [],
-      tarballRestored: false,
-      manifestRestored: true,
-      errors: [],
-    };
-    return {
-      ok: true,
-      preview: false,
-      supported: true,
-      targetVersion,
-      fromVersion,
-      base: {
-        image: manifest.base.image,
-        tag: baseTag,
-        built: true,
-        backupPath: tarballBackupCreated ? backupDisplay : null,
-      },
-      bots: manifest.bots.map((bot) => botResults.get(bot.name) as OrcaRuntimeUpdateBotResult),
-      steps,
-      rollback: noRollback,
-      historyRecorded,
-      manifestUpdated,
-      timestamp,
-    };
-  } catch (error) {
-    const failure =
-      error instanceof StepFailure
-        ? error
-        : new StepFailure(
-            currentStep,
-            firstLine(errorMessage(error)),
-            currentBot,
-          );
-    steps.push({
-      step: failure.step,
-      status: "failed",
-      ...(failure.bot !== undefined ? { bot: failure.bot } : {}),
-      message: failure.message,
-    });
-    const rollbackOutcome = await rollback();
-    steps.push({
-      step: "rollback",
-      status: rollbackOutcome.succeeded ? "done" : "failed",
-      message: rollbackOutcome.attempted
-        ? `rolled back ${rollbackOutcome.restoredBots.length} bot(s); tarball ${rollbackOutcome.tarballRestored ? "restored" : "not restored"}`
-        : "no changes to roll back",
-    });
-    const errorInfo: OrcaRuntimeUpdateResult["error"] = {
-      step: failure.step,
-      message: failure.message,
-      ...(failure.bot !== undefined ? { bot: failure.bot } : {}),
-      ...(failure.models !== undefined ? { models: failure.models } : {}),
-    };
-    const result: OrcaRuntimeUpdateResult = {
-      ok: false,
-      preview: false,
-      supported: true,
-      targetVersion,
-      fromVersion,
-      base: {
-        image: manifest.base.image,
-        tag: baseTag,
-        built: steps.some((step) => step.step === "base-build" && step.status === "done"),
-        backupPath: tarballBackupCreated ? backupDisplay : null,
-      },
-      bots: manifest.bots.map((bot) => botResults.get(bot.name) as OrcaRuntimeUpdateBotResult),
-      steps,
-      error: errorInfo,
-      rollback: rollbackOutcome,
-      historyRecorded,
-      manifestUpdated,
-      timestamp,
-    };
-    const rollbackSummary = rollbackOutcome.attempted
-      ? rollbackOutcome.succeeded
-        ? `rollback succeeded (${rollbackOutcome.restoredBots.length} bot(s) restored)`
-        : `rollback failed: ${rollbackOutcome.errors.join("; ") || "unknown rollback error"}`
-      : "no changes were made";
-    throw new OrcaRuntimeUpdateError(
-      `Orca runtime update failed at ${failure.step}${failure.bot !== undefined ? ` for bot "${failure.bot}"` : ""}: ${failure.message}; ${rollbackSummary}`,
-      result,
+  // Build context files under `<bot>/image/`.
+  const contextDir = confined(botDir, path.join(botDir, "image"), "image");
+  const contextFiles: Array<{ relative: string; content: string }> = [];
+  for (const relative of RUNTIME_WRAPPER_FILES) {
+    const content = wrapperContents.get(relative) as string;
+    contextFiles.push({ relative: `image/${relative}`, content });
+    addManagedFile(
+      confined(botDir, path.join(contextDir, relative), `image/${relative}`),
+      `image/${relative}`,
+      content,
+      0o755,
+      { backupRelative: `image/${relative}` },
     );
   }
+  addManagedFile(
+    confined(botDir, path.join(contextDir, "Dockerfile"), "image/Dockerfile"),
+    "image/Dockerfile",
+    dockerfile,
+    0o644,
+    { backupRelative: "image/Dockerfile" },
+  );
+  contextFiles.push({ relative: "image/Dockerfile", content: dockerfile });
+  if (baseDockerfile !== undefined) {
+    contextFiles.unshift({ relative: "image/base.Dockerfile", content: baseDockerfile });
+    addManagedFile(
+      confined(botDir, path.join(contextDir, "base.Dockerfile"), "image/base.Dockerfile"),
+      "image/base.Dockerfile",
+      baseDockerfile,
+      0o644,
+      { backupRelative: "image/base.Dockerfile" },
+    );
+  }
+
+  // Resolve secret sources and fingerprints (hashes only) from secretsDir.
+  const secretFiles: OrcaRuntimeSecretFile[] = [];
+  const secretFingerprints: Record<string, string> = {};
+  for (const name of declaredSecrets) {
+    let source: string | undefined;
+    if (secretsDir !== undefined) {
+      const scope = secretScopeFor(fold, botName, name);
+      const candidate =
+        scope === "shared"
+          ? path.join(secretsDir, "shared", name)
+          : path.join(secretsDir, "bots", botName, name);
+      if (isOutside(secretsDir, candidate)) {
+        throw new PlanError(`Secret source path escapes secrets directory: "${name}"`);
+      }
+      if (!existsSync(candidate) || !statSync(candidate).isFile()) {
+        throw new PlanError(`Secret source is missing for "${name}" on bot "${botName}"`);
+      }
+      source = candidate;
+      const bytes = readFileSync(candidate);
+      secretFingerprints[name] = hashSecret(bytes);
+      const target = confined(botDir, path.join(botDir, "secrets", name), `secrets/${name}`);
+      secretFiles.push({
+        name,
+        source,
+        target,
+        relative: `secrets/${name}`,
+        mode: 0o600,
+      });
+    }
+  }
+
+  // Compose mounts. User volumes first, then managed mounts and secret files.
+  const mounts: Array<{ source: string; target: string; readOnly: boolean }> = [];
+  const volumeTargets = new Set<string>();
+  const volumeStrings: string[] = [];
+  const addMount = (source: string, target: string, readOnly: boolean): void => {
+    if (volumeTargets.has(target)) return;
+    volumeTargets.add(target);
+    const mount: { source: string; target: string; readOnly: boolean } = {
+      source,
+      target,
+      readOnly,
+    };
+    mounts.push(mount);
+    volumeStrings.push(`${source}:${target}${readOnly ? ":ro" : ""}`);
+  };
+  for (const volume of userVolumes) {
+    const readOnly = volume.readOnly === true;
+    const type = volume.type ?? "bind";
+    if (type === "volume") {
+      addMount(volume.source, volume.target, readOnly);
+    } else if (volume.target === agentConfigTarget || volume.target === manifestTarget) {
+      const managedSource =
+        volume.target === agentConfigTarget ? agentConfigPath.absolute : manifestPath.absolute;
+      addMount(managedSource, volume.target, true);
+    } else if (singleFileBindTargets.has(volume.target)) {
+      addMount(path.resolve(volume.source), volume.target, readOnly);
+    } else {
+      addMount(path.resolve(volume.source), volume.target, readOnly);
+    }
+  }
+  if (!volumeTargets.has(ORCA_HOME_TARGET)) {
+    addMount(orcaHomeSource, ORCA_HOME_TARGET, false);
+  }
+  const agentConfigReadOnly = true;
+  if (!volumeTargets.has(agentConfigTarget)) {
+    addMount(agentConfigPath.absolute, agentConfigTarget, agentConfigReadOnly);
+  }
+
+  const derivedEnv: Record<string, string> = { ...userEnv };
+  const manifestLines: string[] = [];
+  const secretTargets = new Map<string, string>();
+  const bindingBySecret = new Map(secretBindings.map((binding) => [binding.secret, binding]));
+  const reservedBeforeSecrets = new Set(volumeTargets);
+  for (const binding of secretBindings) {
+    const target = path.posix.join(binding.targetDir, binding.fileName);
+    secretTargets.set(binding.secret, target);
+    if (reservedBeforeSecrets.has(target)) {
+      throw new PlanError(
+        `Secret binding target "${target}" for "${binding.secret}" conflicts with a declared volume`,
+      );
+    }
+    if (secretsDir !== undefined && !secretFingerprints[binding.secret]) {
+      throw new PlanError(
+        `Secret source is missing for "${binding.secret}" on bot "${botName}"`,
+      );
+    }
+    const source = path.resolve(botDir, "secrets", binding.secret);
+    addMount(source, target, true);
+    if (binding.consumer === "env-at-startup" && binding.envName !== undefined) {
+      manifestLines.push(`${binding.envName}=${target}`);
+      derivedEnv.CHARTERFOLD_SECRET_ENV_MANIFEST = ORCA_ENV_MANIFEST_TARGET;
+    } else if (binding.consumer === "wrapper") {
+      const kind = binding.wrapperKind ?? "gh-git";
+      if (kind === "gh" || kind === "gh-git") derivedEnv.CHARTERFOLD_GH_TOKEN_FILE = target;
+      if (kind === "git" || kind === "gh-git") derivedEnv.CHARTERFOLD_GIT_TOKEN_FILE = target;
+    } else if (binding.consumer === "ssh-deploy-key") {
+      derivedEnv.CHARTERFOLD_SSH_KEY_FILE = target;
+      if (binding.knownHostsSecret !== undefined) {
+        const knownBinding = bindingBySecret.get(binding.knownHostsSecret);
+        const knownTarget =
+          secretTargets.get(binding.knownHostsSecret) ??
+          (knownBinding !== undefined
+            ? path.posix.join(knownBinding.targetDir, knownBinding.fileName)
+            : `/run/secrets/${binding.knownHostsSecret}`);
+        if (!volumeTargets.has(knownTarget)) {
+          addMount(
+            path.resolve(botDir, "secrets", binding.knownHostsSecret),
+            knownTarget,
+            true,
+          );
+        }
+        derivedEnv.CHARTERFOLD_SSH_KNOWN_HOSTS_FILE = knownTarget;
+      }
+    }
+  }
+  if (typeof container.instanceId === "string" && derivedEnv.INSTANCE_ID === undefined) {
+    derivedEnv.INSTANCE_ID = container.instanceId;
+  }
+  const environment: Record<string, string> = {};
+  for (const key of Object.keys(derivedEnv).sort(compareText)) {
+    environment[key] = derivedEnv[key];
+  }
+
+  const manifest =
+    manifestLines.length > 0 ? `${manifestLines.join("\n")}\n` : "";
+  validateSingleFileSource(manifestPath.absolute, `${manifestTarget} (secret manifest)`);
+  if (manifestLines.length > 0 || manifestPath.managed) {
+    addManagedFile(
+      manifestPath.absolute,
+      manifestPath.relative,
+      manifest,
+      0o600,
+      {
+        ...(manifestPath.managed ? { backupRelative: MANIFEST_FILENAME } : {}),
+      },
+    );
+  }
+  if (manifestLines.length > 0 && !volumeTargets.has(manifestTarget)) {
+    addMount(manifestPath.absolute, manifestTarget, true);
+  }
+
+  const labels: Record<string, string> = {
+    "charterfold.adapter": "orca",
+    "charterfold.bot": botName,
+    "charterfold.bots": botName,
+  };
+  const service: Record<string, unknown> = {
+    image: imageTag,
+    container_name: containerName,
+    hostname: container.hostname,
+    user: container.user,
+    restart: container.restart,
+  };
+  if (container.shmSize !== undefined) service.shm_size = container.shmSize;
+  if (container.memoryMax !== undefined) service.mem_limit = container.memoryMax;
+  if (container.memorySwapMax !== undefined) service.memswap_limit = container.memorySwapMax;
+  if (Array.isArray(container.command) && container.command.length > 0) {
+    service.command = container.command;
+  }
+  if (ports.length > 0) service.ports = ports;
+  if (volumeStrings.length > 0) service.volumes = volumeStrings;
+  if (Object.keys(environment).length > 0) service.environment = environment;
+  service.labels = labels;
+
+  const sortedMounts = [...mounts].sort(
+    (a, b) => compareText(a.target, b.target) || compareText(a.source, b.source),
+  );
+  const composeDoc = { services: { [botName]: service } };
+  const composeBody = stringify(composeDoc);
+  const runtimeContentSha256 = hashPrompt(
+    JSON.stringify({
+      recipe,
+      baseImage: baseRef,
+      finalBaseImage: finalBaseRef,
+      tools,
+      image: imageTag,
+      container,
+      ports,
+      volumes: normalizeVolumes(userVolumes),
+      mounts: sortedMounts,
+      env: userEnv,
+      environment,
+      labels,
+      secretBindings,
+      secretFingerprints,
+    }),
+  );
+  const compose = `# Generated by Charterfold - do not edit by hand.\n# runtime-content-sha256: ${runtimeContentSha256}\n${composeBody}`;
+  const composeSha256 = hashPrompt(compose);
+  const composePath = confined(botDir, path.join(botDir, COMPOSE_FILENAME), COMPOSE_FILENAME);
+  addManagedFile(composePath, COMPOSE_FILENAME, compose, 0o644, {
+    backupRelative: COMPOSE_FILENAME,
+  });
+
+  const summary: OrcaRuntimeSummary = {
+    recipe,
+    baseImage: baseRef,
+    finalBaseImage: finalBaseRef,
+    tools,
+    image: imageTag,
+    container,
+    ports,
+    volumes: normalizeVolumes(userVolumes),
+    mounts: sortedMounts,
+    env: userEnv,
+    environment,
+    labels,
+    secretBindings,
+    secretFingerprints,
+    composeSha256,
+  };
+
+  return {
+    summary,
+    compose,
+    composeSha256,
+    manifest,
+    manifestLines,
+    agentConfig: {
+      profile: resolvedAgent.profile,
+      content: resolvedAgent.content,
+      sha256: resolvedAgent.sha256,
+      model: resolvedAgent.model,
+      servers: resolvedAgent.servers,
+      disabled: resolvedAgent.disabled,
+    },
+    imageBuild: {
+      contextDir,
+      relativeContextDir: "image",
+      imageTag,
+      baseRef,
+      finalBaseRef,
+      tools,
+      ...(baseToolsTag !== undefined ? { baseToolsTag } : {}),
+      ...(baseDockerfile !== undefined ? { baseDockerfile } : {}),
+      dockerfile,
+      contextFiles,
+    },
+    files,
+    hostDirs,
+    secretFiles,
+  };
 }
+
+function basenameForMemoryCheck(file: string): boolean {
+  return path.basename(file) === "MEMORY.md";
+}
+
+function parseSizeBytes(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value !== "string") return undefined;
+  const match = /^(\d+(?:\.\d+)?)\s*(b|k|kb|m|mb|g|gb)?$/i.exec(value.trim());
+  if (match === null) return undefined;
+  const amount = Number(match[1]);
+  const unit = (match[2] ?? "b").toLowerCase();
+  const factor =
+    unit === "gb" || unit === "g"
+      ? 1024 ** 3
+      : unit === "mb" || unit === "m"
+        ? 1024 ** 2
+        : unit === "kb" || unit === "k"
+          ? 1024
+          : 1;
+  return amount * factor;
+}
+
+export function containerSizeBytes(value: unknown): number | undefined {
+  return parseSizeBytes(value);
+}
+
+export function runtimeDriftChanges(
+  desired: OrcaRuntimeSummary,
+  liveBot: import("./adapter.ts").RuntimeBot,
+  localSummary: OrcaRuntimeSummary | undefined,
+): string[] {
+  const changes = new Set<string>();
+  const container = liveBot.container;
+  if (container === undefined) return ["container"];
+  let composeChanged = false;
+  if (localSummary !== undefined) {
+    for (const key of ["image", "container", "ports", "volumes", "env", "secretBindings"] as const) {
+      if (JSON.stringify(desired[key]) !== JSON.stringify(localSummary[key])) changes.add(key);
+    }
+    composeChanged = desired.composeSha256 !== localSummary.composeSha256;
+  }
+  if (container.name !== String(desired.container.name)) changes.add("container");
+  if (container.image !== desired.image) changes.add("image");
+  if (container.hostname !== desired.container.hostname) changes.add("container");
+  if (
+    container.user !== String(desired.container.user) &&
+    !String(container.user ?? "").startsWith(`${desired.container.user}:`)
+  ) {
+    changes.add("container");
+  }
+  if (container.restart !== desired.container.restart) changes.add("container");
+  if (desired.container.shmSize !== undefined) {
+    const desiredShm = containerSizeBytes(desired.container.shmSize);
+    if (desiredShm !== undefined && container.shmSize !== desiredShm) changes.add("container");
+  }
+  if (desired.container.memoryMax !== undefined) {
+    const desiredMemory = containerSizeBytes(desired.container.memoryMax);
+    if (desiredMemory !== undefined && container.memoryMax !== desiredMemory) {
+      changes.add("container");
+    }
+  }
+  if (desired.container.memorySwapMax !== undefined) {
+    const desiredSwap = containerSizeBytes(desired.container.memorySwapMax);
+    if (desiredSwap !== undefined && container.memorySwapMax !== desiredSwap) {
+      changes.add("container");
+    }
+  }
+  if (Array.isArray(desired.container.command)) {
+    const liveCommand = container.command ?? [];
+    if (JSON.stringify(liveCommand) !== JSON.stringify(desired.container.command)) {
+      changes.add("container");
+    }
+  }
+  if (container.labels !== undefined) {
+    for (const [key, value] of Object.entries(desired.labels)) {
+      if (container.labels[key] !== value) {
+        changes.add("container");
+        break;
+      }
+    }
+  } else if (localSummary !== undefined || Object.keys(desired.labels).length > 0) {
+    changes.add("container");
+  }
+  if (container.ports !== undefined) {
+    if (JSON.stringify([...container.ports].sort(compareText)) !== JSON.stringify(desired.ports)) {
+      changes.add("ports");
+    }
+  } else if (desired.ports.length > 0 || localSummary !== undefined) {
+    changes.add("ports");
+  }
+  const liveMounts = container.mounts ?? [];
+  const desiredMounts = desired.mounts;
+  const mountMismatch = desiredMounts.some((wanted) => {
+    const actual = liveMounts.find((mount) => mount.target === wanted.target);
+    if (actual === undefined) return true;
+    if (actual.readOnly !== wanted.readOnly) return true;
+    if (wanted.source.startsWith("/") && path.resolve(actual.source) !== path.resolve(wanted.source)) {
+      return true;
+    }
+    return false;
+  });
+  const liveExtraMounts = liveMounts.filter(
+    (mount) => !desiredMounts.some((wanted) => wanted.target === mount.target),
+  );
+  if (mountMismatch || (localSummary !== undefined && liveExtraMounts.length > 0)) {
+    const secretTargets = new Set(
+      desired.secretBindings.map((binding) => path.posix.join(binding.targetDir, binding.fileName)),
+    );
+    const mismatchedSecretTarget = mountMismatch
+      ? desiredMounts.find((wanted) => {
+          if (!secretTargets.has(wanted.target)) return false;
+          const actual = liveMounts.find((mount) => mount.target === wanted.target);
+          return (
+            actual === undefined ||
+            actual.readOnly !== wanted.readOnly ||
+            (wanted.source.startsWith("/") &&
+              path.resolve(actual.source) !== path.resolve(wanted.source))
+          );
+        })
+      : undefined;
+    changes.add(
+      mismatchedSecretTarget !== undefined && localSummary !== undefined
+        ? "secretBindings"
+        : "volumes",
+    );
+  }
+  if (container.env !== undefined) {
+    for (const [key, value] of Object.entries(desired.environment)) {
+      if (container.env[key] !== value) {
+        changes.add("env");
+        break;
+      }
+    }
+  } else if (Object.keys(desired.environment).length > 0 || localSummary !== undefined) {
+    changes.add("env");
+  }
+  if (localSummary !== undefined && Object.keys(desired.secretFingerprints).length > 0) {
+    const liveSecrets = new Map(liveBot.secrets.map((secret) => [secret.name, secret.sha256]));
+    for (const [name, fingerprint] of Object.entries(desired.secretFingerprints)) {
+      if (liveSecrets.get(name) !== fingerprint) {
+        changes.add("secrets");
+        break;
+      }
+    }
+  }
+  if (composeChanged && changes.size === 0) changes.add("compose");
+  return [...changes].sort(compareText);
+}
+
+export interface OrcaProvisionRunner {
+  run: CommandRunner["run"];
+}
+
+export { errorMessage };

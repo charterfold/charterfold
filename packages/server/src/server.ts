@@ -613,6 +613,7 @@ function createAdapterForFold(fold: Fold | null, options: ServerOptions): Adapte
   if (id === "orca") {
     return new OrcaAdapter({
       root: options.stateRoot,
+      ...(options.secretsDir !== undefined ? { secretsDir: options.secretsDir } : {}),
       runner,
       ...(options.orcaContainers !== undefined ? { containers: options.orcaContainers } : {}),
       ...(options.orcaBin !== undefined ? { orcaBin: options.orcaBin } : {}),

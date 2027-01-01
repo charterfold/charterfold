@@ -159,9 +159,18 @@ Runtime provisioning fields (`runtime.image` recipe + override, `container`,
 `ports`, `volumes`, non-secret `env`, and `secretBindings` for injected
 credentials) are validated and exposed in `list`/API/console. The Docker/SSH
 adapter generates and applies per-bot Compose runtime directories (including
-secret bindings and in-place agent config); the Orca adapter manages existing
-Orca containers/automations/config on the host and reports owner-only actions.
-The local reference adapter warns and ignores provisioning fields
+secret bindings and in-place agent config); the Orca adapter also turns a
+missing or drifted declared `runtime` into a confirm-gated `update-container`
+provisioning action: host bind directories, seed-only single-file mounts
+(`opencode.json`), thin per-bot image build from `templates/runtime`, labeled
+container start with declared fields/ports/volumes/env, and `0600` read-only
+secret mounts with env/wrapper manifest wiring (secret values never enter
+Dockerfiles, Compose, argv, logs, backups, history or errors). It manages
+existing Orca containers/automations/config on the host, reports runtime drift,
+rolls back failed provisioning, and reports owner-only Orca UI steps (pairing,
+bot card, home chat, avatar) as pending actions. Secrets are supplied from
+`--secrets-dir` for materialization and stay redacted everywhere. The local
+reference adapter warns and ignores provisioning fields
 (`runtime.local-ignored`). Generic secret-free wrapper templates live in
 [`templates/runtime/`](templates/runtime/README.md).
 

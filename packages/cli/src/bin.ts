@@ -104,7 +104,7 @@ Commands:
 Options:
   --adapter <id>                 Runtime adapter (default: inferred; local, docker, ssh, orca)
   --state <dir>                  Local adapter state directory (or CHARTERFOLD_STATE_DIR)
-  --secrets-dir <dir>            Source directory for local adapter secret files
+  --secrets-dir <dir>            Source directory for adapter secret files (local, docker, ssh, orca)
   --runtime-root <dir>           Orca runtime manifest/build-context root (or CHARTERFOLD_RUNTIME_ROOT)
   --target-version <version>     Explicit Orca target version for runtime status/preview/update
   --bot <name>                   Bot name for prompt diff/restore, jobs, remove, and restart
@@ -1138,7 +1138,11 @@ function createAdoptionAdapter(values: {
     });
   }
   if (adapterId === "orca") {
-    return new OrcaAdapter({ root: state, runner: new LocalCommandRunner() });
+    return new OrcaAdapter({
+      root: state,
+      ...(values["secrets-dir"] !== undefined ? { secretsDir: values["secrets-dir"] } : {}),
+      runner: new LocalCommandRunner(),
+    });
   }
   return `adapter "${adapterId}" is not implemented; available adapters: local, docker, ssh, orca`;
 }
@@ -1182,7 +1186,11 @@ function createAdapter(
     });
   }
   if (adapterId === "orca") {
-    return new OrcaAdapter({ root: state, runner: new LocalCommandRunner() });
+    return new OrcaAdapter({
+      root: state,
+      ...(values["secrets-dir"] !== undefined ? { secretsDir: values["secrets-dir"] } : {}),
+      runner: new LocalCommandRunner(),
+    });
   }
   return `adapter "${adapterId}" is not implemented; available adapters: local, docker, ssh, orca`;
 }
