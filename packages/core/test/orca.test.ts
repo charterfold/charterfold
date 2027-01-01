@@ -1118,19 +1118,31 @@ test("refuses owner-only, churn, catalog, override and unsupported precheck case
     const fold = loadFold(fixture.foldRoot);
     assert.equal(fold.ok, true);
 
-    // Missing bot creation is owner-only.
+    // Missing bot creation provisions the container but still reports the
+    // owner-gated Orca UI steps; without --secrets-dir provisioning fails clearly.
     const emptyRunner = new FakeOrcaRunner(fixture.base, { withContainer: false });
     const emptyAdapter = new OrcaAdapter({ root: fixture.stateRoot, runner: emptyRunner });
     const missingSnapshot = await emptyAdapter.inspect();
     assert.deepEqual(missingSnapshot.bots, []);
     const missingPlan = emptyAdapter.plan(fold, missingSnapshot);
     assert.deepEqual(
-      missingPlan.map((action) => action.kind),
-      ["create-bot", "owner-action"],
+      missingPlan.slice(0, 2).map((action) => action.kind),
+      ["create-bot", "update-container"],
     );
-    const missingResult = await emptyAdapter.apply(fold, missingPlan);
-    assert.equal(missingResult.applied, 0);
-    assert.equal(missingResult.ownerActions?.[0].action, "create-bot");
+    assert.equal(
+      missingPlan.filter((action) => action.kind === "owner-action").length,
+      4,
+    );
+    const missingOwnerActions: string[] = missingPlan
+      .filter((action) => action.kind === "owner-action")
+      .map((action) => (action.kind === "owner-action" ? action.action : ""));
+    for (const expected of ["create-bot", "pair-environment", "set-avatar", "init-home-chat"]) {
+      assert.equal(missingOwnerActions.includes(expected), true, expected);
+    }
+    await assert.rejects(
+      () => emptyAdapter.apply(fold, missingPlan),
+      (error: unknown) => error instanceof PlanError && /requires --secrets-dir/.test(error.message),
+    );
 
     // Owner-reported avatar/home-chat gaps are pending owner actions.
     runner.bots[0].chatsHome = false;

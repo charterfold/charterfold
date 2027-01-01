@@ -94,6 +94,21 @@ export type {
 } from "./docker.ts";
 export { OrcaAdapter } from "./orca.ts";
 export type { OrcaAdapterOptions } from "./orca.ts";
+export {
+  buildOrcaRuntime,
+  DEFAULT_ORCA_IMAGES_MAP,
+  ORCA_AGENT_CONFIG_TARGET,
+  ORCA_ENV_MANIFEST_TARGET,
+  ORCA_HOME_TARGET,
+  ORCA_RUNTIME_TEMPLATES_DIR,
+} from "./orca-runtime.ts";
+export type {
+  OrcaRuntimeBuild,
+  OrcaRuntimeBuildOptions,
+  OrcaRuntimeManagedFile,
+  OrcaRuntimeSecretFile,
+  OrcaRuntimeSummary,
+} from "./orca-runtime.ts";
 export { FoldInputError, loadFold, resolvePrompt } from "./fold.ts";
 export {
   createJob,

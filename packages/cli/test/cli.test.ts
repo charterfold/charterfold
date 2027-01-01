@@ -467,7 +467,7 @@ test("secrets command exposes redacted fingerprints and detects rotation", () =>
   }
 });
 
-test("plan infers orca adapter and reports owner-only bot creation as pending", () => {
+test("plan infers orca adapter, reports container provisioning and remaining owner actions", () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-cli-orca-"));
   try {
     const stateRoot = path.join(root, "state");
@@ -483,7 +483,101 @@ test("plan infers orca adapter and reports owner-only bot creation as pending", 
     assert.equal(payload.adapter, "orca");
     const kinds = payload.actions.map((action: { kind: string }) => action.kind);
     assert.equal(kinds.includes("create-bot"), true);
-    assert.equal(kinds.includes("owner-action"), true);
+    assert.equal(kinds.includes("update-container"), true);
+    const containerAction = payload.actions.find(
+      (action: { kind: string }) => action.kind === "update-container",
+    );
+    assert.equal(containerAction.mode, "create");
+    assert.match(containerAction.composeSha256, /^[0-9a-f]{64}$/);
+    const ownerActions: string[] = payload.actions
+      .filter((action: { kind: string }) => action.kind === "owner-action")
+      .map((action: { action: string }) => action.action);
+    for (const expected of ["create-bot", "pair-environment", "init-home-chat", "set-avatar"]) {
+      assert.equal(ownerActions.includes(expected), true, expected);
+    }
+    assert.equal(existsSync(path.join(stateRoot, "history.jsonl")), false);
+    assert.equal(existsSync(path.join(stateRoot, "bots")), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("orca plan emits deterministic container provisioning without leaking secret values", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "charterfold-cli-orca-provision-"));
+  const canary = "cli-orca-secret-canary-never-seen";
+  try {
+    const foldRoot = path.join(root, "fold");
+    const stateRoot = path.join(root, "state");
+    const secretsDir = path.join(root, "secrets");
+    const dataDir = path.join(root, "data");
+    mkdirSync(path.join(foldRoot, "bots"), { recursive: true });
+    mkdirSync(path.join(foldRoot, "prompts"), { recursive: true });
+    mkdirSync(path.join(secretsDir, "bots", "examplebot"), { recursive: true });
+    writeFileSync(
+      path.join(foldRoot, "model-policy.yaml"),
+      "apiVersion: policy/v1alpha1\nkind: ModelPolicy\nshared:\n  model: provider/example-model\n",
+    );
+    writeFileSync(path.join(foldRoot, "prompts", "SOUL.md"), "# Charter\n");
+    writeFileSync(path.join(secretsDir, "bots", "examplebot", "provider-key"), canary);
+    writeFileSync(
+      path.join(foldRoot, "bots", "examplebot.yaml"),
+      `apiVersion: bots/v1alpha1
+kind: Bot
+metadata:
+  name: examplebot
+runtime:
+  adapter: orca
+  placement: host:worker-1
+  image:
+    recipe: example-runtime
+    override:
+      base: example/runtime-base:1.2.3
+  container:
+    name: examplebot-orca
+    hostname: examplebot-orca
+    user: node
+  ports:
+    - publish: 6700
+      target: 6700
+  volumes:
+    - source: ${dataDir}
+      target: /home/node/.orca
+  secrets:
+    - provider-key
+  secretBindings:
+    - secret: provider-key
+      targetDir: /run/secrets
+      fileName: provider_api_key
+      consumer: env-at-startup
+      envName: PROVIDER_API_KEY
+modelPolicy: shared
+prompts:
+  charter: prompts/SOUL.md
+`,
+    );
+    const args = [
+      "plan",
+      foldRoot,
+      "--state",
+      stateRoot,
+      "--secrets-dir",
+      secretsDir,
+      "--json",
+    ];
+    const first = runCli(args);
+    assert.equal(first.status, 0, first.stderr);
+    const second = runCli(args);
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(first.stdout, second.stdout);
+    assert.equal(first.stdout.includes(canary), false);
+    const payload = JSON.parse(first.stdout);
+    const actions = payload.actions as Array<{ kind: string; mode?: string; changes?: string[] }>;
+    const container = actions.find((action) => action.kind === "update-container");
+    assert.ok(container);
+    assert.equal(container.mode, "create");
+    assert.equal(container.changes?.includes("secretBindings"), true);
+    assert.equal(actions.some((action) => action.kind === "owner-action"), true);
+    assert.equal(existsSync(path.join(stateRoot, "bots")), false);
     assert.equal(existsSync(path.join(stateRoot, "history.jsonl")), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
