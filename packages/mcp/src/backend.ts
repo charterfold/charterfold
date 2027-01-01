@@ -301,6 +301,7 @@ export class LocalBackend implements CharterfoldBackend {
     if (id === "orca") {
       return new OrcaAdapter({
         root: this.options.stateRoot,
+        ...(this.options.secretsDir !== undefined ? { secretsDir: this.options.secretsDir } : {}),
         runner,
         ...(this.options.orcaContainers !== undefined ? { containers: this.options.orcaContainers } : {}),
         ...(this.options.orcaBin !== undefined ? { orcaBin: this.options.orcaBin } : {}),

@@ -25,10 +25,12 @@ truth.
   overrides and secret env refs (#19, #26).
 - **Live adapters** — Orca (`orca-ide` container CLI inspection, automation
   CRUD, shared model/effort propagation, host-side `opencode.json` merge,
-  in-container `SOUL.md` writes, owner-action reporting, catalog validation)
-  and Docker/SSH (generated per-bot runtime dirs, Compose, secret bindings,
-  in-place agent config, rsync + `docker compose` over an injected runner)
-  (#8, #9).
+  in-container `SOUL.md` writes, owner-action reporting, catalog validation,
+  confirm-gated container provisioning from `runtime` with host tree, thin
+  per-bot image build, Compose/container start, read-only secret mounts, drift,
+  rollback and owner handoff) (#8, #9, #70) and Docker/SSH (generated per-bot
+  runtime dirs, Compose, secret bindings, in-place agent config, rsync +
+  `docker compose` over an injected runner) (#9).
 - **Runtime image recipes and toolchains** — pinned `recipe.yaml`, generic
   base Dockerfile and thin per-bot derivation, optional opt-in capabilities
   (`github-cli`, `git`, `node` with version selection, `curl`,
@@ -76,7 +78,7 @@ truth.
 | Area | Current state | Next step |
 |---|---|---|
 | Recipe image materialization | Docker/SSH Compose references the declared image reference; the adapter does not build/pull base or per-bot recipe images itself | Document/implement an image build/pull step where needed; targets remain explicit |
-| Orca container/secret mounts | Orca adapter manages bots, automations, `opencode.json` and `SOUL.md`; container lifecycle, avatars/home chat and secret mounts stay owner/deployment-managed | Keep owner actions explicit; live watch signals do not claim secret-mount/key presence |
+| Orca owner-only bot UI steps | Orca adapter provisions the container, image, host tree and read-only secret mounts from `runtime`; pairing the environment, accepting/creating the bot card, home chat and avatar stay owner-only Orca UI actions | Keep those owner actions explicit and pending; live watch signals do not claim key presence until the bot exists |
 | Docker/SSH live watch signals | Adapter reads optional `<state>/signals.json` fixture rather than host-side container inspection | Add live runner-derived signals if needed; sanitize and degrade to warnings |
 | Orca run history / key presence | Inspection does not expose run telemetry or secret-file/key presence | Remains fixture/external signal; non-goal unless an operator needs it |
 | Prompt evaluation / smoke runs | Deterministic validation/diffs/rewrites exist; no eval runtime | [#14](https://github.com/charterfold/charterfold/issues/14) |

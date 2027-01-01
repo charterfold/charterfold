@@ -283,9 +283,24 @@ Dockerfile.mcp           Node 26 MCP server image (non-root, stdio default, /fol
   `opencode.json` merge preserving unknown keys/permissions/existing MCP layout
   (single-file read-only bind mount), in-container `tee` SOUL.md writes, model
   catalog validation, and explicit `owner-action` pending reporting for
-  bot/avatar/home-chat UI steps. Backups live under `<state>/backups/` and
-  history hashes only (never overwriting bot-owned `MEMORY.md`). CLI infers
-  `orca` from `spec.runtime.adapter`. The local adapter state
+  bot/pairing/avatar/home-chat UI steps. `OrcaAdapter` also provisions missing
+  or drifted declared `runtime` state (#70): `plan` emits `update-container`
+  (`mode: create|update`, `changes`, `composeSha256`) and owner actions; apply
+  materializes host bind directories, seed-only single-file mounts (never
+  clobbering existing files or bot-owned `MEMORY.md`), a thin per-bot
+  `templates/runtime` image build (optional tool-profile base derivation),
+  Compose/container start with declared fields/ports/volumes/env/labels, and
+  `0600`/`0700` read-only secret mounts plus env/wrapper manifest wiring
+  without ever placing secret values in Dockerfiles/Compose/argv/logs/backups/
+  history/errors (host paths and known secret values are scrubbed from
+  provisioning errors). Provisioning is rollback-safe/retryable, refuses stale
+  plans and container renames, reports drift via `drift.container-config`, and
+  tracks container-only bots (`botExists: false`) until the owner creates the
+  bot card. CLI/API/MCP pass `--secrets-dir` into the Orca adapter. Backups
+  live under `<state>/backups/` and history hashes only (never overwriting
+  bot-owned `MEMORY.md`). CLI infers
+  `orca` from `spec.runtime.adapter` and requires `--secrets-dir` when
+  materializing declared secrets. The local adapter state
   root stores `bots/`, `files/`, `secrets/`, `backups/`; the `DockerAdapter`
   (`docker`/`ssh` ids) generates per-bot runtime directories with
   `compose.yaml`, `agent-config.json`, `env-at-startup.list`, prompts and
