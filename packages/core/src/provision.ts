@@ -1,11 +1,16 @@
 import {
+  accessSync,
   appendFileSync,
   chmodSync,
+  constants as fsConstants,
   existsSync,
   mkdirSync,
+  readFileSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -15,7 +20,7 @@ import type { HistoryEntry } from "./adapter.ts";
 import { loadFold } from "./fold.ts";
 import { hashPrompt, hashSecret, PlanError } from "./plan.ts";
 import { parseBotSpec } from "./spec.ts";
-import { loadSkillsLibrary, saveSkillsLibrary } from "./skills.ts";
+import { loadSkillsLibrary, serializeSkillsLibrary, SKILLS_FILENAME } from "./skills.ts";
 import type { SkillAccess } from "./skills.ts";
 import type {
   BotSpec,
@@ -84,11 +89,31 @@ export interface ProvisionBotInput {
   skills?: Array<{ name: string; access: SkillAccess }>;
 }
 
+/** Actionable provisioning failure (validation passed, a write or commit failed). */
+export class ProvisionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ProvisionError";
+  }
+}
+
+export interface ProvisionWriteHookEvent {
+  kind: "secret" | "spec" | "charter" | "skills" | "history";
+  /** Path relative to its root (never a secret value). */
+  path: string;
+}
+
+export interface ProvisionHooks {
+  /** Test seam invoked before each write/commit step; throw to inject a failure. */
+  beforeWrite?: (event: ProvisionWriteHookEvent) => void;
+}
+
 export interface ProvisionOptions {
   stateRoot: string;
   secretsDir?: string;
   actor?: string;
   now?: Date;
+  hooks?: ProvisionHooks;
 }
 
 export interface ProvisionFilePreview {
@@ -151,11 +176,139 @@ function backupStamp(when: Date): string {
   return when.toISOString().replace(/[:.]/g, "-");
 }
 
-function atomicWrite(file: string, data: string, mode: number): void {
+function atomicWrite(file: string, data: string | Buffer, mode: number): void {
   const temp = `${file}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(temp, data, { mode });
-  chmodSync(temp, mode);
-  renameSync(temp, file);
+  try {
+    writeFileSync(temp, data, { mode });
+    chmodSync(temp, mode);
+    renameSync(temp, file);
+  } catch (error) {
+    try {
+      unlinkSync(temp);
+    } catch {
+      // Best-effort temp cleanup; surface the original write error.
+    }
+    throw error;
+  }
+}
+
+function fsErrorDetail(error: unknown): string {
+  if (error instanceof Error) {
+    // Strip any absolute host path appended by Node's errno messages.
+    return error.message.split(", ")[0] ?? error.message;
+  }
+  return String(error);
+}
+
+function canCreateOrWriteDir(target: string): boolean {
+  let current = target;
+  while (!existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+  try {
+    if (!statSync(current).isDirectory()) return false;
+    accessSync(current, fsConstants.W_OK | fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface TransactionOps {
+  undo: Array<() => void>;
+}
+
+function rollback(ops: TransactionOps): string[] {
+  const failures: string[] = [];
+  for (const step of [...ops.undo].reverse()) {
+    try {
+      step();
+    } catch (error) {
+      failures.push(fsErrorDetail(error));
+    }
+  }
+  ops.undo = [];
+  return failures;
+}
+
+function trackCreatedDir(ops: TransactionOps, dir: string): void {
+  ops.undo.push(() => {
+    try {
+      rmdirSync(dir);
+    } catch {
+      // Already gone or not empty (another file lives there); keep the directory.
+    }
+  });
+}
+
+function ensureTrackedDir(ops: TransactionOps, dir: string, mode: number): void {
+  const missing: string[] = [];
+  let current = dir;
+  while (!existsSync(current)) {
+    missing.unshift(current);
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  for (const entry of missing) trackCreatedDir(ops, entry);
+  mkdirSync(dir, { recursive: true, mode });
+  if (missing.length > 0) chmodSync(dir, mode);
+}
+
+function trackCreatedFile(ops: TransactionOps, file: string, data: string | Buffer, mode: number): void {
+  atomicWrite(file, data, mode);
+  ops.undo.push(() => {
+    try {
+      unlinkSync(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  });
+}
+
+function trackReplacedFile(
+  ops: TransactionOps,
+  file: string,
+  data: string | Buffer,
+  mode: number,
+): void {
+  const existed = existsSync(file);
+  const previous = existed ? readFileSync(file) : null;
+  const previousMode = existed ? statSync(file).mode & 0o777 : mode;
+  atomicWrite(file, data, mode);
+  ops.undo.push(() => {
+    if (previous === null) {
+      if (existsSync(file)) unlinkSync(file);
+    } else {
+      atomicWrite(file, previous, previousMode === 0 ? 0o644 : previousMode);
+    }
+  });
+}
+
+function backupBeforeCommit(
+  ops: TransactionOps,
+  stateRoot: string,
+  relative: string,
+  sourceFile: string,
+  when: Date,
+): string | undefined {
+  if (!existsSync(sourceFile)) return undefined;
+  const stateRootResolved = path.resolve(stateRoot);
+  const rel = path.posix.join("fold-backups", backupStamp(when), relative);
+  const target = path.resolve(stateRootResolved, rel);
+  if (isOutside(stateRootResolved, target)) {
+    throw new ProvisionError("Backup path escapes the state root");
+  }
+  mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+  chmodSync(path.dirname(target), 0o700);
+  writeFileSync(target, readFileSync(sourceFile), { mode: 0o600 });
+  chmodSync(target, 0o600);
+  ops.undo.push(() => {
+    if (existsSync(target)) unlinkSync(target);
+  });
+  return rel;
 }
 
 function appendHistory(stateRoot: string, entry: HistoryEntry): void {
@@ -498,6 +651,21 @@ function planProvision(
     });
   }
 
+  const toWrite = secretsPreview.filter((secret) => secret.willWrite);
+  if (toWrite.length > 0 && options.secretsDir !== undefined) {
+    const botSecretDir = path.join(path.resolve(options.secretsDir), "bots", input.name);
+    if (!canCreateOrWriteDir(botSecretDir)) {
+      const sources = toWrite.map((secret) => `"${secret.source}"`).join(", ");
+      findings.push({
+        code: "provision.secret-dir-unwritable",
+        severity: "warning",
+        bot: input.name,
+        field: "runtime.secrets",
+        message: `Secret directory for bot "${input.name}" cannot be created or written by this user; writing ${sources} will fail until <secretsDir>/bots is writable`,
+      });
+    }
+  }
+
   const files: ProvisionFilePreview[] = [
     {
       path: specRelative,
@@ -563,72 +731,125 @@ export function provisionBot(
   const plan = planProvision(foldRoot, input, options);
   const when = options.now ?? new Date();
   const actor = options.actor ?? process.env.USER ?? "unknown";
-
-  mkdirSync(path.dirname(plan.specPath), { recursive: true, mode: 0o755 });
-  mkdirSync(path.dirname(plan.promptPath), { recursive: true, mode: 0o755 });
-  atomicWrite(plan.specPath, plan.specContent, 0o644);
-  atomicWrite(plan.promptPath, plan.charterContent, 0o644);
+  const ops: TransactionOps = { undo: [] };
 
   const writtenSecrets: Array<{ name: string; source: string; written: boolean; sha256: string | null }> = [];
-  for (const secret of plan.secrets) {
-    const value = plan.secretValues.get(secret.name);
-    if (value !== undefined && options.secretsDir !== undefined) {
-      const target = resolveConfinedPath(options.secretsDir, secret.source, "Secret source path");
-      const dir = path.dirname(target);
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-      chmodSync(dir, 0o700);
-      atomicWrite(target, value, 0o600);
-      chmodSync(target, 0o600);
-    }
-    writtenSecrets.push({
-      name: secret.name,
-      source: secret.source,
-      written: value !== undefined,
-      sha256: secret.sha256,
-    });
-  }
-
-  if (input.skills !== undefined && input.skills.length > 0) {
-    const library = loadSkillsLibrary(foldRoot);
-    const updated = library.skills.map((skill) => {
-      const grant = input.skills?.find((entry) => entry.name === skill.name);
-      if (grant === undefined) return skill;
-      return {
-        ...skill,
-        grants: [
-          ...skill.grants.filter((entry) => entry.bot !== plan.bot),
-          { bot: plan.bot, access: grant.access },
-        ],
-      };
-    });
-    saveSkillsLibrary(foldRoot, updated, {
-      stateRoot: options.stateRoot,
-      actor,
-      now: when,
-    });
-  }
-
   const files = plan.files.map((file) => file.path);
-  const entry: HistoryEntry = {
-    timestamp: when.toISOString(),
-    actor,
-    action: "provision",
-    changedBots: [plan.bot],
-    actions: [],
-    backups: [],
-    bot: plan.bot,
-    files,
-    ...(writtenSecrets.length > 0
-      ? {
-          secrets: writtenSecrets.map((secret) => ({
-            name: secret.name,
-            sha256: secret.sha256,
-            written: secret.written,
-          })),
-        }
-      : {}),
+  const backups: string[] = [];
+  let stage: { kind: ProvisionWriteHookEvent["kind"]; path: string } = {
+    kind: "secret",
+    path: "",
   };
-  appendHistory(options.stateRoot, entry);
+
+  try {
+    // 1. Write secret source files first, confined under secretsDir. A failure
+    //    here rolls back every secret file and directory created so far and
+    //    leaves the fold untouched.
+    for (const secret of plan.secrets) {
+      const value = plan.secretValues.get(secret.name);
+      stage = { kind: "secret", path: secret.source };
+      if (value !== undefined) {
+        if (options.secretsDir === undefined) {
+          throw new ProvisionError(
+            `secretsDir is required to write secret source "${secret.source}"`,
+          );
+        }
+        const target = resolveConfinedPath(options.secretsDir, secret.source, "Secret source path");
+        ensureTrackedDir(ops, path.dirname(target), 0o700);
+        options.hooks?.beforeWrite?.({ kind: "secret", path: secret.source });
+        trackCreatedFile(ops, target, value, 0o600);
+      }
+      writtenSecrets.push({
+        name: secret.name,
+        source: secret.source,
+        written: value !== undefined,
+        sha256: secret.sha256,
+      });
+    }
+
+    // 2. Fold desired state: spec, then charter.
+    const specRelative = files[0];
+    const promptRelative = files[1];
+    if (specRelative === undefined || promptRelative === undefined) {
+      throw new ProvisionError("Provision plan is missing fold files");
+    }
+    stage = { kind: "spec", path: specRelative };
+    ensureTrackedDir(ops, path.dirname(plan.specPath), 0o755);
+    options.hooks?.beforeWrite?.({ kind: "spec", path: specRelative });
+    trackCreatedFile(ops, plan.specPath, plan.specContent, 0o644);
+
+    stage = { kind: "charter", path: promptRelative };
+    ensureTrackedDir(ops, path.dirname(plan.promptPath), 0o755);
+    options.hooks?.beforeWrite?.({ kind: "charter", path: promptRelative });
+    trackCreatedFile(ops, plan.promptPath, plan.charterContent, 0o644);
+
+    // 3. Shared skill grants, backed up before skills.yaml is replaced.
+    if (input.skills !== undefined && input.skills.length > 0) {
+      stage = { kind: "skills", path: SKILLS_FILENAME };
+      const library = loadSkillsLibrary(foldRoot);
+      const updated = library.skills.map((skill) => {
+        const grant = input.skills?.find((entry) => entry.name === skill.name);
+        if (grant === undefined) return skill;
+        return {
+          ...skill,
+          grants: [
+            ...skill.grants.filter((entry) => entry.bot !== plan.bot),
+            { bot: plan.bot, access: grant.access },
+          ],
+        };
+      });
+      const skillsPath = path.join(foldRoot, SKILLS_FILENAME);
+      const backup = backupBeforeCommit(
+        ops,
+        options.stateRoot,
+        SKILLS_FILENAME,
+        skillsPath,
+        when,
+      );
+      if (backup !== undefined) backups.push(backup);
+      options.hooks?.beforeWrite?.({ kind: "skills", path: SKILLS_FILENAME });
+      trackReplacedFile(ops, skillsPath, serializeSkillsLibrary(updated), 0o644);
+    }
+
+    // 4. Commit marker: append the secret-free history entry last.
+    stage = { kind: "history", path: "history.jsonl" };
+    const entry: HistoryEntry = {
+      timestamp: when.toISOString(),
+      actor,
+      action: "provision",
+      changedBots: [plan.bot],
+      actions: [],
+      backups,
+      bot: plan.bot,
+      files,
+      ...(writtenSecrets.length > 0
+        ? {
+            secrets: writtenSecrets.map((secret) => ({
+              name: secret.name,
+              sha256: secret.sha256,
+              written: secret.written,
+            })),
+          }
+        : {}),
+    };
+    options.hooks?.beforeWrite?.({ kind: "history", path: "history.jsonl" });
+    appendHistory(options.stateRoot, entry);
+  } catch (error) {
+    const rollbackFailures = rollback(ops);
+    if (error instanceof ProvisionError) throw error;
+    if (error instanceof PlanError) throw error;
+    const prefix =
+      stage.kind === "secret"
+        ? `Cannot write secret source "${stage.path}": ${fsErrorDetail(error)}. Check that the per-bot secret directory under secretsDir can be created and written by the server user`
+        : stage.kind === "history"
+          ? `Cannot record provision history: ${fsErrorDetail(error)}`
+          : `Cannot write "${stage.path}": ${fsErrorDetail(error)}`;
+    const suffix =
+      rollbackFailures.length === 0
+        ? "Provisioning was rolled back; no fold state or secret files were kept."
+        : `Provisioning was rolled back; cleanup also reported: ${rollbackFailures.join("; ")}`;
+    throw new ProvisionError(`${prefix}. ${suffix}`);
+  }
 
   return {
     ok: true,

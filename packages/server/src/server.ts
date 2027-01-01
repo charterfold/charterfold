@@ -14,8 +14,12 @@ import {
   previewAdoptionFromAdapter,
   previewBotConfigUpdate,
   previewProvision,
+  previewRemoveBot,
   proposeRewrites,
   provisionBot,
+  ProvisionError,
+  removeBot,
+  BotNotFoundError,
   saveCapabilityCatalog,
   deleteJob,
   diffPrompts,
@@ -1412,6 +1416,57 @@ async function handleRequest(
     return;
   }
 
+  if (pathname === "/api/bot/remove/preview" || pathname === "/api/bot/remove") {
+    if (method !== "POST") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (!isRecord(body)) throw new RequestError(400, "JSON object body is required");
+    if (typeof body.bot !== "string" || body.bot.length === 0) {
+      throw new RequestError(400, "bot is required");
+    }
+    const booleanFlag = (value: unknown, field: string): boolean | undefined => {
+      if (value === undefined) return undefined;
+      if (typeof value !== "boolean") {
+        throw new RequestError(400, `${field} must be a boolean`);
+      }
+      return value;
+    };
+    const removeRuntime = booleanFlag(body.removeRuntime, "removeRuntime");
+    const removeSecrets = booleanFlag(body.removeSecrets, "removeSecrets");
+    const removeFold = tryLoadFold(options.foldRoot);
+    const removeAdapter = createAdapterForFold(removeFold, options);
+    if (typeof removeAdapter === "string") {
+      sendJson(res, 400, { ok: false, error: removeAdapter });
+      return;
+    }
+    const removeOptions = {
+      ...(options.secretsDir !== undefined ? { secretsDir: options.secretsDir } : {}),
+      adapter: removeAdapter,
+      ...(removeRuntime !== undefined ? { removeRuntime } : {}),
+      ...(removeSecrets !== undefined ? { removeSecrets } : {}),
+    };
+    if (pathname === "/api/bot/remove/preview") {
+      const preview = await previewRemoveBot(options.foldRoot, body.bot, removeOptions);
+      sendJson(res, 200, preview);
+      return;
+    }
+    if (body.confirm !== true) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Removing a bot requires explicit confirmation: send {"confirm": true}',
+      });
+      return;
+    }
+    const result = await removeBot(options.foldRoot, body.bot, {
+      stateRoot: options.stateRoot,
+      ...removeOptions,
+    });
+    sendJson(res, 200, result);
+    return;
+  }
+
   if (pathname === "/api/provision/preview" || pathname === "/api/provision") {
     if (method !== "POST") {
       sendJson(res, 405, { ok: false, error: "Method not allowed" });
@@ -1723,7 +1778,15 @@ export function createCharterfoldServer(options: ServerOptions): Server {
         sendJson(res, 400, { ok: false, error: error.message });
         return;
       }
-      if (error instanceof PlanError || error instanceof AgentConfigError) {
+      if (error instanceof BotNotFoundError) {
+        sendJson(res, 404, { ok: false, error: error.message });
+        return;
+      }
+      if (
+        error instanceof PlanError ||
+        error instanceof AgentConfigError ||
+        error instanceof ProvisionError
+      ) {
         sendJson(res, 400, { ok: false, error: error.message });
         return;
       }

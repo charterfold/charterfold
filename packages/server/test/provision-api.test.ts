@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -169,6 +170,50 @@ test("provision API previews without writing, requires confirm, and never return
     assert.equal(history.includes("api-canary-model-key"), false);
     assert.match(history, /"action":"provision"/);
   } finally {
+    await server.close();
+  }
+});
+
+test("provision API returns an actionable error on secret write failure and allows retry", async (t) => {
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("permission checks do not apply to root");
+    return;
+  }
+  const { foldRoot, stateRoot, secretsDir } = fixture();
+  const botsDir = path.join(secretsDir, "bots");
+  mkdirSync(botsDir, { mode: 0o700 });
+  chmodSync(botsDir, 0o500);
+  const server = await startServer({ foldRoot, stateRoot, secretsDir, adapter: "docker" });
+  try {
+    const payload = {
+      name: "newbot",
+      modelPolicy: { model: "provider/example-model" },
+      charter: { content: "# newbot\n" },
+      runtime: { adapter: "docker", container: { name: "newbot-orca", user: "node" } },
+      secrets: [{ name: "newbot-model-key", value: "api-canary-model-key" }],
+    };
+    const preview = await post(server.base, "/api/provision/preview", payload);
+    assert.equal(preview.status, 200);
+    assert.match(JSON.stringify(preview.body.findings), /provision\.secret-dir-unwritable/);
+
+    const failed = await post(server.base, "/api/provision", { confirm: true, ...payload });
+    assert.equal(failed.status, 400);
+    assert.equal(failed.body.ok, false);
+    assert.match(String(failed.body.error), /Cannot write secret source "bots\/newbot\/newbot-model-key"/);
+    assert.doesNotMatch(String(failed.body.error), /Internal server error/);
+    assert.equal(failed.text.includes("api-canary-model-key"), false);
+    assert.equal(existsSync(path.join(foldRoot, "bots/newbot.yaml")), false);
+    assert.equal(existsSync(path.join(foldRoot, "prompts/newbot")), false);
+    assert.equal(existsSync(path.join(stateRoot, "history.jsonl")), false);
+
+    chmodSync(botsDir, 0o700);
+    const retried = await post(server.base, "/api/provision", { confirm: true, ...payload });
+    assert.equal(retried.status, 200);
+    assert.equal(retried.body.created, true);
+    assert.equal(existsSync(path.join(foldRoot, "bots/newbot.yaml")), true);
+    assert.equal(readFileSync(path.join(secretsDir, "bots/newbot/newbot-model-key"), "utf8"), "api-canary-model-key");
+  } finally {
+    chmodSync(botsDir, 0o700);
     await server.close();
   }
 });

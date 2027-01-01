@@ -16,6 +16,8 @@ import path from "node:path";
 import type {
   Adapter,
   ApplyResult,
+  BotRuntimeRemovalInfo,
+  BotRuntimeRemovalResult,
   DriftFinding,
   HistoryEntry,
   PlanAction,
@@ -716,6 +718,35 @@ export class LocalAdapter implements Adapter {
       fingerprints[bot.name] = botFingerprints;
     }
     return fingerprints;
+  }
+
+  async runtimeRemovalInfo(botName: string): Promise<BotRuntimeRemovalInfo> {
+    const botDir = path.join(this.root, "bots", botName);
+    let exists = false;
+    if (existsSync(botDir)) {
+      try {
+        exists = statSync(botDir).isDirectory();
+      } catch {
+        exists = false;
+      }
+    }
+    return { bot: botName, adapter: this.id, exists };
+  }
+
+  async removeBotRuntime(botName: string): Promise<BotRuntimeRemovalResult> {
+    const botDir = path.join(this.root, "bots", botName);
+    if (!existsSync(botDir)) {
+      return { bot: botName, adapter: this.id, removed: false };
+    }
+    const stamp = this.clock().toISOString().replace(/[:.]/g, "-");
+    const backup = this.backupBot(botName, stamp);
+    rmSync(botDir, { recursive: true, force: true });
+    return {
+      bot: botName,
+      adapter: this.id,
+      removed: true,
+      ...(backup !== null ? { backups: [backup] } : {}),
+    };
   }
 
   private appendHistory(entry: HistoryEntry): void {

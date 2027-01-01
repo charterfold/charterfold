@@ -139,11 +139,13 @@ export { diffPrompts } from "./prompt.ts";
 export {
   defaultCharterTemplate,
   previewProvision,
+  ProvisionError,
   provisionBot,
 } from "./provision.ts";
 export type {
   ProvisionBotInput,
   ProvisionFilePreview,
+  ProvisionHooks,
   ProvisionOptions,
   ProvisionPreviewResult,
   ProvisionResult,
@@ -151,7 +153,30 @@ export type {
   ProvisionSecretBindingInput,
   ProvisionSecretFilePreview,
   ProvisionSecretInput,
+  ProvisionWriteHookEvent,
 } from "./provision.ts";
+export {
+  BotNotFoundError,
+  previewRemoveBot,
+  removeBot,
+} from "./remove.ts";
+export type {
+  RemoveBotFileEntry,
+  RemoveBotFileKind,
+  RemoveBotOptions,
+  RemoveBotPreviewOptions,
+  RemoveBotPreviewResult,
+  RemoveBotPromptDir,
+  RemoveBotResult,
+  RemoveBotRuntimeAction,
+  RemoveBotRuntimePlan,
+  RemoveBotRuntimeResult,
+  RemoveBotSecretSource,
+  RemoveBotSecretsPlan,
+  RemoveBotSecretsResult,
+  RemoveBotSkillGrant,
+  RemoveBotSummary,
+} from "./remove.ts";
 export {
   applyRewriteProposals,
   buildRewriteMessages,
@@ -240,6 +265,8 @@ export { readWatchSignalsFile, sanitizeWatchSignals } from "./signals.ts";
 export type {
   Adapter,
   ApplyResult,
+  BotRuntimeRemovalInfo,
+  BotRuntimeRemovalResult,
   DriftFinding,
   HistoryAction,
   HistoryEntry,

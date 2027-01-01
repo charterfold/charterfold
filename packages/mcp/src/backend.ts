@@ -26,8 +26,10 @@ import {
   previewBotConfigUpdate,
   previewJobMutation,
   previewProvision,
+  previewRemoveBot,
   proposeRewrites,
   provisionBot,
+  removeBot,
   readPromptContent,
   resolveJobModelPolicies,
   resolveMcpConfig,
@@ -96,6 +98,11 @@ export interface AdoptPreviewOptions {
   sharedEffort?: string;
 }
 
+export interface BotRemoveFlags {
+  removeRuntime?: boolean;
+  removeSecrets?: boolean;
+}
+
 export interface CharterfoldBackend {
   fold(): Promise<unknown>;
   validate(): Promise<unknown>;
@@ -125,6 +132,8 @@ export interface CharterfoldBackend {
   botConfigPreview(bot: string, request: BotConfigUpdateRequest): Promise<unknown>;
   botConfigUpdate(bot: string, request: BotConfigUpdateRequest): Promise<unknown>;
   botRestart(bot: string): Promise<unknown>;
+  botRemovePreview(bot: string, flags?: BotRemoveFlags): Promise<unknown>;
+  botRemove(bot: string, flags?: BotRemoveFlags): Promise<unknown>;
   provisionPreview(input: ProvisionBotInput): Promise<unknown>;
   provision(input: ProvisionBotInput): Promise<unknown>;
   apply(): Promise<unknown>;
@@ -674,6 +683,27 @@ export class LocalBackend implements CharterfoldBackend {
     return { ok: true, ...result };
   }
 
+  async botRemovePreview(bot: string, flags: BotRemoveFlags = {}): Promise<unknown> {
+    const adapter = this.adapterFor(tryLoadFold(this.options.foldRoot));
+    return previewRemoveBot(this.options.foldRoot, bot, {
+      adapter,
+      ...(this.options.secretsDir !== undefined ? { secretsDir: this.options.secretsDir } : {}),
+      ...(flags.removeRuntime !== undefined ? { removeRuntime: flags.removeRuntime } : {}),
+      ...(flags.removeSecrets !== undefined ? { removeSecrets: flags.removeSecrets } : {}),
+    });
+  }
+
+  async botRemove(bot: string, flags: BotRemoveFlags = {}): Promise<unknown> {
+    const adapter = this.adapterFor(tryLoadFold(this.options.foldRoot));
+    return removeBot(this.options.foldRoot, bot, {
+      stateRoot: this.options.stateRoot,
+      adapter,
+      ...(this.options.secretsDir !== undefined ? { secretsDir: this.options.secretsDir } : {}),
+      ...(flags.removeRuntime !== undefined ? { removeRuntime: flags.removeRuntime } : {}),
+      ...(flags.removeSecrets !== undefined ? { removeSecrets: flags.removeSecrets } : {}),
+    });
+  }
+
   async provisionPreview(input: ProvisionBotInput): Promise<unknown> {
     return previewProvision(this.options.foldRoot, input, {
       stateRoot: this.options.stateRoot,
@@ -1000,6 +1030,23 @@ export class HttpApiBackend implements CharterfoldBackend {
 
   async botRestart(bot: string): Promise<unknown> {
     return this.request("POST", "/api/bot/restart", { confirm: true, bot });
+  }
+
+  async botRemovePreview(bot: string, flags: BotRemoveFlags = {}): Promise<unknown> {
+    return this.request("POST", "/api/bot/remove/preview", {
+      bot,
+      ...(flags.removeRuntime !== undefined ? { removeRuntime: flags.removeRuntime } : {}),
+      ...(flags.removeSecrets !== undefined ? { removeSecrets: flags.removeSecrets } : {}),
+    });
+  }
+
+  async botRemove(bot: string, flags: BotRemoveFlags = {}): Promise<unknown> {
+    return this.request("POST", "/api/bot/remove", {
+      confirm: true,
+      bot,
+      ...(flags.removeRuntime !== undefined ? { removeRuntime: flags.removeRuntime } : {}),
+      ...(flags.removeSecrets !== undefined ? { removeSecrets: flags.removeSecrets } : {}),
+    });
   }
 
   async provisionPreview(input: ProvisionBotInput): Promise<unknown> {

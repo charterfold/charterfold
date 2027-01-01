@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { stringify } from "yaml";
-import type { Adapter, ApplyResult, DriftFinding, HistoryEntry, PlanAction, RestartInfo, RestartResult, RestoreResult, RuntimeBot, RuntimeJob, RuntimeProvisioningSnapshot, RuntimeSnapshot, WatchSignals } from "./adapter.ts";
+import type { Adapter, ApplyResult, BotRuntimeRemovalInfo, BotRuntimeRemovalResult, DriftFinding, HistoryEntry, PlanAction, RestartInfo, RestartResult, RestoreResult, RuntimeBot, RuntimeJob, RuntimeProvisioningSnapshot, RuntimeSnapshot, WatchSignals } from "./adapter.ts";
 import { resolveAgentConfigForBot } from "./agent-config.ts";
 import { writeFileInPlace } from "./inplace.ts";
 import { mcpRuntimeConfigForBot } from "./mcp.ts";
@@ -1090,6 +1090,57 @@ export class DockerAdapter implements Adapter {
       adapter: this.id,
       container: info.container,
       restartedAt: timestamp,
+    };
+  }
+
+  async runtimeRemovalInfo(botName: string): Promise<BotRuntimeRemovalInfo> {
+    const botDir = path.join(this.root, "bots", botName);
+    if (!existsSync(botDir)) {
+      return { bot: botName, adapter: this.id, exists: false };
+    }
+    let state: DockerBotState | undefined;
+    try {
+      state = readState(botDir, botName);
+    } catch {
+      state = undefined;
+    }
+    const container =
+      typeof state?.runtimeSpec?.container?.name === "string"
+        ? state.runtimeSpec.container.name
+        : undefined;
+    return {
+      bot: botName,
+      adapter: this.id,
+      exists: true,
+      ...(container !== undefined ? { container } : {}),
+    };
+  }
+
+  async removeBotRuntime(botName: string): Promise<BotRuntimeRemovalResult> {
+    const botDir = path.join(this.root, "bots", botName);
+    if (!existsSync(botDir)) {
+      return { bot: botName, adapter: this.id, removed: false };
+    }
+    let state: DockerBotState | undefined;
+    try {
+      state = readState(botDir, botName);
+    } catch {
+      state = undefined;
+    }
+    const container =
+      typeof state?.runtimeSpec?.container?.name === "string"
+        ? state.runtimeSpec.container.name
+        : undefined;
+    const stamp = this.clock().toISOString().replace(/[:.]/g, "-");
+    const backup = this.backupBot(botName, stamp);
+    await this.remoteRemoveBot(botName, state?.placement, botDir);
+    rmSync(botDir, { recursive: true, force: true });
+    return {
+      bot: botName,
+      adapter: this.id,
+      removed: true,
+      ...(container !== undefined ? { container } : {}),
+      ...(backup !== null ? { backups: [backup] } : {}),
     };
   }
 

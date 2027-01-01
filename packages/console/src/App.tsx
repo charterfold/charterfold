@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import BrandMark from "./BrandMark.tsx";
+import RemoveBotDialog from "./RemoveBotDialog.tsx";
+import type { RemoveBotPreviewResponse, RemoveBotResultResponse } from "./RemoveBotDialog.tsx";
 import BulkRewritePanel from "./BulkRewritePanel.tsx";
 import DiffView from "./DiffView.tsx";
 import NewAutomationForm from "./NewAutomationForm.tsx";
@@ -10,6 +12,7 @@ import BotConfigEditor from "./BotConfigEditor.tsx";
 import type { CapabilityRow, McpPresetRow, SkillRow } from "./LibraryPage.tsx";
 import type { WorkloadTemplateView } from "./newBotForm.ts";
 import { formatRestartTime } from "./restart.ts";
+import { summarizeRemoval } from "./removeBot.ts";
 import {
   apiFetch,
   forgetApiToken,
@@ -463,6 +466,17 @@ export default function App() {
   const [restartingBot, setRestartingBot] = useState<string | null>(null);
   const [restartResult, setRestartResult] = useState<RestartResponse | null>(null);
   const [restartError, setRestartError] = useState<string | null>(null);
+  const [removeBotName, setRemoveBotName] = useState<string | null>(null);
+  const [removeOpen, setRemoveOpen] = useState(false);
+  const [removePreview, setRemovePreview] = useState<RemoveBotPreviewResponse | null>(null);
+  const [removePreviewLoading, setRemovePreviewLoading] = useState(false);
+  const [removePreviewError, setRemovePreviewError] = useState<string | null>(null);
+  const [removeRuntime, setRemoveRuntime] = useState(true);
+  const [removeSecrets, setRemoveSecrets] = useState(true);
+  const [removeSubmitting, setRemoveSubmitting] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const [removeSuccess, setRemoveSuccess] = useState<string | null>(null);
+  const removePreviewSeq = useRef(0);
   const [reviewTab, setReviewTab] = useState<"plan" | "watch">("plan");
   const [activeAdapter, setActiveAdapter] = useState("local");
   const [token, setToken] = useState(getApiToken());
@@ -614,6 +628,13 @@ export default function App() {
     setRestartConfirmOpen(false);
     setRestartResult(null);
     setRestartError(null);
+    removePreviewSeq.current++;
+    setRemoveOpen(false);
+    setRemoveBotName(null);
+    setRemovePreview(null);
+    setRemovePreviewError(null);
+    setRemoveError(null);
+    setRemoveSubmitting(false);
     if (selectedBot === "" || !foldLoaded) return;
     setRestartInfoLoading(true);
     getJson<RestartInfoResponse>(`/api/bot/restart?bot=${encodeURIComponent(selectedBot)}`)
@@ -663,6 +684,91 @@ export default function App() {
       setRestartError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setRestartingBot(null);
+    }
+  }
+
+  const loadRemovePreview = useCallback(
+    async (botName: string, runtimeFlag: boolean, secretsFlag: boolean) => {
+      const seq = ++removePreviewSeq.current;
+      setRemovePreviewLoading(true);
+      setRemovePreviewError(null);
+      setRemoveError(null);
+      try {
+        const data = await getJson<RemoveBotPreviewResponse>("/api/bot/remove/preview", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            bot: botName,
+            removeRuntime: runtimeFlag,
+            removeSecrets: secretsFlag,
+          }),
+        });
+        if (seq !== removePreviewSeq.current) return;
+        setRemovePreview(data);
+      } catch (caught) {
+        if (seq !== removePreviewSeq.current) return;
+        setRemovePreview(null);
+        setRemovePreviewError(caught instanceof Error ? caught.message : String(caught));
+      } finally {
+        if (seq === removePreviewSeq.current) setRemovePreviewLoading(false);
+      }
+    },
+    [],
+  );
+
+  function openRemoveDialog(botName: string) {
+    removePreviewSeq.current++;
+    setRemoveBotName(botName);
+    setRemoveOpen(true);
+    setRemoveRuntime(true);
+    setRemoveSecrets(true);
+    setRemovePreview(null);
+    setRemovePreviewError(null);
+    setRemoveError(null);
+    setRemoveSubmitting(false);
+    void loadRemovePreview(botName, true, true);
+  }
+
+  function cancelRemoveDialog() {
+    if (removeSubmitting) return;
+    removePreviewSeq.current++;
+    setRemoveOpen(false);
+    setRemoveBotName(null);
+    setRemovePreview(null);
+    setRemovePreviewError(null);
+    setRemoveError(null);
+    setRemovePreviewLoading(false);
+  }
+
+  async function confirmRemove() {
+    const botName = removeBotName;
+    if (botName === null) return;
+    setRemoveSubmitting(true);
+    setRemoveError(null);
+    try {
+      const data = await getJson<RemoveBotResultResponse>("/api/bot/remove", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          confirm: true,
+          bot: botName,
+          removeRuntime,
+          removeSecrets,
+        }),
+      });
+      setRemoveSuccess(summarizeRemoval(data));
+      removePreviewSeq.current++;
+      setRemoveOpen(false);
+      setRemoveBotName(null);
+      setRemovePreview(null);
+      setRemovePreviewError(null);
+      setRemoveError(null);
+      setDetailOpen(false);
+      await loadAll();
+    } catch (caught) {
+      setRemoveError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setRemoveSubmitting(false);
     }
   }
 
@@ -1316,6 +1422,18 @@ export default function App() {
                 )}
               </section>
 
+              {removeSuccess !== null && (
+                <div className="alert success remove-success" role="status">
+                  <span>✓ {removeSuccess}</span>
+                  <button
+                    className="link-btn"
+                    type="button"
+                    onClick={() => setRemoveSuccess(null)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
               <div className="fold-layout">
                 <section className="panel fold-card" id="bots" aria-label="Fold">
                   <div className="fold-header-row">
@@ -1645,6 +1763,25 @@ export default function App() {
                             Open prompt workspace →
                           </button>
                           <p className="muted small">Details stay on demand — the fold stays scannable.</p>
+                          <div className="detail-divider" />
+                          <div className="detail-danger">
+                            <span className="field-label danger-label">Danger zone</span>
+                            <p className="muted small">
+                              Remove {selectedBotObj.name} from the fold, delete its live container,
+                              and delete its per-bot secret files. Fold files are backed up first.
+                            </p>
+                            <button
+                              className="btn ghost small danger-outline"
+                              type="button"
+                              onClick={() => openRemoveDialog(selectedBotObj.name)}
+                            >
+                              Remove bot
+                            </button>
+                            <p className="muted small">
+                              Previews fold files, live runtime, and secret sources before anything
+                              is removed.
+                            </p>
+                          </div>
                         </div>
                       ) : detailTab === "config" ? (
                         <div className="detail-body">
@@ -2309,6 +2446,31 @@ export default function App() {
               </div>
             </section>
           </div>
+        )}
+
+        {removeOpen && removeBotName !== null && (
+          <RemoveBotDialog
+            bot={removeBotName}
+            preview={removePreview}
+            previewLoading={removePreviewLoading}
+            previewError={removePreviewError}
+            removeRuntime={removeRuntime}
+            removeSecrets={removeSecrets}
+            submitting={removeSubmitting}
+            error={removeError}
+            onToggleRuntime={(value) => {
+              setRemoveRuntime(value);
+              void loadRemovePreview(removeBotName, value, removeSecrets);
+            }}
+            onToggleSecrets={(value) => {
+              setRemoveSecrets(value);
+              void loadRemovePreview(removeBotName, removeRuntime, value);
+            }}
+            onRetryPreview={() => void loadRemovePreview(removeBotName, removeRuntime, removeSecrets)}
+            onRetryRemove={() => void confirmRemove()}
+            onConfirm={() => void confirmRemove()}
+            onCancel={cancelRemoveDialog}
+          />
         )}
 
         {configBotName !== null && (

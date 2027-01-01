@@ -176,6 +176,7 @@ class FakeOrcaRunner implements CommandRunner {
   hostOrcaHome: string;
   hostSecretsDir: string;
   restartError: string | null = null;
+  removeError: string | null = null;
 
   constructor(base: string, options: { withContainer?: boolean } = {}) {
     const hostRoot = path.join(base, "host");
@@ -327,6 +328,14 @@ class FakeOrcaRunner implements CommandRunner {
     if (args[0] === "restart") {
       if (this.restartError !== null) return this.fail(this.restartError);
       return this.ok(`${args[1] ?? ""}\n`);
+    }
+    if (args[0] === "rm") {
+      if (this.removeError !== null) return this.fail(this.removeError);
+      if (args[1] !== "-f" || args[2] !== this.containerName) {
+        return this.fail(`unexpected rm args: ${args.join(" ")}`);
+      }
+      this.bots = [];
+      return this.ok(`${args[2]}\n`);
     }
     if (args[0] !== "exec") return this.fail(`unexpected command: ${args.join(" ")}`);
     let i = 1;
@@ -1317,6 +1326,103 @@ test("derives live watch signals from Orca inspection and merges signals.json ov
     const failing = await failingAdapter.signals();
     assert.equal(
       failing.errors?.some((entry) => entry.code === "orca-signals-inspect") ?? false,
+      true,
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("runtimeRemovalInfo and removeBotRuntime delete a dedicated Orca container", async () => {
+  const fixture = setup();
+  try {
+    const runner = new FakeOrcaRunner(fixture.base);
+    const adapter = new OrcaAdapter({ root: fixture.stateRoot, runner, actor: "tester" });
+    const info = await adapter.runtimeRemovalInfo("examplebot");
+    assert.equal(info.exists, true);
+    assert.equal(info.adapter, "orca");
+    assert.equal(info.container, CONTAINER);
+    assert.equal(info.reason, undefined);
+    const missing = await adapter.runtimeRemovalInfo("missingbot");
+    assert.equal(missing.exists, false);
+
+    const removed = await adapter.removeBotRuntime("examplebot");
+    assert.equal(removed.removed, true);
+    assert.equal(removed.container, CONTAINER);
+    assert.equal(runner.bots.length, 0);
+    assert.equal(
+      runner.calls.some(
+        (call) =>
+          call.args[0] === "rm" && call.args[1] === "-f" && call.args[2] === CONTAINER,
+      ),
+      true,
+    );
+    const again = await adapter.removeBotRuntime("examplebot");
+    assert.equal(again.removed, false);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("shared Orca container removal is refused and docker rm failures are actionable", async () => {
+  const fixture = setup();
+  const second = setup();
+  try {
+    const runner = new FakeOrcaRunner(fixture.base);
+    runner.bots.push({
+      id: "bot-uuid-2",
+      name: "otherbot",
+      agent: "opencode",
+      chatsHome: true,
+    });
+    const adapter = new OrcaAdapter({ root: fixture.stateRoot, runner });
+    const info = await adapter.runtimeRemovalInfo("examplebot");
+    assert.equal(info.exists, true);
+    assert.deepEqual(info.sharedWith, ["otherbot"]);
+    assert.match(String(info.reason), /shared with other bots/);
+    await assert.rejects(
+      () => adapter.removeBotRuntime("examplebot"),
+      (error: unknown) =>
+        error instanceof PlanError && /shared with other bots/.test(error.message),
+    );
+    assert.equal(runner.calls.some((call) => call.args[0] === "rm"), false);
+
+    const failingRunner = new FakeOrcaRunner(second.base);
+    failingRunner.removeError = "container is in use";
+    const failingAdapter = new OrcaAdapter({ root: second.stateRoot, runner: failingRunner });
+    await assert.rejects(
+      () => failingAdapter.removeBotRuntime("examplebot"),
+      (error: unknown) =>
+        error instanceof PlanError &&
+        /Cannot remove container "examplebot-orca": container is in use/.test(error.message),
+    );
+    assert.equal(failingRunner.bots.length, 1);
+  } finally {
+    fixture.cleanup();
+    second.cleanup();
+  }
+});
+
+test("plan/apply remove-bot deletes a dedicated Orca container", async () => {
+  const fixture = setup();
+  try {
+    const runner = new FakeOrcaRunner(fixture.base);
+    const adapter = new OrcaAdapter({ root: fixture.stateRoot, runner });
+    rmSync(path.join(fixture.foldRoot, "bots/examplebot.yaml"));
+    const emptyFold = loadFold(fixture.foldRoot);
+    assert.equal(emptyFold.ok, true);
+    const actions = adapter
+      .plan(emptyFold, await adapter.inspect())
+      .filter((action) => action.kind !== "no-op");
+    assert.deepEqual(actions, [{ kind: "remove-bot", bot: "examplebot" }]);
+    const result = await adapter.apply(emptyFold, actions);
+    assert.equal(result.changedBots.includes("examplebot"), true);
+    assert.equal(runner.bots.length, 0);
+    assert.equal(
+      runner.calls.some(
+        (call) =>
+          call.args[0] === "rm" && call.args[1] === "-f" && call.args[2] === CONTAINER,
+      ),
       true,
     );
   } finally {

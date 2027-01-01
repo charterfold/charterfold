@@ -211,7 +211,8 @@ export type HistoryAction =
   | "edit-mcp"
   | "edit-skills"
   | "edit-config"
-  | "restart-container";
+  | "restart-container"
+  | "remove-bot";
 export type JobMutationAction = "create" | "update" | "delete";
 
 export interface HistoryEntry {
@@ -235,6 +236,11 @@ export interface HistoryEntry {
   promptOldSha256?: string;
   promptNewSha256?: string;
   files?: string[];
+  fileHashes?: Array<{ path: string; sha256: string }>;
+  skillGrants?: Array<{ skill: string; access: string }>;
+  removedSecrets?: string[];
+  runtimeRemoved?: { adapter: string; container?: string };
+  secretSources?: string[];
   secrets?: Array<{ name: string; sha256: string | null; written: boolean }>;
   container?: string;
   outcome?: string;
@@ -261,6 +267,29 @@ export interface RestoreResult {
   backup: string;
   actor: string;
   timestamp: string;
+}
+
+export interface BotRuntimeRemovalInfo {
+  bot: string;
+  adapter: string;
+  /** Whether live runtime state/container exists for the bot. */
+  exists: boolean;
+  /** Container name when the runtime runs in a container. */
+  container?: string;
+  running?: boolean;
+  /** Other bots sharing the same container (blocks safe removal). */
+  sharedWith?: string[];
+  /** Actionable reason removal is blocked when the runtime exists. */
+  reason?: string;
+}
+
+export interface BotRuntimeRemovalResult {
+  bot: string;
+  adapter: string;
+  removed: boolean;
+  container?: string;
+  /** Runtime-state backups relative to the adapter state root. */
+  backups?: string[];
 }
 
 export interface WatchKeyStatus {
@@ -360,4 +389,6 @@ export interface Adapter {
   signals(): Promise<WatchSignals>;
   restartInfo?(bot: string): Promise<RestartInfo>;
   restartBot?(bot: string): Promise<RestartResult>;
+  runtimeRemovalInfo?(bot: string): Promise<BotRuntimeRemovalInfo>;
+  removeBotRuntime?(bot: string): Promise<BotRuntimeRemovalResult>;
 }

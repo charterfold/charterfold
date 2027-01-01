@@ -106,7 +106,28 @@ npm run charterfold -- secrets examples/localbot --state /tmp/charterfold-state 
 
 # Restart a container-backed bot in place (explicit confirmation; Orca/Docker/SSH)
 npm run charterfold -- restart /path/to/fold --state /path/to/state --bot examplebot --confirm --json
+
+# Preview/confirm removing a bot: fold state, live container, and per-bot secret files
+# (--keep-runtime / --keep-secrets opt out of either; fold files are backed up first)
+npm run charterfold -- remove /path/to/fold --state /path/to/state --secrets-dir /path/to/secrets --bot examplebot --preview --json
+npm run charterfold -- remove /path/to/fold --state /path/to/state --secrets-dir /path/to/secrets --bot examplebot --confirm --json
 ```
+
+Bot provisioning is transactional: secret source files, spec/charter and skill
+grants are written with rollback (spec and `skills.yaml` are written after
+secrets), the `provision` history entry is appended last, and any write failure
+returns an actionable error naming the failing relative path so the same bot
+name can be retried. Preview warns when `<secretsDir>/bots/<bot>` is not writable.
+
+Removing a bot is review-first and confirm-gated: the preview lists fold files
+and backups, skill grants to drop from `skills.yaml`, the live container/runtime
+that will be removed through the active adapter, and per-bot secret source
+paths under `<secretsDir>/bots/<bot>/` (never values; shared secrets and other
+bots are untouched). Fold files are backed up under `<state>/fold-backups/`;
+history records a hash-only `remove-bot` entry (`files`, `fileHashes`,
+`skillGrants`, `removedSecrets`, `runtimeRemoved`). Orca removes a dedicated
+single-bot container with `docker rm -f` and refuses shared/multi-bot
+containers.
 
 Secrets are per-bot by default and sourced outside the fold under
 `<secretsDir>/bots/<bot>/<name>`; shared secrets require an explicit
@@ -299,13 +320,22 @@ API endpoints: `GET /api/health`, `/api/models`, `/api/fold`, `/api/validate`,
 `GET/POST /api/capabilities`, `GET/POST /api/mcp-presets`, `GET/POST /api/skills`,
 `GET /api/templates`, `POST /api/provision/preview`, `POST /api/provision`,
 `GET /api/bot/config`, `POST /api/bot/config/preview`, `POST /api/bot/config`,
-`GET/POST /api/bot/restart` (explicit confirmation), and `POST /api/apply`.
-Bot config edits are previewable, confirm-gated, backed up, and recorded as
-hash-only `edit-config` history; secret values are write-only and written as
-`0600` files. The console bot detail panel's **Restart container** action warns
-before restarting a live container, records secret-free `restart-container`
-history, and shows disabled/in-progress/success/error states without changing
-desired state. `/api/models` returns the live
+`GET/POST /api/bot/restart` (explicit confirmation), `POST /api/bot/remove/preview`,
+`POST /api/bot/remove` (confirm-gated; optional `removeRuntime`/`removeSecrets`,
+default true), and `POST /api/apply`.
+Provision write failures return `400` with an actionable `error` naming the
+failing relative path (not a generic 500) and roll back partial state; the
+console displays the server's message. Bot config edits are previewable,
+confirm-gated, backed up, and recorded as hash-only `edit-config` history;
+secret values are write-only and written as `0600` files. The console bot detail
+panel's **Restart container** action warns before restarting a live container,
+records secret-free `restart-container` history, and shows
+disabled/in-progress/success/error states without changing desired state. The
+Summary tab's **Danger zone** offers **Remove bot**: a preview/confirm modal
+lists fold files/backups, skill grants, live container/runtime and per-bot
+secret sources, with checked-by-default **Live container** and **Per-bot secret
+source files** toggles, loading/preview-error/remove-error/success states
+(server error shown verbatim), and a refreshed fold after removal. `/api/models` returns the live
 sanitized model catalog with supported efforts and defaults (or `models: []`
 plus a clear `error` when unavailable); the console uses it for shared
 model/effort selects, and `/api/policy` rejects unknown models or unsupported
@@ -348,12 +378,12 @@ no secrets baked). Read-only tools cover validate/fold summary/list, effective
 model/MCP/runtime/secrets metadata, plan, models, prompt read/diff/rewrite
 preview, job list/get/preview, history, watch/status, secrets metadata,
 capability catalog, MCP presets, workload templates, shared skills, bot config
-get/preview, provisioning preview and adoption preview. Mutating tools (apply,
-shared model edit, prompt edit/restore, rewrite apply, adopt, job
-create/update/delete, capability save, MCP preset save, skill save, bot config
-update, and bot provisioning) are omitted from `tools/list`
-unless explicitly opted in, and every call also requires `confirm: true`;
-mutations keep backups, hash-only history and secret redaction.
+get/preview, provisioning preview, bot remove preview and adoption preview.
+Mutating tools (apply, shared model edit, prompt edit/restore, rewrite apply,
+adopt, job create/update/delete, capability save, MCP preset save, skill save,
+bot config update, bot provisioning, bot restart and bot removal) are omitted
+from `tools/list` unless explicitly opted in, and every call also requires
+`confirm: true`; mutations keep backups, hash-only history and secret redaction.
 
 ```sh
 # Local fold mode over stdio (default); add --enable-mutations to opt into writes

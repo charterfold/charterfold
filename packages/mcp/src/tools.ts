@@ -11,7 +11,7 @@ import type {
   RewriteApplyProposal,
   RewriteRequest,
 } from "@charterfold/core";
-import type { CharterfoldBackend } from "./backend.ts";
+import type { BotRemoveFlags, CharterfoldBackend } from "./backend.ts";
 
 export class ToolError extends Error {
   constructor(message: string) {
@@ -395,6 +395,28 @@ const READ_TOOLS: ToolDefinition[] = [
     mutating: false,
   },
   {
+    name: "charterfold_bot_remove_preview",
+    description:
+      "Preview removing a bot without writing: desired fold files to remove/update and back up, skill grants to drop, the live container/runtime that would be removed, and per-bot secret source files under bots/<bot> that would be deleted (removeRuntime/removeSecrets default true). Never reads or returns secret values.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: BOT_PROPERTY,
+        removeRuntime: {
+          type: "boolean",
+          description: "Include removing the live container/runtime (default true)",
+        },
+        removeSecrets: {
+          type: "boolean",
+          description: "Include deleting per-bot secret source files under bots/<bot> (default true)",
+        },
+      },
+      required: ["bot"],
+      additionalProperties: false,
+    },
+    mutating: false,
+  },
+  {
     name: "charterfold_adopt_preview",
     description:
       "Preview adoption of the configured runtime snapshot into the fold without writing any files; returns report and proposed diffs.",
@@ -667,6 +689,29 @@ const MUTATION_TOOLS: ToolDefinition[] = [
         confirm: CONFIRM_PROPERTY,
       },
       required: ["name", "modelPolicy", "charter", "runtime", "confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
+  {
+    name: "charterfold_bot_remove",
+    description:
+      "Remove a bot: desired fold state (spec, declared charter/job prompts, skills.yaml grants) backed up under fold-backups/, the live container/runtime via the active adapter, and per-bot secret source files under bots/<bot> (removeRuntime/removeSecrets default true; shared secrets are never touched). Requires confirm: true; records hash-only remove-bot history and never secret values.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        bot: BOT_PROPERTY,
+        removeRuntime: {
+          type: "boolean",
+          description: "Remove the live container/runtime (default true)",
+        },
+        removeSecrets: {
+          type: "boolean",
+          description: "Delete per-bot secret source files under bots/<bot> (default true)",
+        },
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["bot", "confirm"],
       additionalProperties: false,
     },
     mutating: true,
@@ -1149,6 +1194,15 @@ function parseProposals(args: Record<string, unknown>): RewriteApplyProposal[] {
   });
 }
 
+function parseBotRemoveFlags(args: Record<string, unknown>): BotRemoveFlags {
+  const removeRuntime = optionalBoolean(args, "removeRuntime");
+  const removeSecrets = optionalBoolean(args, "removeSecrets");
+  return {
+    ...(removeRuntime !== undefined ? { removeRuntime } : {}),
+    ...(removeSecrets !== undefined ? { removeSecrets } : {}),
+  };
+}
+
 function parseAdoptPreview(args: Record<string, unknown>): {
   sharedModel?: string;
   sharedEffort?: string;
@@ -1230,6 +1284,8 @@ export async function executeTool(
       return backend.templatesList();
     case "charterfold_provision_preview":
       return backend.provisionPreview(parseProvisionInput(args));
+    case "charterfold_bot_remove_preview":
+      return backend.botRemovePreview(requiredString(args, "bot"), parseBotRemoveFlags(args));
     case "charterfold_adopt_preview":
       return backend.adoptPreview(parseAdoptPreview(args));
     case "charterfold_apply":
@@ -1260,6 +1316,8 @@ export async function executeTool(
       return backend.botRestart(requiredString(args, "bot"));
     case "charterfold_provision_bot":
       return backend.provision(parseProvisionInput(args));
+    case "charterfold_bot_remove":
+      return backend.botRemove(requiredString(args, "bot"), parseBotRemoveFlags(args));
     case "charterfold_adopt": {
       const override = optionalBoolean(args, "override");
       return backend.adopt({
