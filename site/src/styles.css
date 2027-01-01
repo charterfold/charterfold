@@ -425,6 +425,60 @@ code {
 
 .callout p { margin: 0; max-width: 42rem; color: var(--ink-soft); font-size: 0.9rem; }
 
+.harness-figures {
+  display: grid;
+  gap: 1.5rem;
+  margin-top: 2rem;
+}
+
+.harness-figure {
+  margin: 0;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.harness-picture {
+  display: block;
+  background: var(--paper);
+}
+
+.harness-picture img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* Below the single-column breakpoint the <picture> swaps to the 360px-wide
+   mobile drawings; keep them phone-sized and centered on wider viewports. */
+@media (max-width: 880px) {
+  .harness-picture img {
+    max-width: 420px;
+    margin: 0 auto;
+  }
+
+  .harness-picture--one-bot img {
+    aspect-ratio: 360 / 896;
+  }
+
+  .harness-picture--multibot img {
+    aspect-ratio: 360 / 1000;
+  }
+}
+
+.harness-figure figcaption {
+  padding: 0.75rem 1rem 0.8rem;
+  border-top: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: 0.82rem;
+}
+
+.harness-figure figcaption strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
 .site-footer {
   max-width: 74rem;
   margin: 0 auto;
