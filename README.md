@@ -434,14 +434,12 @@ proxy.
 
 ### Brand mark
 
-The favicon is the Penpot-exported **Charterfold — Brand** mark
-([source file · `02 Primitives`](https://design.aster.hn/?screen=workspace&team-id=53079b29-7b8d-80c2-8009-082f642ca1be&file-id=67a31d79-5f2c-808f-8009-1db4c1f4f15a&page-id=67a31d79-5f2c-808f-8009-1db4c1f4f15b)),
-copied unchanged to [`site/public/favicon.svg`](site/public/favicon.svg). Full-size
-exports live in [`brand/charterfold-mark.svg`](brand/charterfold-mark.svg) and
+The favicon is the Penpot-exported Charterfold mark, copied unchanged to
+[`site/public/favicon.svg`](site/public/favicon.svg). Full-size exports live in
+[`brand/charterfold-mark.svg`](brand/charterfold-mark.svg) and
 [`brand/charterfold-mark-512.png`](brand/charterfold-mark-512.png).
 
-Social and README exports from the same Penpot file (boards `Social / Repo card — 1280×640`
-and `Social / README banner — 1280×400`):
+Social and README exports (1280×640 social card and 1280×400 banner):
 
 - [`brand/charterfold-social-card.png`](brand/charterfold-social-card.png) — 1280×640
   GitHub social preview image (Settings → Social preview → upload this PNG);
