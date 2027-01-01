@@ -518,10 +518,12 @@ the `orca-ide` container CLI observed at Orca `1.4.293`:
   Container isolation (`ok`/`multi-bot`), alias, prompt hashes, automation
   IDs/fields, agent-config hash/model and normalized MCP config are captured.
   Secret values are never read or returned: when a container bind-mounts a
-  secret directory at `/run/secrets`, inspection enumerates regular files with
-  valid secret names from the host-side mount source and records only
-  `{ name, sha256 }` fingerprints in `bot.secrets` (no secret path is passed to
-  docker commands). Inspection also probes installed CLI tool profiles
+  secret directory at `/run/secrets` or a custom direct child of `/run` named
+  `<name>-secrets` (for example `/run/example-secrets`), inspection enumerates
+  regular files with valid secret names from the host-side mount source(s),
+  merges deterministically, and records only `{ name, sha256 }` fingerprints in
+  `bot.secrets` (no secret path is passed to docker commands). Unrelated mounts
+  under `/run` that do not match are ignored. Inspection also probes installed CLI tool profiles
   (`gh`/`github-cli`, `git`, `node@<major>`, `curl`, `playwright-cli`,
   `document-tools`, `python-tools`, `skills`) and exposes the detected list as
   `bot.provisioning.image` (`recipe: "orca-runtime"`, `override.tools`) so
