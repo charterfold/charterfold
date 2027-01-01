@@ -19,6 +19,7 @@ Modes:
     --secrets-dir <dir>           Secret source files (or CHARTERFOLD_SECRETS_DIR)
     --adapter <id>                Adapter: local, orca, docker, ssh (or CHARTERFOLD_ADAPTER)
     --remote-runtime-root <dir>   Remote runtime root for docker/ssh adapters
+    --runtime-root <dir>          Orca runtime manifest/build-context root (or CHARTERFOLD_RUNTIME_ROOT)
 
   Remote API mode:
     --api-url <url>               Charterfold API base URL (or CHARTERFOLD_API_URL)
@@ -79,6 +80,7 @@ try {
       "secrets-dir": { type: "string" },
       adapter: { type: "string" },
       "remote-runtime-root": { type: "string" },
+      "runtime-root": { type: "string" },
       "api-url": { type: "string" },
       "token-file": { type: "string" },
       "enable-mutations": { type: "boolean", default: false },
@@ -134,6 +136,7 @@ if (remoteMode) {
   const secretsDir = values["secrets-dir"] ?? env.CHARTERFOLD_SECRETS_DIR;
   const adapter = values.adapter ?? env.CHARTERFOLD_ADAPTER;
   const remoteRuntimeRoot = values["remote-runtime-root"] ?? env.CHARTERFOLD_REMOTE_RUNTIME_ROOT;
+  const runtimeRoot = values["runtime-root"] ?? env.CHARTERFOLD_RUNTIME_ROOT;
   backend = new LocalBackend({
     foldRoot,
     stateRoot,
@@ -141,6 +144,9 @@ if (remoteMode) {
     ...(adapter !== undefined && adapter.trim() !== "" ? { adapter: adapter.trim() } : {}),
     ...(remoteRuntimeRoot !== undefined && remoteRuntimeRoot.trim() !== ""
       ? { remoteRuntimeRoot: remoteRuntimeRoot.trim() }
+      : {}),
+    ...(runtimeRoot !== undefined && runtimeRoot.trim() !== ""
+      ? { runtimeRoot: runtimeRoot.trim() }
       : {}),
   });
 }

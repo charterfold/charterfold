@@ -14,7 +14,7 @@ Local fold mode (default; reads the fold and adapter state directly):
 
 ```sh
 npx @charterfold/mcp --fold /path/to/fold --state /path/to/state
-# optional: --secrets-dir /path/to/secrets --adapter local|orca|docker|ssh
+# optional: --secrets-dir /path/to/secrets --adapter local|orca|docker|ssh --runtime-root /path/to/orca-runtime
 ```
 
 Docker (stdio; mount fold/state so mutations can write when enabled):
@@ -113,6 +113,10 @@ Read-only tools are always available:
   skill grants, live container/runtime and per-bot secret source paths to remove
   (optional `removeRuntime` / `removeSecrets` flags, default true; never reads
   secret values)
+- `charterfold_orca_runtime_status`, `charterfold_orca_runtime_preview` —
+  read-only Orca runtime version status/preview with optional `targetVersion`
+  (degrades `supported: false` when the runtime root is unconfigured or the
+  adapter is not Orca)
 
 Mutating tools are omitted from `tools/list` unless mutations are explicitly
 enabled, and every call also requires `confirm: true`:
@@ -132,6 +136,11 @@ enabled, and every call also requires `confirm: true`:
 - `charterfold_capabilities_save`, `charterfold_mcp_presets_save`,
   `charterfold_skills_save`, `charterfold_bot_config_update`,
   `charterfold_provision_bot`
+- `charterfold_orca_runtime_update` — confirm-gated Orca runtime update: download
+  and verify the release tarball, build base/bot images, recreate containers,
+  verify versions and configured model-catalog readiness, roll back on failure,
+  and record secret-free `update-orca-runtime` history (optional
+  `targetVersion`)
 
 Every mutation keeps the core contract: preview is read-only, writes back up
 old fold files under `<state>/fold-backups/`, append hash-only history entries,

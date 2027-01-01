@@ -1888,3 +1888,52 @@ test("prompt rewrite previews diffs and writes only with --confirm", async () =>
     fixture.cleanup();
   }
 });
+
+test("runtime commands validate subcommand, confirm and unsupported runtime roots", () => {
+  const fixture = makeLocalFold();
+  try {
+    const missingSubcommand = runCli(["runtime", fixture.foldRoot]);
+    assert.equal(missingSubcommand.status, 2);
+    assert.match(missingSubcommand.stderr, /requires a subcommand/);
+
+    const noConfirm = runCli(["runtime", "update", fixture.foldRoot]);
+    assert.equal(noConfirm.status, 2);
+    assert.match(noConfirm.stderr, /runtime update requires --confirm/);
+
+    const noRoot = runCli(["runtime", "update", fixture.foldRoot, "--confirm"]);
+    assert.equal(noRoot.status, 2);
+    assert.match(noRoot.stderr, /runtime root is not configured/);
+
+    const missingRuntime = fixture.foldRoot;
+    const status = runCli([
+      "runtime",
+      "status",
+      fixture.foldRoot,
+      "--runtime-root",
+      missingRuntime,
+      "--json",
+    ]);
+    assert.equal(status.status, 0);
+    const payload = JSON.parse(status.stdout);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.supported, false);
+    assert.match(String(payload.reason), /manifest\.json/);
+    assert.equal(status.stdout.includes(CLI_SECRET), false);
+
+    const preview = runCli([
+      "runtime",
+      "preview",
+      fixture.foldRoot,
+      "--runtime-root",
+      missingRuntime,
+      "--json",
+    ]);
+    assert.equal(preview.status, 0);
+    const previewPayload = JSON.parse(preview.stdout);
+    assert.equal(previewPayload.preview, true);
+    assert.equal(previewPayload.supported, false);
+    assert.equal(previewPayload.ready, false);
+  } finally {
+    fixture.cleanup();
+  }
+});

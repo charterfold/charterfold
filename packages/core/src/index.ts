@@ -94,6 +94,27 @@ export type {
 } from "./docker.ts";
 export { OrcaAdapter } from "./orca.ts";
 export type { OrcaAdapterOptions } from "./orca.ts";
+export {
+  getOrcaRuntimeStatus,
+  ORCA_RUNTIME_MANIFEST,
+  OrcaRuntimeUpdateError,
+  previewOrcaRuntimeUpdate,
+  updateOrcaRuntime,
+} from "./orca-runtime.ts";
+export type {
+  OrcaRuntimeBaseStatus,
+  OrcaRuntimeBotStatus,
+  OrcaRuntimeFetch,
+  OrcaRuntimeFetchResponse,
+  OrcaRuntimeManagerOptions,
+  OrcaRuntimeRollbackOutcome,
+  OrcaRuntimeStatus,
+  OrcaRuntimeTargetSource,
+  OrcaRuntimeUpdateBotResult,
+  OrcaRuntimeUpdatePreview,
+  OrcaRuntimeUpdateResult,
+  OrcaRuntimeUpdateStep,
+} from "./orca-runtime.ts";
 export { FoldInputError, loadFold, resolvePrompt } from "./fold.ts";
 export {
   createJob,

@@ -15,6 +15,7 @@ import {
   LocalCommandRunner,
   FoldInputError,
   getJob,
+  getOrcaRuntimeStatus,
   listJobs,
   loadFold,
   LocalAdapter,
@@ -24,16 +25,19 @@ import {
   initFoldFromTemplate,
   previewAdoptionFromAdapter,
   previewJobMutation,
+  previewOrcaRuntimeUpdate,
   previewProvision,
   previewRemoveBot,
   proposeRewrites,
   provisionBot,
   removeBot,
+  OrcaRuntimeUpdateError,
   resolveJobModelPolicies,
   resolveMcpConfig,
   resolveModelPolicies,
   runWatchChecks,
   updateJob,
+  updateOrcaRuntime,
   writeRewriteRunLog,
 } from "@charterfold/core";
 import type {
@@ -54,6 +58,7 @@ import type {
   OwnerAction,
   PlanAction,
   PromptDiff,
+  OrcaRuntimeManagerOptions,
   RestartResult,
   RestoreResult,
   RewriteApplyProposal,
@@ -86,6 +91,10 @@ Commands:
   remove [fold] --bot <name>     Preview/confirm removing a bot (fold, live runtime, secret files)
   restart [fold] --bot <name> --confirm
                                  Restart the bot's container in place (explicit)
+  runtime status [fold]          Show Orca runtime version/build-context status
+  runtime preview [fold]         Preview an Orca runtime update (read-only)
+  runtime update [fold] --confirm
+                                 Build/recreate Orca bot images for a target version
   init [fold] --template <name>  Scaffold a workload template into a fold without overwriting
   history                        Show the local change history
   status [fold]                  Summarize liveness, model/key, run, and drift checks
@@ -93,9 +102,11 @@ Commands:
   secrets [fold]                 Show redacted per-bot/shared secret status and fingerprints
 
 Options:
-  --adapter <id>                 Runtime adapter (default: inferred; local, docker, ssh)
+  --adapter <id>                 Runtime adapter (default: inferred; local, docker, ssh, orca)
   --state <dir>                  Local adapter state directory (or CHARTERFOLD_STATE_DIR)
   --secrets-dir <dir>            Source directory for local adapter secret files
+  --runtime-root <dir>           Orca runtime manifest/build-context root (or CHARTERFOLD_RUNTIME_ROOT)
+  --target-version <version>     Explicit Orca target version for runtime status/preview/update
   --bot <name>                   Bot name for prompt diff/restore, jobs, remove, and restart
   --job <name>                   Job name for jobs get/update/delete
   --schedule <cron>              Job cron schedule (create/update)
@@ -961,6 +972,12 @@ function printHistory(entries: HistoryEntry[], json: boolean): void {
       what = `edit-job bot=${entry.bot ?? "-"} job=${entry.job ?? "-"} action=${entry.jobAction ?? "-"} changes=${(entry.changes ?? []).join(",") || "-"} file=${entry.declared ?? "-"} backups=${entry.backups.length}`;
     } else if (entry.action === "adopt") {
       what = `adopt bots=${entry.changedBots.join(",")} files=${(entry.files ?? []).join(",") || "-"} backups=${entry.backups.length}`;
+    } else if (entry.action === "update-orca-runtime") {
+      const update = entry.runtimeUpdate;
+      const bots = (update?.bots ?? [])
+        .map((bot) => `${bot.name}:${bot.from ?? "-"}->${bot.to}`)
+        .join(",");
+      what = `update-orca-runtime from=${update?.fromVersion ?? "-"} to=${update?.toVersion ?? "-"} base=${update?.baseImage ?? "-"} bots=${bots || "-"}`;
     } else {
       const kinds = entry.actions.map((action) => action.kind).join(",");
       what = `apply bots=${entry.changedBots.join(",")} actions=${kinds} backups=${entry.backups.length}`;
@@ -1190,6 +1207,8 @@ async function run(argv: string[]): Promise<number> {
         help: { type: "boolean", short: "h", default: false },
         adapter: { type: "string" },
         state: { type: "string" },
+        "runtime-root": { type: "string" },
+        "target-version": { type: "string" },
         "secrets-dir": { type: "string" },
         bot: { type: "string" },
         backup: { type: "string" },
@@ -1638,6 +1657,124 @@ async function run(argv: string[]): Promise<number> {
       }
       return 0;
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`charterfold: ${message}\n`);
+      return 2;
+    }
+  }
+
+  if (command === "runtime") {
+    const [subcommand, ...runtimeArgs] = args;
+    if (subcommand !== "status" && subcommand !== "preview" && subcommand !== "update") {
+      process.stderr.write(
+        "charterfold: runtime requires a subcommand: status, preview, or update\n",
+      );
+      return 2;
+    }
+    if (runtimeArgs.length > 1) {
+      process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
+      return 2;
+    }
+    if (subcommand === "update" && !values.confirm) {
+      process.stderr.write("charterfold: runtime update requires --confirm to apply changes\n");
+      return 2;
+    }
+    const fold = loadFoldOrExit(runtimeArgs[0]);
+    if (typeof fold === "number") return fold;
+    if (!fold.ok) {
+      printValidation(fold, values.json);
+      return 1;
+    }
+    const runtimeRoot = values["runtime-root"] ?? process.env.CHARTERFOLD_RUNTIME_ROOT;
+    const state = values.state ?? process.env.CHARTERFOLD_STATE_DIR;
+    const managerOptions: OrcaRuntimeManagerOptions = {
+      fold,
+      runner: new LocalCommandRunner(),
+      ...(runtimeRoot !== undefined && runtimeRoot.trim() !== ""
+        ? { runtimeRoot: runtimeRoot.trim() }
+        : {}),
+      ...(state !== undefined && state.trim() !== "" ? { stateRoot: state } : {}),
+      ...(values["target-version"] !== undefined
+        ? { targetVersion: values["target-version"] }
+        : {}),
+    };
+    try {
+      if (subcommand === "status") {
+        const status = await getOrcaRuntimeStatus(managerOptions);
+        if (values.json) {
+          process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
+        } else {
+          process.stdout.write(
+            `RUNTIME supported=${status.supported} target=${status.targetVersion ?? "-"} latest=${status.latestVersion ?? "-"} updateAvailable=${status.updateAvailable} upToDate=${status.upToDate}\n`,
+          );
+          if (status.reason !== undefined) process.stdout.write(`REASON ${status.reason}\n`);
+          if (status.base !== null) {
+            process.stdout.write(
+              `BASE image=${status.base.image} tag=${status.base.tag ?? "-"} context=${status.base.context}\n`,
+            );
+          }
+          for (const bot of status.bots) {
+            process.stdout.write(
+              `BOT ${bot.name} container=${bot.container} running=${bot.running} version=${bot.runningVersion ?? "-"} target=${bot.targetVersion ?? "-"} updateNeeded=${bot.updateNeeded}\n`,
+            );
+          }
+          for (const warning of status.warnings) process.stdout.write(`WARNING ${warning}\n`);
+        }
+        return 0;
+      }
+      if (subcommand === "preview") {
+        const preview = await previewOrcaRuntimeUpdate(managerOptions);
+        if (values.json) {
+          process.stdout.write(`${JSON.stringify(preview, null, 2)}\n`);
+        } else {
+          process.stdout.write(
+            `RUNTIME preview supported=${preview.supported} ready=${preview.ready} target=${preview.targetVersion ?? "-"} base=${preview.base?.tag ?? "-"} bots=${preview.bots.length}\n`,
+          );
+          if (preview.reason !== undefined) process.stdout.write(`REASON ${preview.reason}\n`);
+          for (const bot of preview.bots) {
+            process.stdout.write(
+              `BOT ${bot.name} ${bot.runningVersion ?? "-"} -> ${bot.targetVersion ?? "-"} image=${bot.tag ?? "-"}\n`,
+            );
+          }
+          for (const warning of preview.warnings) process.stdout.write(`WARNING ${warning}\n`);
+        }
+        return 0;
+      }
+      const result = await updateOrcaRuntime(managerOptions);
+      if (values.json) {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        process.stdout.write(
+          `RUNTIME updated ${result.fromVersion ?? "-"} -> ${result.targetVersion} base=${result.base.tag} bots=${result.bots.length} history=${result.historyRecorded}\n`,
+        );
+        for (const bot of result.bots) {
+          process.stdout.write(
+            `BOT ${bot.name} ${bot.from ?? "-"} -> ${bot.to} built=${bot.built} recreated=${bot.recreated} verified=${bot.verified}\n`,
+          );
+        }
+      }
+      return 0;
+    } catch (error) {
+      if (error instanceof OrcaRuntimeUpdateError) {
+        if (values.json) {
+          process.stdout.write(
+            `${JSON.stringify({ ...error.result, ok: false, error: error.message }, null, 2)}\n`,
+          );
+        } else {
+          process.stderr.write(`charterfold: ${error.message}\n`);
+          for (const step of error.result.steps) {
+            if (step.status === "failed") {
+              process.stderr.write(
+                `FAILED step=${step.step}${step.bot !== undefined ? ` bot=${step.bot}` : ""}${step.message !== undefined ? `: ${step.message}` : ""}\n`,
+              );
+            }
+          }
+          process.stderr.write(
+            `ROLLBACK attempted=${error.result.rollback.attempted} succeeded=${error.result.rollback.succeeded} restored=${error.result.rollback.restoredBots.join(",") || "none"} tarballRestored=${error.result.rollback.tarballRestored}\n`,
+          );
+        }
+        return 1;
+      }
       const message = error instanceof Error ? error.message : String(error);
       process.stderr.write(`charterfold: ${message}\n`);
       return 2;

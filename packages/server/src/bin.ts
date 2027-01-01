@@ -16,6 +16,7 @@ Options:
   --secrets-dir <dir>   Secret source files for apply
   --adapter <id>        Adapter to serve: local, orca, docker, ssh (default: inferred from fold)
   --remote-runtime-root <dir>  Remote runtime root for docker/ssh adapters
+  --runtime-root <dir>  Orca runtime manifest/build-context root (or CHARTERFOLD_RUNTIME_ROOT)
   --console-dir <dir>   Built console directory (default: packages/console/dist)
   --host <host>         Bind host (default: 127.0.0.1)
   --port <port>         Bind port (default: 8787)
@@ -45,6 +46,7 @@ try {
       "secrets-dir": { type: "string" },
       adapter: { type: "string" },
       "remote-runtime-root": { type: "string" },
+      "runtime-root": { type: "string" },
       "console-dir": { type: "string" },
       host: { type: "string" },
       port: { type: "string" },
@@ -86,6 +88,7 @@ if (token !== undefined) {
   if (token.length === 0) token = undefined;
 }
 
+const runtimeRoot = parsed.values["runtime-root"] ?? process.env.CHARTERFOLD_RUNTIME_ROOT;
 const server = createCharterfoldServer({
   foldRoot,
   stateRoot,
@@ -95,6 +98,9 @@ const server = createCharterfoldServer({
   ...(parsed.values.adapter !== undefined ? { adapter: parsed.values.adapter } : {}),
   ...(parsed.values["remote-runtime-root"] !== undefined
     ? { remoteRuntimeRoot: parsed.values["remote-runtime-root"] }
+    : {}),
+  ...(runtimeRoot !== undefined && runtimeRoot.trim() !== ""
+    ? { runtimeRoot: runtimeRoot.trim() }
     : {}),
 });
 

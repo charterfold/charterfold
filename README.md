@@ -125,6 +125,11 @@ npm run charterfold -- restart /path/to/fold --state /path/to/state --bot exampl
 # (--keep-runtime / --keep-secrets opt out of either; fold files are backed up first)
 npm run charterfold -- remove /path/to/fold --state /path/to/state --secrets-dir /path/to/secrets --bot examplebot --preview --json
 npm run charterfold -- remove /path/to/fold --state /path/to/state --secrets-dir /path/to/secrets --bot examplebot --confirm --json
+
+# Orca runtime status/preview/update (manifest under --runtime-root; update is confirm-gated)
+npm run charterfold -- runtime status /path/to/fold --runtime-root /path/to/runtime --json
+npm run charterfold -- runtime preview /path/to/fold --runtime-root /path/to/runtime --target-version 1.4.329 --json
+npm run charterfold -- runtime update /path/to/fold --runtime-root /path/to/runtime --state /path/to/state --target-version 1.4.329 --confirm --json
 ```
 
 Bot provisioning is transactional: secret source files, spec/charter and skill
@@ -312,6 +317,9 @@ npm run dev:console
 # Serve a live Orca fold (adapter inferred from spec.runtime.adapter; --adapter orca also works)
 npm run server -- --fold /path/to/fold --state /path/to/state --port 8787
 
+# Enable native Orca runtime version updates from the console/API
+npm run server -- --fold /path/to/fold --state /path/to/state --runtime-root /path/to/runtime --port 8787
+
 # Landing/docs site
 npm run dev:docs
 ```
@@ -336,7 +344,9 @@ API endpoints: `GET /api/health`, `/api/models`, `/api/fold`, `/api/validate`,
 `GET /api/bot/config`, `POST /api/bot/config/preview`, `POST /api/bot/config`,
 `GET/POST /api/bot/restart` (explicit confirmation), `POST /api/bot/remove/preview`,
 `POST /api/bot/remove` (confirm-gated; optional `removeRuntime`/`removeSecrets`,
-default true), and `POST /api/apply`.
+default true), `GET /api/orca-runtime`, `POST /api/orca-runtime/preview`,
+`POST /api/orca-runtime/update` (confirm-gated, with rollback and
+`update-orca-runtime` history), and `POST /api/apply`.
 Provision write failures return `400` with an actionable `error` naming the
 failing relative path (not a generic 500) and roll back partial state; the
 console displays the server's message. Bot config edits are previewable,

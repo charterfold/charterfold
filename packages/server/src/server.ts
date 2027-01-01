@@ -11,14 +11,18 @@ import {
   createJob,
   createOpenRouterRewriteProvider,
   DockerAdapter,
+  getOrcaRuntimeStatus,
   previewAdoptionFromAdapter,
   previewBotConfigUpdate,
+  previewOrcaRuntimeUpdate,
   previewProvision,
   previewRemoveBot,
   proposeRewrites,
   provisionBot,
   ProvisionError,
   removeBot,
+  OrcaRuntimeUpdateError,
+  updateOrcaRuntime,
   BotNotFoundError,
   saveCapabilityCatalog,
   deleteJob,
@@ -62,6 +66,10 @@ import type {
   JobMutationRequest,
   JobPatch,
   ModelCatalogInfo,
+  OrcaRuntimeFetch,
+  OrcaRuntimeManagerOptions,
+  OrcaRuntimeStatus,
+  OrcaRuntimeUpdatePreview,
   PromptSelector,
   RestartInfo,
   RestartResult,
@@ -85,6 +93,13 @@ export interface ServerOptions {
   /** Command runner for live adapters; defaults to LocalCommandRunner. */
   runner?: CommandRunner;
   remoteRuntimeRoot?: string;
+  /** Root holding the Orca runtime manifest and build contexts. */
+  runtimeRoot?: string;
+  orcaRuntimeFetch?: OrcaRuntimeFetch;
+  orcaRuntimeClock?: () => Date;
+  orcaRuntimeVerifyTimeoutMs?: number;
+  orcaRuntimePollIntervalMs?: number;
+  orcaRuntimeSleep?: (ms: number) => Promise<void>;
   orcaContainers?: string[];
   orcaBin?: string;
   orcaUser?: string;
@@ -608,6 +623,75 @@ function createAdapterForFold(fold: Fold | null, options: ServerOptions): Adapte
   return `adapter "${id}" is not implemented; available adapters: local, docker, ssh, orca`;
 }
 
+const ORCA_RUNTIME_ROLLBACK_NOTE =
+  "If a build or container fails, bots already recreated roll back to their previous image and the previous server tarball is restored. Other console actions stay untouched.";
+
+function orcaRuntimeOptions(
+  options: ServerOptions,
+  fold: Fold | null,
+): OrcaRuntimeManagerOptions {
+  return {
+    ...(options.runtimeRoot !== undefined ? { runtimeRoot: options.runtimeRoot } : {}),
+    ...(fold !== null ? { fold } : {}),
+    runner: options.runner ?? new LocalCommandRunner(),
+    ...(options.orcaRuntimeFetch !== undefined ? { fetch: options.orcaRuntimeFetch } : {}),
+    ...(options.orcaRuntimeClock !== undefined ? { clock: options.orcaRuntimeClock } : {}),
+    ...(options.orcaRuntimeVerifyTimeoutMs !== undefined
+      ? { verifyTimeoutMs: options.orcaRuntimeVerifyTimeoutMs }
+      : {}),
+    ...(options.orcaRuntimePollIntervalMs !== undefined
+      ? { pollIntervalMs: options.orcaRuntimePollIntervalMs }
+      : {}),
+    ...(options.orcaRuntimeSleep !== undefined ? { sleep: options.orcaRuntimeSleep } : {}),
+    stateRoot: options.stateRoot,
+    ...(options.orcaBin !== undefined ? { orcaBin: options.orcaBin } : {}),
+    ...(options.orcaUser !== undefined ? { runtimeUser: options.orcaUser } : {}),
+  };
+}
+
+function orcaRuntimeAdapterIssue(options: ServerOptions): string | null {
+  const id = activeAdapterId(options);
+  return id === "orca"
+    ? null
+    : `Orca runtime updates require the orca adapter (active adapter: ${id})`;
+}
+
+function unsupportedOrcaRuntimeStatus(reason: string): OrcaRuntimeStatus {
+  return {
+    ok: true,
+    supported: false,
+    reason,
+    warnings: [reason],
+    latestVersion: null,
+    targetVersion: null,
+    targetSource: null,
+    lastAppliedVersion: null,
+    releaseError: null,
+    updateAvailable: false,
+    upToDate: false,
+    checkedAt: new Date().toISOString(),
+    base: null,
+    bots: [],
+  };
+}
+
+function unsupportedOrcaRuntimePreview(reason: string): OrcaRuntimeUpdatePreview {
+  return {
+    ...unsupportedOrcaRuntimeStatus(reason),
+    preview: true,
+    ready: false,
+    rollbackNote: ORCA_RUNTIME_ROLLBACK_NOTE,
+  };
+}
+
+function runtimeTargetFromBody(body: Record<string, unknown>): string | undefined {
+  if (body.targetVersion === undefined || body.targetVersion === null) return undefined;
+  if (typeof body.targetVersion !== "string" || body.targetVersion.trim().length === 0) {
+    throw new RequestError(400, "targetVersion must be a non-empty string");
+  }
+  return body.targetVersion.trim();
+}
+
 async function validateSharedSelection(
   options: ServerOptions,
   fold: Fold,
@@ -778,6 +862,73 @@ async function handleRequest(
     !isAuthorized(req, options.token)
   ) {
     sendJson(res, 401, { ok: false, error: "Unauthorized" }, { "www-authenticate": "Bearer" });
+    return;
+  }
+
+  if (pathname === "/api/orca-runtime") {
+    if (method !== "GET") {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const issue = orcaRuntimeAdapterIssue(options);
+    if (issue !== null) {
+      sendJson(res, 200, unsupportedOrcaRuntimeStatus(issue));
+      return;
+    }
+    const target = url.searchParams.get("target");
+    const fold = tryLoadFold(options.foldRoot);
+    const status = await getOrcaRuntimeStatus({
+      ...orcaRuntimeOptions(options, fold),
+      ...(target !== null && target.trim().length > 0 ? { targetVersion: target.trim() } : {}),
+    });
+    sendJson(res, 200, status);
+    return;
+  }
+
+  if (pathname === "/api/orca-runtime/preview" || pathname === "/api/orca-runtime/update") {
+    const isUpdate = pathname === "/api/orca-runtime/update";
+    if (method !== "POST" && !(pathname === "/api/orca-runtime/preview" && method === "GET")) {
+      sendJson(res, 405, { ok: false, error: "Method not allowed" });
+      return;
+    }
+    const issue = orcaRuntimeAdapterIssue(options);
+    if (issue !== null) {
+      if (isUpdate) {
+        sendJson(res, 400, { ok: false, error: issue });
+      } else {
+        sendJson(res, 200, unsupportedOrcaRuntimePreview(issue));
+      }
+      return;
+    }
+    let body: Record<string, unknown> = {};
+    if (method === "POST") {
+      const parsed = await readJsonBody(req);
+      if (!isRecord(parsed)) throw new RequestError(400, "JSON object body is required");
+      body = parsed;
+    }
+    const queryTarget = url.searchParams.get("target");
+    const targetVersion =
+      runtimeTargetFromBody(body) ??
+      (queryTarget !== null && queryTarget.trim().length > 0 ? queryTarget.trim() : undefined);
+    const fold = tryLoadFold(options.foldRoot);
+    const managerOptions = {
+      ...orcaRuntimeOptions(options, fold),
+      ...(targetVersion !== undefined ? { targetVersion } : {}),
+    };
+    if (!isUpdate) {
+      const preview = await previewOrcaRuntimeUpdate(managerOptions);
+      sendJson(res, 200, preview);
+      return;
+    }
+    if (body.confirm !== true) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Updating the Orca runtime requires explicit confirmation: send {"confirm": true}',
+      });
+      return;
+    }
+    const result = await updateOrcaRuntime(managerOptions);
+    sendJson(res, 200, result);
     return;
   }
 
@@ -1780,6 +1931,14 @@ export function createCharterfoldServer(options: ServerOptions): Server {
       }
       if (error instanceof BotNotFoundError) {
         sendJson(res, 404, { ok: false, error: error.message });
+        return;
+      }
+      if (error instanceof OrcaRuntimeUpdateError) {
+        sendJson(res, 400, {
+          ...error.result,
+          ok: false,
+          error: error.message,
+        });
         return;
       }
       if (
