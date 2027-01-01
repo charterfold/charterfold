@@ -223,8 +223,24 @@ export type HistoryAction =
   | "edit-skills"
   | "edit-config"
   | "restart-container"
-  | "remove-bot";
+  | "remove-bot"
+  | "update-orca-runtime";
 export type JobMutationAction = "create" | "update" | "delete";
+
+export interface RuntimeUpdateHistoryBot {
+  name: string;
+  container: string;
+  image: string;
+  from: string | null;
+  to: string;
+}
+
+export interface RuntimeUpdateHistory {
+  fromVersion: string | null;
+  toVersion: string;
+  baseImage: string;
+  bots: RuntimeUpdateHistoryBot[];
+}
 
 export interface HistoryEntry {
   timestamp: string;
@@ -255,6 +271,7 @@ export interface HistoryEntry {
   secrets?: Array<{ name: string; sha256: string | null; written: boolean }>;
   container?: string;
   outcome?: string;
+  runtimeUpdate?: RuntimeUpdateHistory;
 }
 
 export interface RestartInfo {

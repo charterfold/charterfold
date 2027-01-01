@@ -165,6 +165,32 @@ const PROMPT_TARGET_PROPERTY = {
 
 const READ_TOOLS: ToolDefinition[] = [
   {
+    name: "charterfold_orca_runtime_status",
+    description:
+      "Read-only Orca runtime version status: manifest config, running/target versions per bot, release availability and build-input warnings. Degrades supported:false when the runtime root or adapter is unavailable.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        targetVersion: { type: "string", description: "Optional explicit target Orca version" },
+      },
+      additionalProperties: false,
+    },
+    mutating: false,
+  },
+  {
+    name: "charterfold_orca_runtime_preview",
+    description:
+      "Read-only preview of an Orca runtime update for the target version (or latest release): base image, bots to rebuild/recreate and rollback note.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        targetVersion: { type: "string", description: "Optional explicit target Orca version" },
+      },
+      additionalProperties: false,
+    },
+    mutating: false,
+  },
+  {
     name: "charterfold_fold",
     description:
       "Read the fold summary: bots, validation findings, effective model policies, jobs, MCP servers, runtime metadata and secret names (never secret values).",
@@ -433,6 +459,21 @@ const READ_TOOLS: ToolDefinition[] = [
 ];
 
 const MUTATION_TOOLS: ToolDefinition[] = [
+  {
+    name: "charterfold_orca_runtime_update",
+    description:
+      "Download/verify the target Orca release, build the base and per-bot images, recreate and verify containers (including configured model-catalog readiness), and roll back on failure. Requires confirm: true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        targetVersion: { type: "string", description: "Optional explicit target Orca version" },
+        confirm: CONFIRM_PROPERTY,
+      },
+      required: ["confirm"],
+      additionalProperties: false,
+    },
+    mutating: true,
+  },
   {
     name: "charterfold_apply",
     description:
@@ -1238,6 +1279,10 @@ export async function executeTool(
   }
 
   switch (name) {
+    case "charterfold_orca_runtime_status":
+      return backend.orcaRuntimeStatus(optionalString(args, "targetVersion"));
+    case "charterfold_orca_runtime_preview":
+      return backend.orcaRuntimePreview(optionalString(args, "targetVersion"));
     case "charterfold_fold":
       return backend.fold();
     case "charterfold_validate":
@@ -1288,6 +1333,8 @@ export async function executeTool(
       return backend.botRemovePreview(requiredString(args, "bot"), parseBotRemoveFlags(args));
     case "charterfold_adopt_preview":
       return backend.adoptPreview(parseAdoptPreview(args));
+    case "charterfold_orca_runtime_update":
+      return backend.orcaRuntimeUpdate(optionalString(args, "targetVersion"));
     case "charterfold_apply":
       return backend.apply();
     case "charterfold_policy_edit": {

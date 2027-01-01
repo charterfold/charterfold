@@ -9,6 +9,9 @@ import NewBotForm from "./NewBotForm.tsx";
 import LibraryPage from "./LibraryPage.tsx";
 import BotLibraryAccess from "./BotLibraryAccess.tsx";
 import BotConfigEditor from "./BotConfigEditor.tsx";
+import OrcaRuntimeCard from "./OrcaRuntimeCard.tsx";
+import OrcaRuntimeDialog from "./OrcaRuntimeDialog.tsx";
+import type { OrcaRuntimeStatusView } from "./orcaRuntime.ts";
 import type { CapabilityRow, McpPresetRow, SkillRow } from "./LibraryPage.tsx";
 import type { WorkloadTemplateView } from "./newBotForm.ts";
 import { formatRestartTime } from "./restart.ts";
@@ -477,6 +480,10 @@ export default function App() {
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [removeSuccess, setRemoveSuccess] = useState<string | null>(null);
   const removePreviewSeq = useRef(0);
+  const [runtimeStatus, setRuntimeStatus] = useState<OrcaRuntimeStatusView | null>(null);
+  const [runtimeLoading, setRuntimeLoading] = useState(false);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [runtimeUpdateOpen, setRuntimeUpdateOpen] = useState(false);
   const [reviewTab, setReviewTab] = useState<"plan" | "watch">("plan");
   const [activeAdapter, setActiveAdapter] = useState("local");
   const [token, setToken] = useState(getApiToken());
@@ -507,6 +514,21 @@ export default function App() {
     }
   }, []);
 
+  const refreshRuntimeStatus = useCallback(async () => {
+    setRuntimeLoading(true);
+    setRuntimeError(null);
+    try {
+      const data = await getJson<OrcaRuntimeStatusView>("/api/orca-runtime");
+      setRuntimeStatus(data);
+    } catch (caught) {
+      if (!(caught instanceof Error && caught.message === "Authentication required")) {
+        setRuntimeError(caught instanceof Error ? caught.message : String(caught));
+      }
+    } finally {
+      setRuntimeLoading(false);
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -516,7 +538,18 @@ export default function App() {
         getJson<HealthResponse>("/api/health").catch(() => null),
         getJson<FoldResponse>("/api/fold"),
       ]);
-      if (healthData !== null) setActiveAdapter(healthData.adapter);
+      if (healthData !== null) {
+        setActiveAdapter(healthData.adapter);
+        if (healthData.adapter === "orca") {
+          void refreshRuntimeStatus();
+        } else {
+          setRuntimeStatus(null);
+          setRuntimeError(null);
+          setRuntimeLoading(false);
+        }
+      } else {
+        setRuntimeLoading(false);
+      }
       setFold(foldData);
       setModelInput(foldData.sharedModel ?? "");
       setEffortInput(foldData.sharedEffort ?? "");
@@ -569,7 +602,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [refreshLibrary, refreshRuntimeStatus]);
 
   useEffect(() => {
     void loadAll();
@@ -1283,6 +1316,15 @@ export default function App() {
 
           {fold !== null && fold.ok && view === "fold" && (
             <div className="view-stack">
+              {(activeAdapter === "orca" || runtimeStatus?.supported === true) && (
+                <OrcaRuntimeCard
+                  status={runtimeStatus}
+                  loading={runtimeLoading}
+                  error={runtimeError}
+                  onCheck={() => void refreshRuntimeStatus()}
+                  onReview={() => setRuntimeUpdateOpen(true)}
+                />
+              )}
               <section className="policy-strip" id="policy" aria-label="Shared model policy">
                 <div className="policy-label">
                   <span className="eyebrow">Shared model policy</span>
@@ -2470,6 +2512,17 @@ export default function App() {
             onRetryRemove={() => void confirmRemove()}
             onConfirm={() => void confirmRemove()}
             onCancel={cancelRemoveDialog}
+          />
+        )}
+
+        {runtimeUpdateOpen && runtimeStatus !== null && (
+          <OrcaRuntimeDialog
+            status={runtimeStatus}
+            onClose={() => {
+              setRuntimeUpdateOpen(false);
+              void refreshRuntimeStatus();
+            }}
+            onUpdated={() => void refreshRuntimeStatus()}
           />
         )}
 

@@ -37,7 +37,12 @@ export interface CommandRunner {
   run(
     command: string,
     args: string[],
-    options?: { stdin?: string | Buffer; timeoutMs?: number },
+    options?: {
+      stdin?: string | Buffer;
+      timeoutMs?: number;
+      cwd?: string;
+      env?: Record<string, string>;
+    },
   ): Promise<CommandResult>;
 }
 
@@ -46,10 +51,21 @@ export class LocalCommandRunner implements CommandRunner {
   run(
     command: string,
     args: string[],
-    options: { stdin?: string | Buffer; timeoutMs?: number } = {},
+    options: {
+      stdin?: string | Buffer;
+      timeoutMs?: number;
+      cwd?: string;
+      env?: Record<string, string>;
+    } = {},
   ): Promise<CommandResult> {
     return new Promise((resolve) => {
-      const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn(command, args, {
+        stdio: ["pipe", "pipe", "pipe"],
+        ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+        ...(options.env !== undefined
+          ? { env: { ...process.env, ...options.env } }
+          : {}),
+      });
       let stdout = "";
       let stderr = "";
       let settled = false;

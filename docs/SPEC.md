@@ -645,6 +645,109 @@ the `orca-ide` container CLI observed at Orca `1.4.293`:
   Inspection/provider failures degrade to `watch.signal-error` warnings instead
   of crashing or blocking.
 
+#### Orca runtime updates
+
+A configured **runtime root** (`--runtime-root` / `CHARTERFOLD_RUNTIME_ROOT` on
+the server, CLI and MCP) enables native Orca server version updates without
+host SSH. The root holds `manifest.json` and the Docker build/recreate inputs;
+every relative path in the manifest is confined to the root (absolute paths,
+`..` segments and symlink escapes are rejected, and runtime updates are
+unavailable until they are fixed). Manifest shape:
+
+```json
+{
+  "schemaVersion": 1,
+  "lastAppliedVersion": "1.4.329",
+  "release": {
+    "repo": "stablyai/orca",
+    "tagPrefix": "v",
+    "asset": "orca-server-linux-x64.tar.gz",
+    "checksumsAsset": "orca-server-sha256sums.txt"
+  },
+  "base": {
+    "image": "example/orca-server",
+    "context": "base",
+    "dockerfile": "Dockerfile",
+    "tarball": "orca-server-linux-x64.tar.gz",
+    "versionArg": "ORCA_VERSION"
+  },
+  "bots": [
+    {
+      "name": "examplebot",
+      "image": "example/orca-server-examplebot",
+      "context": "bots/examplebot/image",
+      "dockerfile": "examplebot-Dockerfile",
+      "composeFile": "bots/examplebot/docker-compose.yaml",
+      "composeService": "orca",
+      "container": "examplebot-orca",
+      "baseArg": "BASE_IMAGE",
+      "versionArg": "ORCA_VERSION",
+      "agent": "opencode"
+    }
+  ],
+  "verify": { "timeoutMs": 60000, "pollIntervalMs": 2000 }
+}
+```
+
+`base.dockerfile` and `base.tarball` are relative to `base.context`;
+`bots[].dockerfile` is relative to `bots[].context`, while
+`bots[].composeFile` is relative to the runtime root. `release` defaults to the official
+`stablyai/orca` GitHub release assets; tests inject a fake `fetch`. The
+derived bot Dockerfile is built with `--build-arg <baseArg>=<baseImage>:<target>`
+and `--build-arg <versionArg>=<target>`; each container is recreated through
+`docker compose -f <composeFile> up -d --no-build --force-recreate
+<composeService>` with `ORCA_VERSION`, `ORCA_IMAGE` and `ORCA_BASE_IMAGE` in
+the environment so the compose file resolves the target image tag.
+
+- **Status/preview** (`getOrcaRuntimeStatus` / `previewOrcaRuntimeUpdate`) are
+  read-only. They return `supported: false` with a clear reason when the
+  runtime root is unconfigured, its manifest is missing/invalid, or the active
+  adapter is not `orca`, without breaking other endpoints or console views.
+  Otherwise they report `latestVersion` (GitHub releases), `targetVersion`
+  (explicit override or latest), `targetSource`, `lastAppliedVersion`,
+  per-bot container `running` state, running image and `orca-ide --version`,
+  configured effective model ids (shared/bot/job policies), update
+  availability/drift and build-input warnings. Release lookup failures degrade
+  to `releaseError` plus warnings while still reporting running versions.
+- **Update** (`updateOrcaRuntime`) is confirm-gated and runs:
+  1. validate the target version, manifest paths and build inputs, and inspect
+     every bot container so each has a running previous version/image for
+     rollback;
+  2. download `orca-server-sha256sums.txt` and the release tarball, verify the
+     SHA-256 before trusting it, back up the previous tarball as
+     `<tarball>.previous` and atomically replace the tarball;
+  3. build `<base.image>:<target>`, then each derived bot image with the base
+     image build arg;
+  4. recreate each bot container through its compose file with the target
+     version, then verify the container reports the target `orca-ide --version`
+     and its configured effective models resolve in the live `agent models`
+     catalog, polling with a bounded timeout (`verify.timeoutMs` /
+     `verify.pollIntervalMs`) so cold OpenCode catalogs after recreate do not
+     produce false failures;
+  5. update `manifest.lastAppliedVersion` and append one secret-free
+     `update-orca-runtime` history entry (`runtimeUpdate: { fromVersion,
+     toVersion, baseImage, bots: [{ name, container, image, from, to }] }`,
+     never secret values).
+  Any failure during download/checksum/build/recreate/verify rolls back
+  containers already recreated (reverse order, compose with the previous
+  `ORCA_VERSION`/`ORCA_IMAGE`), restores the previous tarball and manifest, and
+  returns structured failure details (`error.step`, optional `bot`/`models`,
+  message, `rollback: { attempted, succeeded, restoredBots, failedBots,
+  tarballRestored, manifestRestored, errors }`). Failures before any host
+  mutation report `rollback.attempted: false`. No command runs on the host from
+  tests; injectable runner/fetch fixtures cover success, checksum mismatch,
+  build failure, recreate failure, model-readiness timeout and rollback.
+
+Surfaces: `GET /api/orca-runtime[?target=]`, `POST /api/orca-runtime/preview`
+(read-only), `POST /api/orca-runtime/update` (`{"confirm": true,
+"targetVersion"?}`); CLI `charterfold runtime status|preview|update` (`update`
+requires `--confirm`, plus `--runtime-root`, `--target-version`, `--state`);
+MCP read-only `charterfold_orca_runtime_status`,
+`charterfold_orca_runtime_preview` and opt-in confirm-gated
+`charterfold_orca_runtime_update`; console Fold-view runtime card, confirm
+modal with target version/base/source/bot list/rollback note, updating
+progress, failure+rollback outcome with Retry/Cancel, and success states.
+
 ### Docker/SSH runtime adapter
 
 `DockerAdapter` (`packages/core/src/docker.ts`, ids `docker` and `ssh`) uses the
@@ -1022,6 +1125,18 @@ confirm-gated `POST /api/bot/config`, and MCP
   desired state or secrets, never auto-restarts after key rotation, and is
   recorded as secret-free `restart-container` history (`bot`, `container`,
   `outcome`).
+- The Fold view shows an **Orca runtime** card when the Orca adapter is active,
+  backed by `GET /api/orca-runtime`, `POST /api/orca-runtime/preview` and
+  `POST /api/orca-runtime/update`, covering checking, up-to-date, update
+  available, release-lookup unavailable, and runtime-root-unsupported
+  (`supported: false`) states. **Review update** opens a confirm modal with an
+  editable target version, base image/source, bots to rebuild/recreate and
+  rollback note; confirming requires an explicit request and shows updating
+  progress (download/checksum, base build, bot build/recreate, verification),
+  then success with `update-orca-runtime` history or failure with the failing
+  step/bot/model, rollback outcome and Retry/Cancel. Model-catalog readiness is
+  verified after recreate with a bounded poll so cold OpenCode caches do not
+  cause false success.
 - The console bot detail Summary tab (desktop and mobile) ends with a
   **Danger zone** section and an outlined **Remove bot** action backed by
   `POST /api/bot/remove/preview` and `POST /api/bot/remove`. The confirm modal
@@ -1093,6 +1208,9 @@ charterfold adopt [fold] --state <dir> [--adapter <id>] [--shared-model <model>]
 charterfold provision [fold] --name <bot> --state <dir> [--adapter <id>] [--secrets-dir <dir>] [--preview|--confirm] [--json]
 charterfold remove [fold] --bot <name> --preview|--confirm [--state <dir>] [--adapter <id>] [--secrets-dir <dir>] [--keep-runtime] [--keep-secrets] [--json]
 charterfold restart [fold] --bot <name> --confirm [--state <dir>] [--adapter <id>] [--json]
+charterfold runtime status [fold] [--runtime-root <dir>] [--target-version <version>] [--state <dir>] [--json]
+charterfold runtime preview [fold] [--runtime-root <dir>] [--target-version <version>] [--state <dir>] [--json]
+charterfold runtime update [fold] --confirm [--runtime-root <dir>] [--target-version <version>] [--state <dir>] [--json]
 charterfold init [fold] --template <name> [--override] [--json]
 charterfold history --state <dir> [--json]
 charterfold status [fold] --state <dir> [--now <iso>] [--json]
@@ -1149,10 +1267,19 @@ charterfold secrets [fold] --state <dir> [--secrets-dir <dir>] [--json]
   `action`, `changedBots`, `actions`, `backups`, and optional `bot`/`backup`/
   `model`/`target`/`job`/`declared`/`oldSha256`/`newSha256`/`jobAction`/
   `changes`/`promptOldSha256`/`promptNewSha256`/`files`/`fileHashes`/
-  `skillGrants`/`removedSecrets`/`runtimeRemoved`/`container`/`outcome`)
+  `skillGrants`/`removedSecrets`/`runtimeRemoved`/`container`/`outcome`/
+  `runtimeUpdate`)
   as JSON or human lines. It includes `adopt`, `edit-job`,
-  `restart-container` and `remove-bot` entries and never includes secret values
-  or prompt contents.
+  `restart-container`, `remove-bot` and `update-orca-runtime` entries and never
+  includes secret values or prompt contents.
+- `runtime status` and `runtime preview` are read-only (preview prints
+  `{ ok, preview: true, supported, ready, targetVersion, base, bots,
+  rollbackNote, warnings }`); `runtime update` requires `--confirm`, prints the
+  update result (`{ ok, targetVersion, fromVersion, base, bots, steps,
+  historyRecorded, manifestUpdated }`) and exits `1` with the structured failure
+  (`error`, failed `steps`, `rollback`) when an update rolls back. `--runtime-root`
+  or `CHARTERFOLD_RUNTIME_ROOT` supplies the manifest/build-context root;
+  `--target-version` overrides latest GitHub release resolution.
 - `status` runs the watch checks (liveness, model/key, run history, drift) and
   summarizes findings; `--json` prints
   `{ ok, fold, adapter, findings, summary: { bots, errors, warnings } }`.
@@ -1356,6 +1483,9 @@ GET  /api/bot/restart?bot=                -> { ok, bot, adapter, supported, cont
 POST /api/bot/restart                     -> requires {"confirm": true, "bot": "..."}; restarts container, records restart-container history
 POST /api/bot/remove/preview              -> read-only preview { bot, removeRuntime?, removeSecrets? } -> files, backups, grants, secrets, runtime
 POST /api/bot/remove                      -> requires {"confirm": true, "bot": "...", "removeRuntime"?: bool, "removeSecrets"?: bool}; removes fold state, live runtime and secret sources with backups + remove-bot history
+GET  /api/orca-runtime?target=            -> read-only Orca runtime status { ok, supported, reason?, latestVersion, targetVersion, lastAppliedVersion, updateAvailable, upToDate, base, bots, warnings }
+POST /api/orca-runtime/preview            -> read-only update preview { ok, preview: true, supported, ready, targetVersion, base, bots, rollbackNote, warnings } (also GET ?target=)
+POST /api/orca-runtime/update             -> requires {"confirm": true, "targetVersion"?: string}; builds/recreates with rollback, records update-orca-runtime history; failure returns 400 with error + failed step/bot/models + rollback outcome
 ```
 
 Unknown bots on `/api/bot/remove*` return `404` (`BotNotFoundError`); provision
@@ -1514,7 +1644,8 @@ this spec why it cannot/should not be exposed).
 - **Modes.** Local fold mode (default) reads a fold + adapter state directly
   (`--fold`/`CHARTERFOLD_FOLD`, `--state`/`CHARTERFOLD_STATE_DIR`,
   `--secrets-dir`/`CHARTERFOLD_SECRETS_DIR`, `--adapter`/`CHARTERFOLD_ADAPTER`,
-  `--remote-runtime-root`, optional injected runner/provider in tests). Remote
+  `--remote-runtime-root`, `--runtime-root`/`CHARTERFOLD_RUNTIME_ROOT`, optional
+  injected runner/provider in tests). Remote
   API mode uses `--api-url`/`CHARTERFOLD_API_URL` and talks to a running
   `charterfold-server` over HTTP with a bearer token from
   `CHARTERFOLD_API_TOKEN` or a `0600` file (`--token-file` /
@@ -1534,9 +1665,11 @@ this spec why it cannot/should not be exposed).
   `charterfold_prompt_diff`, `charterfold_prompt_rewrite_preview`,
   `charterfold_jobs_list`, `charterfold_job_get`, `charterfold_job_preview`,
   `charterfold_history`, `charterfold_secrets`, `charterfold_status`,
-  `charterfold_watch` (dry-run alerts only), `charterfold_adopt_preview` and
+  `charterfold_watch` (dry-run alerts only), `charterfold_adopt_preview`,
   `charterfold_bot_remove_preview` (preview with optional `removeRuntime` /
-  `removeSecrets` flags, default true).
+  `removeSecrets` flags, default true), `charterfold_orca_runtime_status` and
+  `charterfold_orca_runtime_preview` (read-only Orca runtime status/preview with
+  optional `targetVersion`).
   Schemas are deterministic JSON Schema objects derived from the core types;
   results are JSON text content and never include secret values, tokens, prompt
   contents in logs/history, or raw stacks.
@@ -1544,8 +1677,11 @@ this spec why it cannot/should not be exposed).
   `charterfold_policy_edit`, `charterfold_prompt_edit`,
   `charterfold_prompt_restore`, `charterfold_prompt_rewrite_apply`,
   `charterfold_adopt`, `charterfold_job_create`, `charterfold_job_update`,
-  `charterfold_job_delete`, `charterfold_bot_restart` and
-  `charterfold_bot_remove` are omitted from `tools/list` unless the server was
+  `charterfold_job_delete`, `charterfold_bot_restart`,
+  `charterfold_bot_remove` and `charterfold_orca_runtime_update` (downloads and
+  verifies the target release, builds/recreates Orca bot images with rollback and
+  records hash/path-only `update-orca-runtime` history) are omitted from
+  `tools/list` unless the server was
   started with `--enable-mutations` or `CHARTERFOLD_MCP_ENABLE_MUTATIONS=1`.
   Even then every call requires `confirm: true`; preview tools remain read-only.
   Mutations keep the same core contract: `editSharedModel`/`editPrompt`/job CRUD

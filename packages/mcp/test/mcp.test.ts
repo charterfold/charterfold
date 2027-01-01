@@ -175,6 +175,8 @@ test("lists read-only tools by default and omits mutating tools until opt-in", a
   }>;
   const names = tools.map((tool) => tool.name);
   for (const expected of [
+    "charterfold_orca_runtime_status",
+    "charterfold_orca_runtime_preview",
     "charterfold_fold",
     "charterfold_validate",
     "charterfold_list",
@@ -197,6 +199,7 @@ test("lists read-only tools by default and omits mutating tools until opt-in", a
     assert.ok(names.includes(expected), `missing read-only tool ${expected}`);
   }
   for (const mutation of [
+    "charterfold_orca_runtime_update",
     "charterfold_apply",
     "charterfold_policy_edit",
     "charterfold_prompt_edit",
@@ -221,6 +224,7 @@ test("lists read-only tools by default and omits mutating tools until opt-in", a
     ((enabled?.result as Record<string, unknown>).tools ?? []) as Array<{ name: string }>
   ).map((tool) => tool.name);
   assert.ok(enabledNames.includes("charterfold_apply"));
+  assert.ok(enabledNames.includes("charterfold_orca_runtime_update"));
   assert.ok(enabledNames.includes("charterfold_job_delete"));
   assert.ok(enabledNames.includes("charterfold_bot_restart"));
   assert.ok(enabledNames.includes("charterfold_bot_remove"));

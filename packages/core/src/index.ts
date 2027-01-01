@@ -109,6 +109,27 @@ export type {
   OrcaRuntimeSecretFile,
   OrcaRuntimeSummary,
 } from "./orca-runtime.ts";
+export {
+  getOrcaRuntimeStatus,
+  ORCA_RUNTIME_MANIFEST,
+  OrcaRuntimeUpdateError,
+  previewOrcaRuntimeUpdate,
+  updateOrcaRuntime,
+} from "./orca-runtime-updates.ts";
+export type {
+  OrcaRuntimeBaseStatus,
+  OrcaRuntimeBotStatus,
+  OrcaRuntimeFetch,
+  OrcaRuntimeFetchResponse,
+  OrcaRuntimeManagerOptions,
+  OrcaRuntimeRollbackOutcome,
+  OrcaRuntimeStatus,
+  OrcaRuntimeTargetSource,
+  OrcaRuntimeUpdateBotResult,
+  OrcaRuntimeUpdatePreview,
+  OrcaRuntimeUpdateResult,
+  OrcaRuntimeUpdateStep,
+} from "./orca-runtime-updates.ts";
 export { FoldInputError, loadFold, resolvePrompt } from "./fold.ts";
 export {
   createJob,

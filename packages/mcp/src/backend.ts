@@ -13,6 +13,7 @@ import {
   editSharedModel,
   getBotConfig,
   getJob,
+  getOrcaRuntimeStatus,
   listCapabilities,
   listJobs,
   listWorkloadTemplates,
@@ -25,6 +26,7 @@ import {
   previewAdoptionFromAdapter,
   previewBotConfigUpdate,
   previewJobMutation,
+  previewOrcaRuntimeUpdate,
   previewProvision,
   previewRemoveBot,
   proposeRewrites,
@@ -40,6 +42,7 @@ import {
   saveSkillsLibrary,
   updateBotConfig,
   updateJob,
+  updateOrcaRuntime,
   writeRewriteRunLog,
 } from "@charterfold/core";
 import type {
@@ -54,6 +57,8 @@ import type {
   JobPatch,
   McpServerEntry,
   ModelCatalogInfo,
+  OrcaRuntimeFetch,
+  OrcaRuntimeManagerOptions,
   PromptDiff,
   PromptSelector,
   ProvisionBotInput,
@@ -72,7 +77,12 @@ export interface LocalBackendOptions {
   secretsDir?: string;
   adapter?: string;
   remoteRuntimeRoot?: string;
+  runtimeRoot?: string;
   runner?: CommandRunner;
+  orcaRuntimeFetch?: OrcaRuntimeFetch;
+  orcaRuntimeVerifyTimeoutMs?: number;
+  orcaRuntimePollIntervalMs?: number;
+  orcaRuntimeSleep?: (ms: number) => Promise<void>;
   orcaContainers?: string[];
   orcaBin?: string;
   orcaUser?: string;
@@ -132,6 +142,9 @@ export interface CharterfoldBackend {
   botConfigPreview(bot: string, request: BotConfigUpdateRequest): Promise<unknown>;
   botConfigUpdate(bot: string, request: BotConfigUpdateRequest): Promise<unknown>;
   botRestart(bot: string): Promise<unknown>;
+  orcaRuntimeStatus(targetVersion?: string): Promise<unknown>;
+  orcaRuntimePreview(targetVersion?: string): Promise<unknown>;
+  orcaRuntimeUpdate(targetVersion?: string): Promise<unknown>;
   botRemovePreview(bot: string, flags?: BotRemoveFlags): Promise<unknown>;
   botRemove(bot: string, flags?: BotRemoveFlags): Promise<unknown>;
   provisionPreview(input: ProvisionBotInput): Promise<unknown>;
@@ -350,6 +363,32 @@ export class LocalBackend implements CharterfoldBackend {
 
   private now(): Date {
     return this.options.now?.() ?? new Date();
+  }
+
+  private runtimeOptions(fold: Fold | null): OrcaRuntimeManagerOptions {
+    return {
+      ...(this.options.runtimeRoot !== undefined
+        ? { runtimeRoot: this.options.runtimeRoot }
+        : {}),
+      ...(fold !== null ? { fold } : {}),
+      runner: this.options.runner ?? new LocalCommandRunner(),
+      ...(this.options.orcaRuntimeFetch !== undefined
+        ? { fetch: this.options.orcaRuntimeFetch }
+        : {}),
+      clock: () => this.now(),
+      stateRoot: this.options.stateRoot,
+      ...(this.options.orcaRuntimeVerifyTimeoutMs !== undefined
+        ? { verifyTimeoutMs: this.options.orcaRuntimeVerifyTimeoutMs }
+        : {}),
+      ...(this.options.orcaRuntimePollIntervalMs !== undefined
+        ? { pollIntervalMs: this.options.orcaRuntimePollIntervalMs }
+        : {}),
+      ...(this.options.orcaRuntimeSleep !== undefined
+        ? { sleep: this.options.orcaRuntimeSleep }
+        : {}),
+      ...(this.options.orcaBin !== undefined ? { orcaBin: this.options.orcaBin } : {}),
+      ...(this.options.orcaUser !== undefined ? { runtimeUser: this.options.orcaUser } : {}),
+    };
   }
 
   async fold(): Promise<unknown> {
@@ -682,6 +721,33 @@ export class LocalBackend implements CharterfoldBackend {
     }
     const result = await candidate.restartBot(botName);
     return { ok: true, ...result };
+  }
+
+  async orcaRuntimeStatus(targetVersion?: string): Promise<unknown> {
+    return getOrcaRuntimeStatus({
+      ...this.runtimeOptions(tryLoadFold(this.options.foldRoot)),
+      ...(targetVersion !== undefined && targetVersion !== ""
+        ? { targetVersion }
+        : {}),
+    });
+  }
+
+  async orcaRuntimePreview(targetVersion?: string): Promise<unknown> {
+    return previewOrcaRuntimeUpdate({
+      ...this.runtimeOptions(tryLoadFold(this.options.foldRoot)),
+      ...(targetVersion !== undefined && targetVersion !== ""
+        ? { targetVersion }
+        : {}),
+    });
+  }
+
+  async orcaRuntimeUpdate(targetVersion?: string): Promise<unknown> {
+    return updateOrcaRuntime({
+      ...this.runtimeOptions(tryLoadFold(this.options.foldRoot)),
+      ...(targetVersion !== undefined && targetVersion !== ""
+        ? { targetVersion }
+        : {}),
+    });
   }
 
   async botRemovePreview(bot: string, flags: BotRemoveFlags = {}): Promise<unknown> {
@@ -1031,6 +1097,30 @@ export class HttpApiBackend implements CharterfoldBackend {
 
   async botRestart(bot: string): Promise<unknown> {
     return this.request("POST", "/api/bot/restart", { confirm: true, bot });
+  }
+
+  async orcaRuntimeStatus(targetVersion?: string): Promise<unknown> {
+    return this.request(
+      "GET",
+      `/api/orca-runtime${this.query({ target: targetVersion })}`,
+    );
+  }
+
+  async orcaRuntimePreview(targetVersion?: string): Promise<unknown> {
+    return this.request("POST", "/api/orca-runtime/preview", {
+      ...(targetVersion !== undefined && targetVersion !== ""
+        ? { targetVersion }
+        : {}),
+    });
+  }
+
+  async orcaRuntimeUpdate(targetVersion?: string): Promise<unknown> {
+    return this.request("POST", "/api/orca-runtime/update", {
+      confirm: true,
+      ...(targetVersion !== undefined && targetVersion !== ""
+        ? { targetVersion }
+        : {}),
+    });
   }
 
   async botRemovePreview(bot: string, flags: BotRemoveFlags = {}): Promise<unknown> {
