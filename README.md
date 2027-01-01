@@ -54,6 +54,20 @@ always-on bots**:
 - Drift between desired state (Git) and live state is a first-class signal.
 - Not a hosted SaaS, not a model gateway, not an agent framework.
 
+## How it fits together
+
+Each bot in a fold gets its own Docker container. Charterfold declares and
+reconciles them all; inside each container Orca schedules the work and OpenCode
+runs it with the bot's own key at an external provider. One bot, end to end:
+
+![One bot's harness layers: Charterfold reconciles a dedicated Docker container running Orca and OpenCode; Orca starts each OpenCode run, OpenCode calls an external provider and model with the bot's own key, and the operator's local Orca pairs with the bot's Orca server.](brand/charterfold-harness-one-bot.png)
+
+The same stack repeats once per bot in the fold — one container, one Orca
+runtime, one OpenCode harness and one key each, reconciled from one Charterfold
+and paired to one operator's local Orca:
+
+![Multi-bot fold: one Charterfold fold for examplebot, secondbot and thirdbot reconciles three dedicated Docker containers, each running its own Orca runtime and OpenCode harness with its own key, port and state; the operator's local Orca pairs with every bot's Orca server and every OpenCode calls an external provider and model with that bot's own key.](brand/charterfold-harness-multibot.png)
+
 ## Development
 
 Requires Node 26+. The repo is an npm workspace: `packages/core`
@@ -469,6 +483,6 @@ site/                    React + Vite landing/docs site
   public/CNAME           GitHub Pages custom domain
   public/favicon.svg     Penpot-exported mark (unchanged)
   src/                   site source
-brand/                   Full-size Penpot exports (mark, social card, README banner)
+brand/                   Full-size Penpot exports (mark, social card, README banner, harness diagrams)
 LICENSE                  MIT
 ```

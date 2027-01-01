@@ -1,3 +1,8 @@
+import harnessMultiBot from "../../brand/charterfold-harness-multibot-web@2x.png";
+import harnessMultiBotMobile from "../../brand/charterfold-harness-multibot-mobile@2x.png";
+import harnessOneBot from "../../brand/charterfold-harness-one-bot-web@2x.png";
+import harnessOneBotMobile from "../../brand/charterfold-harness-one-bot-mobile@2x.png";
+
 const REPO = "https://github.com/charterfold/charterfold";
 const NPM = "https://www.npmjs.com/org/charterfold";
 
@@ -115,6 +120,7 @@ export default function App() {
         <nav aria-label="Primary">
           <a href="#brief">Brief</a>
           <a href="#pillars">What it does</a>
+          <a href="#harness">Harness</a>
           <a href="#docs">Docs</a>
           <a href="#roadmap">Roadmap</a>
           <a className="nav-ext" href={REPO} target="_blank" rel="noreferrer">
@@ -219,6 +225,75 @@ export default function App() {
                 </ul>
               </article>
             ))}
+          </div>
+        </section>
+
+        <section id="harness" className="section harness" aria-labelledby="harness-title">
+          <div className="split">
+            <div>
+              <p className="eyebrow">How it fits together</p>
+              <h2 id="harness-title">From one bot to the whole fold.</h2>
+            </div>
+            <div className="prose">
+              <p>
+                Every bot gets the same layers: Charterfold declares and reconciles it, its own
+                Docker container isolates it, Orca schedules the work, OpenCode runs it with the
+                bot's own key at an external provider, and the operator's local Orca pairs in as a
+                desktop UI client.
+              </p>
+              <p>
+                A fold is that stack repeated once per bot — one container, one Orca runtime, one
+                OpenCode harness and one key each, reconciled from one Charterfold and paired to one
+                local Orca.
+              </p>
+            </div>
+          </div>
+
+          <div className="harness-figures">
+            <figure className="harness-figure">
+              <picture className="harness-picture harness-picture--one-bot">
+                <source
+                  media="(max-width: 880px)"
+                  srcSet={harnessOneBotMobile}
+                  width={360}
+                  height={896}
+                />
+                <img
+                  src={harnessOneBot}
+                  width={1216}
+                  height={800}
+                  alt="One bot's harness layers: Charterfold reconciles a dedicated Docker container running Orca and OpenCode; Orca starts each OpenCode run, OpenCode calls an external provider and model with the bot's own key, and the operator's local Orca pairs with the bot's Orca server."
+                  loading="lazy"
+                  decoding="async"
+                />
+              </picture>
+              <figcaption>
+                <strong>One bot.</strong> Five layers end to end: control plane, host runtime, Orca,
+                OpenCode, and the external provider and model.
+              </figcaption>
+            </figure>
+            <figure className="harness-figure">
+              <picture className="harness-picture harness-picture--multibot">
+                <source
+                  media="(max-width: 880px)"
+                  srcSet={harnessMultiBotMobile}
+                  width={360}
+                  height={1000}
+                />
+                <img
+                  src={harnessMultiBot}
+                  width={1216}
+                  height={896}
+                  alt="Multi-bot fold: one Charterfold fold for examplebot, secondbot and thirdbot reconciles three dedicated Docker containers, each running its own Orca runtime and OpenCode harness with its own key, port and state; the operator's local Orca pairs with every bot's Orca server and every OpenCode calls an external provider and model with that bot's own key."
+                  loading="lazy"
+                  decoding="async"
+                />
+              </picture>
+              <figcaption>
+                <strong>The fold.</strong> One dedicated container, Orca runtime, OpenCode harness
+                and key per bot, reconciled from one Charterfold and paired to one local Orca.
+              </figcaption>
+            </figure>
           </div>
         </section>
 
