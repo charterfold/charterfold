@@ -27,7 +27,10 @@ message here.
   `pr-assets/<name>` asset branch (commit-pinned `blob/<sha>/<path>?raw=true`
   URLs). CI fails pull requests touching `packages/console/src`,
   `packages/console/public`, `site/src`, or `site/public` when the PR body has
-  no embedded image.
+  no embedded image. The Penpot instance is a private surface: never link its
+  host, team/file/page IDs, or private file/page names in public PRs, issues,
+  commits or docs — attach exported renders instead; CI rejects PR bodies
+  referencing the private instance hosts.
 - **Every new feature includes its MCP server addition.** A new capability, API
   route, CLI command, console workflow or adapter feature is not done until the
   official Charterfold MCP server (`packages/mcp`, `@charterfold/mcp`) exposes it
