@@ -663,6 +663,212 @@ test("restart requires --bot and --confirm and rejects adapters without containe
   }
 });
 
+test("remove previews read-only, requires --bot and --confirm, backs up and cleans up", () => {
+  const fixture = makeLocalFold({ secrets: true });
+  try {
+    const applied = runCli([
+      "apply",
+      fixture.foldRoot,
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--json",
+    ]);
+    assert.equal(applied.status, 0);
+    assert.equal(existsSync(path.join(fixture.stateRoot, "bots/examplebot")), true);
+
+    const noBot = runCli(["remove", fixture.foldRoot, "--preview"]);
+    assert.equal(noBot.status, 2);
+    assert.match(noBot.stderr, /remove requires --bot <name>/);
+
+    const noConfirm = runCli(["remove", fixture.foldRoot, "--bot", "examplebot"]);
+    assert.equal(noConfirm.status, 2);
+    assert.match(noConfirm.stderr, /remove requires --confirm/);
+
+    const both = runCli([
+      "remove",
+      fixture.foldRoot,
+      "--bot",
+      "examplebot",
+      "--preview",
+      "--confirm",
+    ]);
+    assert.equal(both.status, 2);
+    assert.match(both.stderr, /use either --preview or --confirm/);
+
+    const unknown = runCli([
+      "remove",
+      fixture.foldRoot,
+      "--bot",
+      "missingbot",
+      "--preview",
+    ]);
+    assert.equal(unknown.status, 2);
+    assert.match(unknown.stderr, /Bot "missingbot" not found in fold/);
+    assert.doesNotMatch(unknown.stderr, /\n\s+at /);
+
+    const preview = runCli([
+      "remove",
+      fixture.foldRoot,
+      "--bot",
+      "examplebot",
+      "--preview",
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--json",
+    ]);
+    assert.equal(preview.status, 0);
+    const previewPayload = JSON.parse(preview.stdout);
+    assert.equal(previewPayload.preview, true);
+    assert.equal(previewPayload.bot, "examplebot");
+    assert.deepEqual(
+      previewPayload.files.map((file: { path: string }) => file.path),
+      ["bots/examplebot.yaml", "prompts/SOUL.md", "prompts/daily-review.md"],
+    );
+    assert.equal(previewPayload.runtime.remove, true);
+    assert.equal(previewPayload.runtime.adapter, "local");
+    assert.equal(previewPayload.runtime.exists, true);
+    assert.equal(previewPayload.runtime.action, "remove");
+    assert.equal(previewPayload.secrets.remove, true);
+    assert.equal(previewPayload.secrets.count, 1);
+    assert.deepEqual(previewPayload.secrets.files, [
+      {
+        name: "provider-key",
+        source: "bots/examplebot/provider-key",
+        declared: true,
+        exists: true,
+      },
+    ]);
+    assert.equal(preview.stdout.includes(CLI_SECRET), false);
+    assert.equal(existsSync(path.join(fixture.foldRoot, "bots/examplebot.yaml")), true);
+    assert.equal(existsSync(path.join(fixture.stateRoot, "bots/examplebot")), true);
+    assert.equal(existsSync(path.join(fixture.secretsDir, "bots/examplebot/provider-key")), true);
+
+    const humanPreview = runCli([
+      "remove",
+      fixture.foldRoot,
+      "--bot",
+      "examplebot",
+      "--preview",
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+    ]);
+    assert.equal(humanPreview.status, 0);
+    assert.match(humanPreview.stdout, /REMOVE preview examplebot/);
+    assert.match(humanPreview.stdout, /RUNTIME remove exists=true \(Live runtime state will be removed\)/);
+    assert.match(humanPreview.stdout, /SECRET-SOURCE bots\/examplebot\/provider-key .* delete/);
+    assert.equal(humanPreview.stdout.includes(CLI_SECRET), false);
+
+    const keepPreview = runCli([
+      "remove",
+      fixture.foldRoot,
+      "--bot",
+      "examplebot",
+      "--preview",
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--keep-runtime",
+      "--keep-secrets",
+      "--json",
+    ]);
+    assert.equal(keepPreview.status, 0);
+    const keepPayload = JSON.parse(keepPreview.stdout);
+    assert.equal(keepPayload.runtime.action, "keep");
+    assert.equal(keepPayload.secrets.remove, false);
+    assert.match(keepPayload.secrets.message, /kept/);
+
+    const noState = runCli(["remove", fixture.foldRoot, "--bot", "examplebot", "--confirm"]);
+    assert.equal(noState.status, 2);
+    assert.match(noState.stderr, /remove --confirm requires --state <dir>/);
+
+    const removed = runCli([
+      "remove",
+      fixture.foldRoot,
+      "--bot",
+      "examplebot",
+      "--confirm",
+      "--state",
+      fixture.stateRoot,
+      "--secrets-dir",
+      fixture.secretsDir,
+      "--json",
+    ]);
+    assert.equal(removed.status, 0);
+    const payload = JSON.parse(removed.stdout);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.preview, false);
+    assert.equal(removed.stdout.includes(CLI_SECRET), false);
+    assert.equal(existsSync(path.join(fixture.foldRoot, "bots/examplebot.yaml")), false);
+    assert.equal(existsSync(path.join(fixture.foldRoot, "prompts/SOUL.md")), false);
+    assert.equal(payload.runtime.removed, true);
+    assert.equal(existsSync(path.join(fixture.stateRoot, "bots/examplebot")), false);
+    assert.equal(payload.secrets.deleted, true);
+    assert.equal(existsSync(path.join(fixture.secretsDir, "bots/examplebot/provider-key")), false);
+    for (const backup of payload.backups as string[]) {
+      assert.equal(existsSync(path.join(fixture.stateRoot, backup)), true);
+    }
+    const history = readFileSync(path.join(fixture.stateRoot, "history.jsonl"), "utf8");
+    assert.match(history, /"action":"remove-bot"/);
+    assert.match(history, /"removedSecrets":\["bots\/examplebot\/provider-key"\]/);
+    assert.equal(history.includes(CLI_SECRET), false);
+
+    const validated = runCli(["validate", fixture.foldRoot, "--json"]);
+    assert.equal(validated.status, 0);
+    const validation = JSON.parse(validated.stdout);
+    assert.equal(validation.ok, true);
+    assert.equal(validation.summary.bots, 0);
+  } finally {
+    fixture.cleanup();
+  }
+
+  // --keep-runtime and --keep-secrets leave the runtime state and secret files in place.
+  const second = makeLocalFold({ secrets: true });
+  try {
+    const applied = runCli([
+      "apply",
+      second.foldRoot,
+      "--state",
+      second.stateRoot,
+      "--secrets-dir",
+      second.secretsDir,
+      "--json",
+    ]);
+    assert.equal(applied.status, 0);
+    const kept = runCli([
+      "remove",
+      second.foldRoot,
+      "--bot",
+      "examplebot",
+      "--confirm",
+      "--state",
+      second.stateRoot,
+      "--secrets-dir",
+      second.secretsDir,
+      "--keep-runtime",
+      "--keep-secrets",
+      "--json",
+    ]);
+    assert.equal(kept.status, 0);
+    const payload = JSON.parse(kept.stdout);
+    assert.equal(payload.runtime.action, "keep");
+    assert.equal(payload.runtime.removed, false);
+    assert.equal(payload.secrets.deleted, false);
+    assert.equal(existsSync(path.join(second.foldRoot, "bots/examplebot.yaml")), false);
+    assert.equal(existsSync(path.join(second.stateRoot, "bots/examplebot")), true);
+    assert.equal(existsSync(path.join(second.secretsDir, "bots/examplebot/provider-key")), true);
+    assert.equal(kept.stdout.includes(CLI_SECRET), false);
+  } finally {
+    second.cleanup();
+  }
+});
+
 test("list shows bots with effective model policy, MCP config, runtime, and source", () => {
   const fixture = makeLocalFold({
     secrets: true,

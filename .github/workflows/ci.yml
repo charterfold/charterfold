@@ -13,6 +13,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require UI screenshots in PR descriptions
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          if printf '%s\n' "$PR_BODY" | grep -Eiq 'design\.aster\.hn|penpot\.cabin'; then
+            echo "::error::This PR body references the private Penpot instance. Remove the host/team/file/page IDs and attach exported UI screenshots instead."
+            exit 1
+          fi
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -Eq '^(packages/console/src/|packages/console/public/|site/src/|site/public/)'; then
+            if ! printf '%s\n' "$PR_BODY" | grep -Eq '!\[[^]]*\]\(https?://[^)]+\.(png|jpe?g|gif|webp)(\?[^)]*)?\)'; then
+              echo "::error::This PR changes UI files but its description has no embedded UI screenshots. Attach rendered UI screenshots (asset branch or user-attachments) with ![alt](url) in the PR body before merging."
+              exit 1
+            fi
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 26

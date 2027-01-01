@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -13,6 +14,8 @@ import path from "node:path";
 import type {
   Adapter,
   ApplyResult,
+  BotRuntimeRemovalInfo,
+  BotRuntimeRemovalResult,
   DriftFinding,
   HistoryEntry,
   ModelCatalogEntry,
@@ -1279,16 +1282,22 @@ export class OrcaAdapter implements Adapter {
               });
             }
           } else if (action.kind === "remove-bot") {
-            throw new PlanError(
-              `Removing Orca bot "${botName}" is an owner-only action in the Orca UI`,
-            );
+            // No live container to delete; clean up any local state and count it.
+            const localDir = path.join(this.root, "bots", botName);
+            if (existsSync(localDir)) rmSync(localDir, { recursive: true, force: true });
+            applied++;
+            changedBots.add(botName);
           }
         }
         continue;
       }
       if (desiredBot === undefined) {
         if (botActions.some((action) => action.kind === "remove-bot")) {
-          throw new PlanError(`Removing Orca bot "${botName}" is an owner-only action in the Orca UI`);
+          const removal = await this.removeOrcaBotRuntime(botName, liveBot);
+          if (removal.removed) {
+            applied++;
+            changedBots.add(botName);
+          }
         }
         continue;
       }
@@ -1763,7 +1772,8 @@ export class OrcaAdapter implements Adapter {
           case "update-container":
             break;
           case "remove-bot":
-            throw new PlanError(`Removing Orca bot "${botName}" is an owner-only action in the Orca UI`);
+            // Handled before the per-action loop (removes the dedicated container).
+            break;
           case "no-op":
             break;
         }
@@ -1967,6 +1977,78 @@ export class OrcaAdapter implements Adapter {
       adapter: this.id,
       container: info.container,
       restartedAt: timestamp,
+    };
+  }
+
+  private async removeOrcaBotRuntime(
+    botName: string,
+    liveBot: RuntimeBot,
+  ): Promise<{ removed: boolean; container?: string }> {
+    const container = liveBot.container;
+    if (container === undefined) {
+      const localDir = path.join(this.root, "bots", botName);
+      if (existsSync(localDir)) rmSync(localDir, { recursive: true, force: true });
+      return { removed: false };
+    }
+    const sharedWith = container.bots.filter((name) => name !== botName);
+    if (container.isolation === "multi-bot" || sharedWith.length > 0) {
+      throw new PlanError(
+        `Container "${container.name}" is shared with other bots (${sharedWith.join(", ") || "multiple bots"}); refusing to remove it. Remove the other bots first.`,
+      );
+    }
+    const result = await this.runner.run("docker", ["rm", "-f", container.name]);
+    if (result.exitCode !== 0) {
+      throw new PlanError(
+        `Cannot remove container "${container.name}": ${firstLine(result.stderr || result.stdout)}`,
+      );
+    }
+    const localDir = path.join(this.root, "bots", botName);
+    if (existsSync(localDir)) rmSync(localDir, { recursive: true, force: true });
+    return { removed: true, container: container.name };
+  }
+
+  async runtimeRemovalInfo(botName: string): Promise<BotRuntimeRemovalInfo> {
+    let snapshot: RuntimeSnapshot;
+    try {
+      snapshot = await this.inspect();
+    } catch (error) {
+      return {
+        bot: botName,
+        adapter: this.id,
+        exists: false,
+        reason: `Cannot inspect containers: ${firstLine(errorMessage(error))}`,
+      };
+    }
+    const live = snapshot.bots.find((bot) => bot.name === botName);
+    if (live?.container === undefined) {
+      return { bot: botName, adapter: this.id, exists: false };
+    }
+    const sharedWith = live.container.bots.filter((name) => name !== botName);
+    const info: BotRuntimeRemovalInfo = {
+      bot: botName,
+      adapter: this.id,
+      exists: true,
+      container: live.container.name,
+      running: live.container.running,
+    };
+    if (sharedWith.length > 0) {
+      info.sharedWith = sharedWith;
+      info.reason = `Container "${live.container.name}" is shared with other bots (${sharedWith.join(", ")}); refusing to remove it. Remove the other bots first.`;
+    }
+    return info;
+  }
+
+  async removeBotRuntime(botName: string): Promise<BotRuntimeRemovalResult> {
+    const snapshot = await this.inspect();
+    const live = snapshot.bots.find((bot) => bot.name === botName);
+    if (live === undefined) {
+      return { bot: botName, adapter: this.id, removed: false };
+    }
+    const removal = await this.removeOrcaBotRuntime(botName, live);
+    return {
+      bot: botName,
+      adapter: this.id,
+      ...removal,
     };
   }
 

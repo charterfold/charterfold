@@ -25,8 +25,10 @@ import {
   previewAdoptionFromAdapter,
   previewJobMutation,
   previewProvision,
+  previewRemoveBot,
   proposeRewrites,
   provisionBot,
+  removeBot,
   resolveJobModelPolicies,
   resolveMcpConfig,
   resolveModelPolicies,
@@ -35,6 +37,7 @@ import {
   writeRewriteRunLog,
 } from "@charterfold/core";
 import type {
+  Adapter,
   AdoptionReport,
   AdoptionResult,
   ProvisionBotInput,
@@ -80,6 +83,7 @@ Commands:
                                  Preview/confirm per-job desired-state CRUD
   adopt [fold]                   Preview/confirm adoption of a live runtime snapshot into a fold
   provision [fold]               Preview/confirm creating a new isolated bot, charter and keys
+  remove [fold] --bot <name>     Preview/confirm removing a bot (fold, live runtime, secret files)
   restart [fold] --bot <name> --confirm
                                  Restart the bot's container in place (explicit)
   init [fold] --template <name>  Scaffold a workload template into a fold without overwriting
@@ -92,7 +96,7 @@ Options:
   --adapter <id>                 Runtime adapter (default: inferred; local, docker, ssh)
   --state <dir>                  Local adapter state directory (or CHARTERFOLD_STATE_DIR)
   --secrets-dir <dir>            Source directory for local adapter secret files
-  --bot <name>                   Bot name for prompt diff/restore, jobs, and restart
+  --bot <name>                   Bot name for prompt diff/restore, jobs, remove, and restart
   --job <name>                   Job name for jobs get/update/delete
   --schedule <cron>              Job cron schedule (create/update)
   --prompt <path>                Job prompt path (create/update)
@@ -115,8 +119,10 @@ Options:
   --jobs <a,b>                   Comma-separated job names for prompt rewrite
   --max-tokens <n>               Max output tokens for prompt rewrite (optional)
   --stream                       Stream rewrite progress to stderr
-  --preview                      Print a read-only preview/diff (jobs, adopt)
-  --confirm                      Explicitly confirm jobs create/update/delete, adopt write, or restart
+  --preview                      Print a read-only preview/diff (jobs, adopt, provision, remove)
+  --confirm                      Explicitly confirm jobs create/update/delete, adopt, provision, remove, or restart
+  --keep-runtime                 Keep the live container/state when removing a bot (default: remove)
+  --keep-secrets                 Keep per-bot secret source files when removing a bot (default: delete)
   --override                     Allow adoption to overwrite differing fold files/owner resources
   --shared-model <model>         Shared model override for adoption when absent from snapshot
   --shared-effort <id>           Shared effort override for adoption (defaults to snapshot shared effort)
@@ -1191,6 +1197,8 @@ async function run(argv: string[]): Promise<number> {
         "send-alerts": { type: "boolean", default: false },
         confirm: { type: "boolean", default: false },
         preview: { type: "boolean", default: false },
+        "keep-runtime": { type: "boolean", default: false },
+        "keep-secrets": { type: "boolean", default: false },
         override: { type: "boolean", default: false },
         "shared-model": { type: "string" },
         "shared-effort": { type: "string" },
@@ -1456,6 +1464,109 @@ async function run(argv: string[]): Promise<number> {
       } else {
         process.stdout.write(
           `PROVISION ${result.bot} files=${result.files.join(",")} secretsWritten=${result.summary.secretsWritten}\n`,
+        );
+      }
+      return 0;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`charterfold: ${message}\n`);
+      return 2;
+    }
+  }
+
+  if (command === "remove") {
+    if (args.length > 1) {
+      process.stderr.write(`charterfold: too many arguments\n\n${USAGE}\n`);
+      return 2;
+    }
+    if (values.preview && values.confirm) {
+      process.stderr.write("charterfold: use either --preview or --confirm, not both\n");
+      return 2;
+    }
+    if (!values.confirm && !values.preview) {
+      process.stderr.write(
+        "charterfold: remove requires --confirm to write (or --preview for read-only)\n",
+      );
+      return 2;
+    }
+    if (values.bot === undefined || values.bot.trim() === "") {
+      process.stderr.write("charterfold: remove requires --bot <name>\n");
+      return 2;
+    }
+    const foldRoot = path.resolve(args[0] ?? ".");
+    const botName = values.bot.trim();
+    const removeRuntime = values["keep-runtime"] !== true;
+    const removeSecrets = values["keep-secrets"] !== true;
+    const state = values.state ?? process.env.CHARTERFOLD_STATE_DIR;
+    let removeAdapter: Adapter | undefined;
+    let adapterIssue: string | null = null;
+    try {
+      if (state === undefined || state.trim() === "") {
+        adapterIssue = "Pass --state <dir> (or CHARTERFOLD_STATE_DIR) to inspect the live runtime";
+      } else {
+        const removeFold = loadFold(foldRoot);
+        const created = createAdapter(values, removeFold);
+        if (typeof created === "string") adapterIssue = created;
+        else removeAdapter = created;
+      }
+    } catch (error) {
+      adapterIssue = error instanceof Error ? error.message : String(error);
+    }
+    const removeOptions = {
+      ...(values["secrets-dir"] !== undefined ? { secretsDir: values["secrets-dir"] } : {}),
+      ...(removeAdapter !== undefined ? { adapter: removeAdapter } : {}),
+      removeRuntime,
+      removeSecrets,
+    };
+    try {
+      if (values.preview) {
+        const preview = await previewRemoveBot(foldRoot, botName, removeOptions);
+        if (removeAdapter === undefined && adapterIssue !== null && removeRuntime) {
+          preview.runtime = { ...preview.runtime, action: "unsupported", message: adapterIssue };
+          preview.summary = { ...preview.summary, runtime: "unsupported" };
+        }
+        if (values.json) {
+          process.stdout.write(`${JSON.stringify(preview, null, 2)}\n`);
+        } else {
+          for (const file of preview.files) {
+            process.stdout.write(
+              `FILE ${file.path} ${file.action} kind=${file.kind} exists=${file.exists} backup=${file.backup} sha256:${file.sha256 !== null ? file.sha256.slice(0, 12) : "-"}\n`,
+            );
+          }
+          for (const grant of preview.skillGrants) {
+            process.stdout.write(`GRANT ${grant.skill} ${grant.access}\n`);
+          }
+          process.stdout.write(
+            `PROMPT-DIR ${preview.promptDir.path} exists=${preview.promptDir.exists} prune=${preview.promptDir.willPrune}\n`,
+          );
+          process.stdout.write(
+            `RUNTIME ${preview.runtime.action} exists=${preview.runtime.exists}${preview.runtime.container ? ` container=${preview.runtime.container}` : ""}${preview.runtime.message ? ` (${preview.runtime.message})` : ""}\n`,
+          );
+          for (const source of preview.secrets.files) {
+            process.stdout.write(
+              `SECRET-SOURCE ${source.source} declared=${source.declared} exists=${source.exists} ${preview.secrets.remove ? "delete" : "keep"}\n`,
+            );
+          }
+          process.stdout.write(
+            `REMOVE preview ${preview.bot} files=${preview.summary.files} removed=${preview.summary.removed} backups=${preview.summary.backups} grants=${preview.summary.skillGrants} secretFiles=${preview.summary.secretFiles} runtime=${preview.summary.runtime}\n`,
+          );
+        }
+        return 0;
+      }
+      if (state === undefined || state.trim() === "") {
+        process.stderr.write("charterfold: remove --confirm requires --state <dir>\n");
+        return 2;
+      }
+      if (removeRuntime && removeAdapter === undefined) {
+        process.stderr.write(`charterfold: ${adapterIssue ?? "cannot inspect the live runtime"}\n`);
+        return 2;
+      }
+      const result = await removeBot(foldRoot, botName, { stateRoot: state, ...removeOptions });
+      if (values.json) {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        process.stdout.write(
+          `REMOVED ${result.bot} files=${result.removed.join(",") || "none"} backups=${result.backups.length} grants=${result.skillGrants.length} secrets=${result.secrets.deletedFiles.length} runtime=${result.runtime.removed ? "removed" : "unchanged"}\n`,
         );
       }
       return 0;

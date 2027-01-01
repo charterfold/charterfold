@@ -109,6 +109,10 @@ Read-only tools are always available:
   `charterfold_skills_list`, `charterfold_templates_list`
 - `charterfold_bot_config_get`, `charterfold_bot_config_preview`
 - `charterfold_provision_preview`
+- `charterfold_bot_remove_preview` — read-only preview of fold files/backups,
+  skill grants, live container/runtime and per-bot secret source paths to remove
+  (optional `removeRuntime` / `removeSecrets` flags, default true; never reads
+  secret values)
 
 Mutating tools are omitted from `tools/list` unless mutations are explicitly
 enabled, and every call also requires `confirm: true`:
@@ -120,6 +124,11 @@ enabled, and every call also requires `confirm: true`:
 - `charterfold_job_create`, `charterfold_job_update`, `charterfold_job_delete`
 - `charterfold_bot_restart` — restart a container-backed bot's live container
   in place; records secret-free `restart-container` history
+- `charterfold_bot_remove` — remove a bot's fold desired state (backed up under
+  `fold-backups/`), its live container/runtime via the active adapter, and its
+  per-bot secret source files under `bots/<bot>/` (optional `removeRuntime` /
+  `removeSecrets`, default true; shared secrets stay untouched); records a
+  hash-only `remove-bot` history entry and never returns secret values
 - `charterfold_capabilities_save`, `charterfold_mcp_presets_save`,
   `charterfold_skills_save`, `charterfold_bot_config_update`,
   `charterfold_provision_bot`

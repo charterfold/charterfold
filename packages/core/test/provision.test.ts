@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,6 +17,7 @@ import {
   loadSkillsLibrary,
   previewProvision,
   provisionBot,
+  ProvisionError,
   saveSkillsLibrary,
   type ProvisionBotInput,
 } from "../src/index.ts";
@@ -256,6 +258,7 @@ test("provisionBot can grant existing shared skills to the new bot", () => {
     ],
     { stateRoot: state, scaffold: true },
   );
+  const before = readFileSync(path.join(root, "skills.yaml"), "utf8");
   const result = provisionBot(
     root,
     input({
@@ -269,6 +272,178 @@ test("provisionBot can grant existing shared skills to the new bot", () => {
   assert.equal(result.created, true);
   const library = loadSkillsLibrary(root);
   assert.deepEqual(library.skills[0].grants, [{ bot: "skillbot", access: "read-write" }]);
+  const history = readFileSync(path.join(state, "history.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { action: string; backups: string[] });
+  const provisionEntry = history.find((entry) => entry.action === "provision");
+  assert.ok(provisionEntry);
+  assert.equal(provisionEntry.backups.length, 1);
+  assert.match(provisionEntry.backups[0], /^fold-backups\/.+\/skills\.yaml$/);
+  const backup = readFileSync(path.join(state, provisionEntry.backups[0]!), "utf8");
+  assert.equal(backup.startsWith(before.slice(0, before.indexOf("skills:"))), true);
+  assert.equal(backup.includes("skillbot"), false);
+});
+
+function assertNoPartialProvision(
+  root: string,
+  state: string,
+  secrets: string,
+  bot = "newbot",
+): void {
+  assert.equal(existsSync(path.join(root, `bots/${bot}.yaml`)), false);
+  assert.equal(existsSync(path.join(root, `prompts/${bot}`)), false);
+  assert.equal(existsSync(path.join(secrets, "bots", bot)), false);
+  const historyFile = path.join(state, "history.jsonl");
+  if (existsSync(historyFile)) {
+    const entries = readFileSync(historyFile, "utf8")
+      .trim()
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as { action: string; bot?: string });
+    assert.equal(
+      entries.some((entry) => entry.action === "provision" && entry.bot === bot),
+      false,
+    );
+  }
+}
+
+test("provisionBot rolls back secret and fold writes when a secret write fails and allows retry", () => {
+  const { root, state, secrets } = tempFold();
+  let failed = false;
+  assert.throws(
+    () =>
+      provisionBot(root, input(), {
+        stateRoot: state,
+        secretsDir: secrets,
+        hooks: {
+          beforeWrite: (event) => {
+            if (event.kind === "secret" && event.path === "bots/newbot/newbot-github-token") {
+              failed = true;
+              throw new Error("injected secret write failure");
+            }
+          },
+        },
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof ProvisionError);
+      assert.match(error.message, /bots\/newbot\/newbot-github-token/);
+      assert.match(error.message, /rolled back/);
+      assert.equal(error.message.includes("canary-github-token-value"), false);
+      return true;
+    },
+  );
+  assert.equal(failed, true);
+  assertNoPartialProvision(root, state, secrets);
+
+  // Preview still works and the same bot name can be provisioned again.
+  const preview = previewProvision(root, input(), { stateRoot: state, secretsDir: secrets });
+  assert.equal(preview.ok, true);
+  const retried = provisionBot(root, input(), {
+    stateRoot: state,
+    secretsDir: secrets,
+    actor: "tester",
+    now: new Date("2026-12-29T12:00:00.000Z"),
+  });
+  assert.equal(retried.created, true);
+  assert.equal(existsSync(path.join(root, "bots/newbot.yaml")), true);
+  assert.equal(existsSync(path.join(root, "prompts/newbot/SOUL.md")), true);
+  assert.equal(readFileSync(path.join(secrets, "bots/newbot/newbot-model-key"), "utf8"), "canary-model-key-value");
+  assert.equal(readFileSync(path.join(secrets, "bots/newbot/newbot-github-token"), "utf8"), "canary-github-token-value");
+  const entries = readFileSync(path.join(state, "history.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { action: string; bot?: string });
+  assert.equal(entries.filter((entry) => entry.action === "provision" && entry.bot === "newbot").length, 1);
+});
+
+test("provisionBot rolls back everything when a later stage fails (charter, skills, history)", () => {
+  for (const failingKind of ["charter", "skills", "history"] as const) {
+    const { root, state, secrets } = tempFold();
+    saveSkillsLibrary(
+      root,
+      [{ name: "book-summarizer", path: "skills/book-summarizer", grants: [] }],
+      { stateRoot: state, scaffold: true },
+    );
+    const skillsBefore = readFileSync(path.join(root, "skills.yaml"), "utf8");
+    const historical = readFileSync(path.join(state, "history.jsonl"), "utf8");
+    assert.throws(
+      () =>
+        provisionBot(
+          root,
+          input({
+            skills: [{ name: "book-summarizer", access: "read-only" }],
+          }),
+          {
+            stateRoot: state,
+            secretsDir: secrets,
+            hooks: {
+              beforeWrite: (event) => {
+                if (event.kind === failingKind) throw new Error(`injected ${failingKind} failure`);
+              },
+            },
+          },
+        ),
+      (error: unknown) => {
+        assert.ok(error instanceof ProvisionError);
+        assert.match(error.message, /rolled back/);
+        return true;
+      },
+      `failing stage: ${failingKind}`,
+    );
+    assertNoPartialProvision(root, state, secrets);
+    assert.equal(readFileSync(path.join(root, "skills.yaml"), "utf8"), skillsBefore);
+    assert.equal(readFileSync(path.join(state, "history.jsonl"), "utf8"), historical);
+    assert.equal(loadSkillsLibrary(root).skills[0].grants.length, 0);
+    // Retry succeeds after clearing the injected failure.
+    const result = provisionBot(
+      root,
+      input({ skills: [{ name: "book-summarizer", access: "read-only" }] }),
+      { stateRoot: state, secretsDir: secrets },
+    );
+    assert.equal(result.created, true);
+    assert.deepEqual(loadSkillsLibrary(root).skills[0].grants, [
+      { bot: "newbot", access: "read-only" },
+    ]);
+  }
+});
+
+test("provision preflight warns and provision fails actionably when the secrets dir is unwritable", (t) => {
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("permission checks do not apply to root");
+    return;
+  }
+  const { root, state, secrets } = tempFold();
+  const botsDir = path.join(secrets, "bots");
+  mkdirSync(botsDir, { mode: 0o700 });
+  chmodSync(botsDir, 0o500);
+  try {
+    const preview = previewProvision(root, input(), { stateRoot: state, secretsDir: secrets });
+    const warning = preview.findings.find(
+      (finding) => finding.code === "provision.secret-dir-unwritable",
+    );
+    assert.ok(warning);
+    assert.equal(warning.severity, "warning");
+    assert.match(warning.message, /bots\/newbot\/newbot-model-key/);
+
+    assert.throws(
+      () => provisionBot(root, input(), { stateRoot: state, secretsDir: secrets }),
+      (error: unknown) => {
+        assert.ok(error instanceof ProvisionError);
+        assert.match(error.message, /Cannot write secret source "bots\/newbot\/newbot-model-key"/);
+        assert.match(error.message, /EACCES|EPERM/);
+        assert.equal(error.message.includes("canary-model-key-value"), false);
+        assert.equal(error.message.includes(secrets), false);
+        return true;
+      },
+    );
+    assertNoPartialProvision(root, state, secrets);
+  } finally {
+    chmodSync(botsDir, 0o700);
+  }
+  const retried = provisionBot(root, input(), { stateRoot: state, secretsDir: secrets });
+  assert.equal(retried.created, true);
+  assert.equal(existsSync(path.join(secrets, "bots/newbot/newbot-model-key")), true);
 });
 
 test("previewProvision rejects duplicate/conflicting keys, path escapes and missing sources", () => {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -186,6 +187,7 @@ test("lists read-only tools by default and omits mutating tools until opt-in", a
     "charterfold_jobs_list",
     "charterfold_job_get",
     "charterfold_job_preview",
+    "charterfold_bot_remove_preview",
     "charterfold_history",
     "charterfold_secrets",
     "charterfold_status",
@@ -205,6 +207,7 @@ test("lists read-only tools by default and omits mutating tools until opt-in", a
     "charterfold_job_update",
     "charterfold_job_delete",
     "charterfold_bot_restart",
+    "charterfold_bot_remove",
   ]) {
     assert.equal(names.includes(mutation), false, `unexpected mutation tool ${mutation}`);
   }
@@ -220,6 +223,12 @@ test("lists read-only tools by default and omits mutating tools until opt-in", a
   assert.ok(enabledNames.includes("charterfold_apply"));
   assert.ok(enabledNames.includes("charterfold_job_delete"));
   assert.ok(enabledNames.includes("charterfold_bot_restart"));
+  assert.ok(enabledNames.includes("charterfold_bot_remove"));
+  const removeTool = (list?.result as { tools?: Array<{ name: string; inputSchema: { properties?: Record<string, unknown>; required?: string[] } }> }).tools?.find(
+    (tool) => tool.name === "charterfold_bot_remove_preview",
+  );
+  assert.ok(removeTool);
+  assert.deepEqual(removeTool.inputSchema.required, ["bot"]);
 
   const unknown = await handleMcpMessage(
     { jsonrpc: "2.0", id: 4, method: "not/a/method" },
@@ -365,6 +374,101 @@ test("bot restart tool is opt-in, confirm-gated, and reports unsupported adapter
     });
     assert.equal(missing.isError, true);
     assert.match(missing.text, /not found in fold/);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("bot remove tools preview read-only, confirm-gate, back up and clean fold state", async () => {
+  const fixture = makeFixture();
+  const disabled = localContext(fixture);
+  const enabled = localContext(fixture, { enableMutations: true });
+  try {
+    const preview = await callTool(disabled, 1, "charterfold_bot_remove_preview", {
+      bot: "examplebot",
+    });
+    assert.equal(preview.isError, false);
+    const previewData = preview.data as Record<string, unknown>;
+    assert.equal(previewData.preview, true);
+    assert.deepEqual(
+      (previewData.files as Array<{ path: string }>).map((file) => file.path),
+      ["bots/examplebot.yaml", "prompts/SOUL.md", "prompts/daily-review.md"],
+    );
+    const secretsPreview = previewData.secrets as Record<string, unknown>;
+    assert.equal(secretsPreview.remove, true);
+    assert.equal(secretsPreview.configured, true);
+    assert.equal(secretsPreview.count, 1);
+    assert.deepEqual(secretsPreview.files, [
+      {
+        name: "provider-key",
+        source: "bots/examplebot/provider-key",
+        declared: true,
+        exists: true,
+      },
+    ]);
+    const runtimePreview = previewData.runtime as Record<string, unknown>;
+    assert.equal(runtimePreview.remove, true);
+    assert.equal(runtimePreview.adapter, "local");
+    assert.equal(runtimePreview.exists, false);
+    assert.equal(runtimePreview.action, "none");
+    assert.equal(preview.text.includes(SECRET_VALUE), false);
+    assert.equal(readFileSync(path.join(fixture.foldRoot, "bots/examplebot.yaml"), "utf8").includes("examplebot"), true);
+
+    const keepPreview = await callTool(disabled, 1, "charterfold_bot_remove_preview", {
+      bot: "examplebot",
+      removeRuntime: false,
+      removeSecrets: false,
+    });
+    assert.equal(keepPreview.isError, false);
+    const keepData = keepPreview.data as Record<string, unknown>;
+    assert.equal((keepData.secrets as Record<string, unknown>).remove, false);
+    assert.match(String((keepData.secrets as Record<string, unknown>).message), /kept/);
+    assert.equal((keepData.runtime as Record<string, unknown>).remove, false);
+
+    const disabledCall = await callTool(disabled, 2, "charterfold_bot_remove", {
+      bot: "examplebot",
+      confirm: true,
+    });
+    assert.equal(disabledCall.isError, true);
+    assert.match(disabledCall.text, /disabled by default/);
+
+    const unconfirmed = await callTool(enabled, 3, "charterfold_bot_remove", {
+      bot: "examplebot",
+    });
+    assert.equal(unconfirmed.isError, true);
+    assert.match(unconfirmed.text, /requires explicit confirmation/);
+    assert.equal(readFileSync(path.join(fixture.foldRoot, "bots/examplebot.yaml"), "utf8").includes("examplebot"), true);
+
+    const missing = await callTool(enabled, 4, "charterfold_bot_remove_preview", {
+      bot: "missingbot",
+    });
+    assert.equal(missing.isError, true);
+    assert.match(missing.text, /not found in fold/);
+
+    const removed = await callTool(enabled, 5, "charterfold_bot_remove", {
+      bot: "examplebot",
+      confirm: true,
+    });
+    assert.equal(removed.isError, false);
+    const removedData = removed.data as Record<string, unknown>;
+    assert.equal(removedData.preview, false);
+    assert.equal(removed.text.includes(SECRET_VALUE), false);
+    assert.equal(existsSync(path.join(fixture.foldRoot, "bots/examplebot.yaml")), false);
+    assert.equal(existsSync(path.join(fixture.foldRoot, "prompts/SOUL.md")), false);
+    assert.equal(existsSync(path.join(fixture.foldRoot, "prompts/daily-review.md")), false);
+    assert.equal((removedData.secrets as Record<string, unknown>).deleted, true);
+    assert.equal(existsSync(path.join(fixture.secretsDir, "bots/examplebot/provider-key")), false);
+    assert.equal((removedData.runtime as Record<string, unknown>).removed, false);
+    const backups = removedData.backups as string[];
+    assert.equal(backups.length, 3);
+    for (const backup of backups) {
+      assert.equal(existsSync(path.join(fixture.stateRoot, backup)), true);
+    }
+    assert.equal(removed.text.includes(SECRET_VALUE), false);
+    const history = await callTool(enabled, 6, "charterfold_history");
+    const entries = (history.data as { history: Array<Record<string, unknown>> }).history;
+    assert.equal(entries[0].action, "remove-bot");
+    assert.equal(history.text.includes(SECRET_VALUE), false);
   } finally {
     fixture.cleanup();
   }
@@ -861,6 +965,24 @@ test("remote API mode proxies tools with bearer auth and redacts secrets", async
     });
     assert.equal(remoteRestart.isError, true);
     assert.match(remoteRestart.text, /Restart is unavailable for the local adapter/);
+    const remoteRemovePreview = await callTool(authorized, 22, "charterfold_bot_remove_preview", {
+      bot: "examplebot",
+    });
+    assert.equal(remoteRemovePreview.isError, false);
+    assert.equal((remoteRemovePreview.data as Record<string, unknown>).preview, true);
+    assert.equal(
+      ((remoteRemovePreview.data as Record<string, unknown>).runtime as Record<string, unknown>).exists,
+      true,
+    );
+    const remoteRemove = await callTool(authorized, 23, "charterfold_bot_remove", {
+      bot: "examplebot",
+      confirm: true,
+    });
+    assert.equal(remoteRemove.isError, false);
+    assert.equal(existsSync(path.join(fixture.foldRoot, "bots/examplebot.yaml")), false);
+    assert.equal(existsSync(path.join(fixture.stateRoot, "bots/examplebot")), false);
+    assert.equal(existsSync(path.join(fixture.secretsDir, "bots/examplebot/provider-key")), false);
+    assert.equal(remoteRemove.text.includes(SECRET_VALUE), false);
   } finally {
     await new Promise<void>((resolve) => apiServer.close(() => resolve()));
     fixture.cleanup();

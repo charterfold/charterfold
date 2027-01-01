@@ -569,8 +569,12 @@ the `orca-ide` container CLI observed at Orca `1.4.293`:
   (bot-owned) is never overwritten and history entries contain hashes only —
   no secrets or prompt contents. Owner-only actions (bot/container creation,
   avatar, home-chat initialization) are reported as pending/external in plan
-  actions and `ownerActions` in apply results, never faked; bot removal is an
-  owner-only refusal. Apply appends `history.jsonl` audit entries and returns
+  actions and `ownerActions` in apply results, never faked. Bot removal
+  deletes the bot's dedicated single-bot container via `docker rm -f
+  <container>` (and its local state directory); multi-bot/shared containers are
+  refused with an actionable error so sibling bots are never affected.
+  `runtimeRemovalInfo(bot)` / `removeBotRuntime(bot)` expose the same contract
+  for `removeBot`. Apply appends `history.jsonl` audit entries and returns
   backups/changed bots.
 - **Restart**: `OrcaAdapter.restartInfo(bot)` inspects live containers and
   returns `{ bot, adapter, supported, container?, running?, reason? }`
@@ -796,11 +800,19 @@ and MCP server:
   paths/symlinks. It returns rendered spec/charter previews with hashes, planned
   secret source writes (names, relative paths, SHA-256 only) and warnings for
   declared-but-unstaged sources.
-- Confirmed create writes `bots/<name>.yaml`, the charter prompt file, and
-  `<secretsDir>/bots/<name>/<secret>` sources (`0600` files in `0700`
-  directories, atomic rename) without backing up secret values. It appends a
-  `provision` history entry with paths and SHA-256 fingerprints only — secret
-  values are never echoed in preview/result/errors/history/console.
+- Confirmed create is transactional: secret sources are written first
+  (`0600` files in `0700` directories, atomic rename) without backing up secret
+  values, then the spec/charter and `skills.yaml` grants (old `skills.yaml`
+  backed up under `fold-backups/`), and the `provision` history entry with
+  paths and SHA-256 fingerprints only is appended last. Any failure rolls back
+  every file and directory created/modified so no partial bot, skill grant or
+  history entry remains, and a failed provision can be retried with the same
+  bot name. Secret/fold write failures throw `ProvisionError` naming the
+  failing relative source/file and errno (never a secret value or host path)
+  which the API returns as a `400` message the console displays. Preview emits
+  a `provision.secret-dir-unwritable` warning when `<secretsDir>/bots/<bot>`
+  cannot be created/written, before any fold state is written.
+- Secret values are never echoed in preview/result/errors/history/console.
 - New bots default in the console to their own container (`<name>-orca`),
   non-root `node` user, own persistent `~/.orca` data directory, private
   loopback/LAN reachability without public exposure, and per-bot key rows
@@ -814,6 +826,52 @@ and MCP server:
   steps (bot card, home chat, avatar) and inventory/console registration remain
   owner actions. Shared-secret creation/rotation and job creation in the same
   step are non-goals.
+
+### Remove bot
+
+`previewRemoveBot` / `removeBot` (`packages/core/src/remove.ts`, issue
+[#62](https://github.com/charterfold/charterfold/issues/62)) provide a
+review-first, confirm-gated way to retire a bot from the fold, API, CLI, MCP
+server and console:
+
+- Preview is read-only and lists: fold files to remove (`bots/<bot>.yaml`, the
+  declared charter and job prompt paths confined to the fold root, rejecting
+  `..` escapes and symlinks), the `skills.yaml` update dropping all grants for
+  the bot, files to back up, per-bot secret source files under
+  `<secretsDir>/bots/<bot>/` (names/paths only, never values), and the live
+  container/runtime that would be removed through the active adapter
+  (`runtimeRemovalInfo` / `removeBotRuntime`). Two opt-out flags,
+  `removeRuntime` and `removeSecrets`, default to `true`; preview reflects them.
+- Confirmed removal deletes the live runtime first (local: runtime state dir;
+  Docker/SSH: compose down + managed remote files; Orca: `docker rm -f` on the
+  bot's dedicated container, refusing shared/multi-bot containers),
+  then the per-bot secret source directory (shared `<secretsDir>/shared/` and
+  other bots' sources stay untouched; secrets are never backed up), then the
+  fold files and grants, pruning an empty `prompts/<bot>/` directory. Every
+  affected fold file is backed up under `<stateRoot>/fold-backups/<stamp>/`;
+  runtime-state backups (if any) stay under the adapter's `backups/`. History
+  appends one `remove-bot` entry with `files`, `fileHashes` (paths + SHA-256),
+  `skillGrants`, `removedSecrets` (relative source paths) and `runtimeRemoved`
+  (`adapter`, optional `container`) — hashes/paths only, never secret values.
+- Partial bots clean up without error (spec + charter with no jobs, missing
+  prompt files, no `skills.yaml` grants, unapplied bots with no live runtime).
+  `removeBot` returns `BotNotFoundError` (`404` from the API) for unknown bots.
+  Preflight checks fold/secret-directory write access and blocks on a shared
+  container before removing anything; keeping either runtime or secrets lets a
+  later `plan`/`apply` emit the existing `remove-bot` action for a kept runtime.
+  Re-provisioning the same name works after removal.
+- Orca `apply` now deletes a dedicated single-bot container for `remove-bot`
+  actions instead of treating removal as owner-only; shared containers are
+  still refused with an actionable error.
+
+Surfaces:
+
+```
+charterfold remove [fold] --bot <name> --preview|--confirm [--state <dir>] [--secrets-dir <dir>] [--keep-runtime] [--keep-secrets] [--json]
+POST /api/bot/remove/preview -> { ok, preview: true, bot, files, removed, backupFiles, skillGrants, promptDir, secrets, runtime, summary }
+POST /api/bot/remove         -> requires {"confirm": true, "bot": "...", "removeRuntime"?: bool, "removeSecrets"?: bool} -> { ok, preview: false, bot, timestamp, files, removed, backups, skillGrants, promptDir, secrets, runtime, summary }
+MCP: charterfold_bot_remove_preview (read-only) / charterfold_bot_remove (confirm-gated, opt-in)
+```
 
 ### Workload templates
 
@@ -918,6 +976,19 @@ confirm-gated `POST /api/bot/config`, and MCP
   desired state or secrets, never auto-restarts after key rotation, and is
   recorded as secret-free `restart-container` history (`bot`, `container`,
   `outcome`).
+- The console bot detail Summary tab (desktop and mobile) ends with a
+  **Danger zone** section and an outlined **Remove bot** action backed by
+  `POST /api/bot/remove/preview` and `POST /api/bot/remove`. The confirm modal
+  previews fold files to remove/back up (with SHA prefixes), skill grants to
+  drop, backups, the live container/runtime, and per-bot secret source paths,
+  with checked-by-default **Live container** and **Per-bot secret source files**
+  checkboxes (`removeRuntime` / `removeSecrets`) that re-fetch the preview when
+  toggled. It covers preview loading (skeleton + disabled options/confirm),
+  preview error with Retry/Close, remove-failed alert with the server's error
+  message verbatim plus Retry/Cancel, in-progress (`Removing…`, controls
+  disabled), and a success banner on the refreshed fold; mobile uses a bottom
+  sheet with the same options. Fold files are always backed up; secrets are
+  deleted irreversibly and never backed up.
 
 ### Shared skills library
 
@@ -974,6 +1045,7 @@ charterfold prompt restore --state <dir> --bot <name> [--backup <path>] [--json]
 charterfold jobs list|get|create|update|delete [fold] ... [--preview] [--confirm] [--state <dir>] [--json]
 charterfold adopt [fold] --state <dir> [--adapter <id>] [--shared-model <model>] [--shared-effort <id>] [--preview|--confirm] [--override] [--json]
 charterfold provision [fold] --name <bot> --state <dir> [--adapter <id>] [--secrets-dir <dir>] [--preview|--confirm] [--json]
+charterfold remove [fold] --bot <name> --preview|--confirm [--state <dir>] [--adapter <id>] [--secrets-dir <dir>] [--keep-runtime] [--keep-secrets] [--json]
 charterfold restart [fold] --bot <name> --confirm [--state <dir>] [--adapter <id>] [--json]
 charterfold init [fold] --template <name> [--override] [--json]
 charterfold history --state <dir> [--json]
@@ -1012,6 +1084,14 @@ charterfold secrets [fold] --state <dir> [--secrets-dir <dir>] [--json]
 - `prompt restore` restores a bot's `state.json` and prompt files from a backup
   under `backups/<bot>/` (latest by default; `--backup` takes a state-relative
   path), leaves secrets alone, and records a `restore` history entry.
+- `remove` previews read-only (`--preview` or `--json` preview output with
+  files, grants, `secrets`, `runtime`) and requires `--bot <name>` plus explicit
+  `--confirm` (and `--state <dir>` for backups/history) to write. By default it
+  removes the live runtime/container and per-bot secret source files along with
+  fold state; `--keep-runtime` and `--keep-secrets` opt out of either (preview
+  reflects the flags). Success prints `{ ok, preview: false, bot, timestamp,
+  files, removed, backups, skillGrants, promptDir, secrets, runtime, summary }`
+  and records one `remove-bot` history entry with hashes/paths only.
 - `restart` requires both `--bot <name>` and explicit `--confirm` and restarts
   the bot's live container in place for container-backed adapters (Orca runs
   `docker restart <container>`; Docker/SSH runs `ssh <target> docker restart
@@ -1022,10 +1102,11 @@ charterfold secrets [fold] --state <dir> [--secrets-dir <dir>] [--json]
 - `history` prints local apply/restore/edit entries (`timestamp`, `actor`,
   `action`, `changedBots`, `actions`, `backups`, and optional `bot`/`backup`/
   `model`/`target`/`job`/`declared`/`oldSha256`/`newSha256`/`jobAction`/
-  `changes`/`promptOldSha256`/`promptNewSha256`/`files`/`container`/`outcome`)
-  as JSON or human lines. It includes `adopt`, `edit-job`, and
-  `restart-container` entries and never includes secret values or prompt
-  contents.
+  `changes`/`promptOldSha256`/`promptNewSha256`/`files`/`fileHashes`/
+  `skillGrants`/`removedSecrets`/`runtimeRemoved`/`container`/`outcome`)
+  as JSON or human lines. It includes `adopt`, `edit-job`,
+  `restart-container` and `remove-bot` entries and never includes secret values
+  or prompt contents.
 - `status` runs the watch checks (liveness, model/key, run history, drift) and
   summarizes findings; `--json` prints
   `{ ok, fold, adapter, findings, summary: { bots, errors, warnings } }`.
@@ -1227,7 +1308,13 @@ GET  /api/adopt                           -> read-only adoption report from adap
 POST /api/adopt                           -> requires {"confirm": true}; writes adopted fold with backups/history
 GET  /api/bot/restart?bot=                -> { ok, bot, adapter, supported, container?, running?, reason? }
 POST /api/bot/restart                     -> requires {"confirm": true, "bot": "..."}; restarts container, records restart-container history
+POST /api/bot/remove/preview              -> read-only preview { bot, removeRuntime?, removeSecrets? } -> files, backups, grants, secrets, runtime
+POST /api/bot/remove                      -> requires {"confirm": true, "bot": "...", "removeRuntime"?: bool, "removeSecrets"?: bool}; removes fold state, live runtime and secret sources with backups + remove-bot history
 ```
+
+Unknown bots on `/api/bot/remove*` return `404` (`BotNotFoundError`); provision
+write failures and remove preflight errors return `400` with the actionable
+message in `error`.
 
 - API responses are derived from core and never return secret values; fold
   validation failures on action endpoints return `400` with the same findings
@@ -1401,7 +1488,9 @@ this spec why it cannot/should not be exposed).
   `charterfold_prompt_diff`, `charterfold_prompt_rewrite_preview`,
   `charterfold_jobs_list`, `charterfold_job_get`, `charterfold_job_preview`,
   `charterfold_history`, `charterfold_secrets`, `charterfold_status`,
-  `charterfold_watch` (dry-run alerts only) and `charterfold_adopt_preview`.
+  `charterfold_watch` (dry-run alerts only), `charterfold_adopt_preview` and
+  `charterfold_bot_remove_preview` (preview with optional `removeRuntime` /
+  `removeSecrets` flags, default true).
   Schemas are deterministic JSON Schema objects derived from the core types;
   results are JSON text content and never include secret values, tokens, prompt
   contents in logs/history, or raw stacks.
@@ -1409,7 +1498,8 @@ this spec why it cannot/should not be exposed).
   `charterfold_policy_edit`, `charterfold_prompt_edit`,
   `charterfold_prompt_restore`, `charterfold_prompt_rewrite_apply`,
   `charterfold_adopt`, `charterfold_job_create`, `charterfold_job_update`,
-  `charterfold_job_delete` and `charterfold_bot_restart` are omitted from `tools/list` unless the server was
+  `charterfold_job_delete`, `charterfold_bot_restart` and
+  `charterfold_bot_remove` are omitted from `tools/list` unless the server was
   started with `--enable-mutations` or `CHARTERFOLD_MCP_ENABLE_MUTATIONS=1`.
   Even then every call requires `confirm: true`; preview tools remain read-only.
   Mutations keep the same core contract: `editSharedModel`/`editPrompt`/job CRUD
