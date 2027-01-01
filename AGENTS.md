@@ -22,6 +22,12 @@ message here.
 - **A public repo starts with an issue.** File or extend a GitHub issue before a
   feature or bug fix; reference it in commits/PRs (`Closes #N`). Use
   `issue-repo-check.sh charterfold charterfold --public-context` first.
+- **UI changes always include UI screenshots in the PR body.** A mockup link is
+  not a screenshot: embed rendered implementation screenshots using a
+  `pr-assets/<name>` asset branch (commit-pinned `blob/<sha>/<path>?raw=true`
+  URLs). CI fails pull requests touching `packages/console/src`,
+  `packages/console/public`, `site/src`, or `site/public` when the PR body has
+  no embedded image.
 - **Every new feature includes its MCP server addition.** A new capability, API
   route, CLI command, console workflow or adapter feature is not done until the
   official Charterfold MCP server (`packages/mcp`, `@charterfold/mcp`) exposes it
