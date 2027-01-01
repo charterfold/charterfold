@@ -598,28 +598,44 @@ export class OrcaAdapter implements Adapter {
     return mounts.find((mount) => mount.target === target);
   }
 
+  private isSecretMountTarget(target: string): boolean {
+    const normalized = target.replace(/\/+$/, "");
+    if (normalized === "/run/secrets" || normalized.endsWith("/run/secrets")) return true;
+    // Custom per-bot secret directories mounted directly under /run, e.g.
+    // /run/example-secrets. Only direct children named secrets or *-secrets match.
+    const match = /^\/run\/([^/]+)$/.exec(normalized);
+    if (match === null) return false;
+    const name = match[1];
+    return name === "secrets" || name.endsWith("-secrets");
+  }
+
   /**
-   * Enumerate regular files inside the container's `/run/secrets` bind mount
-   * source on the host and return names with SHA-256 fingerprints only. Secret
-   * contents are never returned, logged, or passed to docker commands.
+   * Enumerate regular files inside the container's secret bind mount source(s)
+   * (`/run/secrets` and custom `/run/*-secrets` directories) on the host and
+   * return names with SHA-256 fingerprints only. Secret contents are never
+   * returned, logged, or passed to docker commands.
    */
   private readMountedSecrets(mounts: RuntimeMountInfo[]): RuntimeSecret[] {
-    const mount = mounts.find(
-      (entry) => entry.target === "/run/secrets" || entry.target.endsWith("/run/secrets"),
-    );
-    if (mount === undefined) return [];
-    try {
-      if (!existsSync(mount.source) || !statSync(mount.source).isDirectory()) return [];
-      return readdirSync(mount.source, { withFileTypes: true })
-        .filter((entry) => entry.isFile() && SECRET_NAME_RE.test(entry.name))
-        .map((entry) => ({
-          name: entry.name,
-          sha256: hashSecret(readFileSync(path.join(mount.source, entry.name))),
-        }))
-        .sort((a, b) => compareText(a.name, b.name));
-    } catch {
-      return [];
+    const merged = new Map<string, RuntimeSecret>();
+    for (const mount of mounts) {
+      if (!this.isSecretMountTarget(mount.target)) continue;
+      try {
+        if (!existsSync(mount.source) || !statSync(mount.source).isDirectory()) continue;
+        for (const entry of readdirSync(mount.source, { withFileTypes: true })) {
+          if (!entry.isFile() || !SECRET_NAME_RE.test(entry.name) || merged.has(entry.name)) {
+            continue;
+          }
+          merged.set(entry.name, {
+            name: entry.name,
+            sha256: hashSecret(readFileSync(path.join(mount.source, entry.name))),
+          });
+        }
+      } catch {
+        // Unreadable mount source: skip it; other mounts may still contribute.
+        continue;
+      }
     }
+    return [...merged.values()].sort((a, b) => compareText(a.name, b.name));
   }
 
   private async probeContainerTools(container: string, user: string): Promise<string[]> {

@@ -177,6 +177,8 @@ class FakeOrcaRunner implements CommandRunner {
   hostSecretsDir: string;
   restartError: string | null = null;
   removeError: string | null = null;
+  secretMountTarget = "/run/secrets";
+  extraMounts: Array<{ source: string; destination: string; rw?: boolean }> = [];
 
   constructor(base: string, options: { withContainer?: boolean } = {}) {
     const hostRoot = path.join(base, "host");
@@ -319,7 +321,12 @@ class FakeOrcaRunner implements CommandRunner {
             Mounts: [
               { Source: this.hostOrcaHome, Destination: ORCA_HOME, RW: true },
               { Source: this.hostConfigPath, Destination: AGENT_CONFIG_PATH, RW: false },
-              { Source: this.hostSecretsDir, Destination: "/run/secrets", RW: false },
+              { Source: this.hostSecretsDir, Destination: this.secretMountTarget, RW: false },
+              ...this.extraMounts.map((mount) => ({
+                Source: mount.source,
+                Destination: mount.destination,
+                RW: mount.rw ?? false,
+              })),
             ],
           },
         ]),
@@ -1330,6 +1337,59 @@ test("derives live watch signals from Orca inspection and merges signals.json ov
     );
   } finally {
     fixture.cleanup();
+  }
+});
+
+test("inspection reads secrets from custom /run/*-secrets mounts and ignores unrelated mounts", async () => {
+  const fixture = setup();
+  const extraBase = mkdtempSync(path.join(os.tmpdir(), "charterfold-orca-mounts-"));
+  try {
+    const runner = new FakeOrcaRunner(fixture.base);
+    runner.secretMountTarget = "/run/example-secrets";
+    const extraSecrets = path.join(extraBase, "more-secrets");
+    const unrelated = path.join(extraBase, "other");
+    mkdirSync(extraSecrets, { recursive: true });
+    mkdirSync(unrelated, { recursive: true });
+    writeFileSync(path.join(extraSecrets, "another-key"), "custom-canary-value");
+    writeFileSync(path.join(extraSecrets, "provider-key"), "duplicate-ignored");
+    writeFileSync(path.join(extraSecrets, "Invalid Secret"), "ignored");
+    writeFileSync(path.join(unrelated, "unrelated-key"), "ignored");
+    runner.extraMounts = [
+      { source: extraSecrets, destination: "/run/other-secrets" },
+      { source: unrelated, destination: "/run/example-other" },
+      { source: unrelated, destination: "/run/secrets-extra" },
+      { source: unrelated, destination: "/run/nested/example-secrets" },
+    ];
+    const adapter = new OrcaAdapter({ root: fixture.stateRoot, runner });
+    const snapshot = await adapter.inspect();
+    const bot = snapshot.bots.find((entry) => entry.name === "examplebot");
+    assert.ok(bot);
+    assert.deepEqual(bot.secrets, [
+      { name: "another-key", sha256: hashSecret(Buffer.from("custom-canary-value")) },
+      { name: "provider-key", sha256: hashSecret(Buffer.from(runner.canary)) },
+    ]);
+    const findings = runWatchChecks({
+      fold: loadFold(fixture.foldRoot),
+      snapshot,
+      signals: await adapter.signals(),
+      drift: [],
+      now: new Date("2027-01-01T12:00:00.000Z"),
+    });
+    assert.equal(findings.some((finding) => finding.code === "watch.key-missing"), false);
+    assert.equal(JSON.stringify(snapshot).includes("custom-canary-value"), false);
+    assert.equal(JSON.stringify(snapshot).includes(runner.canary), false);
+
+    // Default /run/secrets still works alongside custom secret mounts.
+    runner.secretMountTarget = "/run/secrets";
+    runner.extraMounts = [{ source: extraSecrets, destination: "/run/example-secrets" }];
+    const mixed = await new OrcaAdapter({ root: fixture.stateRoot, runner }).inspect();
+    assert.deepEqual(mixed.bots[0]?.secrets.map((secret) => secret.name), [
+      "another-key",
+      "provider-key",
+    ]);
+  } finally {
+    fixture.cleanup();
+    rmSync(extraBase, { recursive: true, force: true });
   }
 });
 
