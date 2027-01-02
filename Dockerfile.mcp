@@ -18,6 +18,8 @@ RUN npm ci --omit=dev --workspace @charterfold/core --workspace @charterfold/mcp
 
 COPY packages/core/src ./packages/core/src
 COPY packages/mcp/src ./packages/mcp/src
+COPY templates/workloads ./templates/workloads
+COPY templates/runtime ./templates/runtime
 
 USER node
 

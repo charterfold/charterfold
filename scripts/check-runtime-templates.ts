@@ -270,4 +270,20 @@ try {
   rmSync(tmp, { recursive: true, force: true });
 }
 
+// Published images resolve templates from /app/templates/{runtime,workloads};
+// keep every Dockerfile that ships core copying both directories (#73).
+for (const dockerfile of ["Dockerfile", "Dockerfile.mcp"]) {
+  const text = readFileSync(path.join(ROOT, dockerfile), "utf8");
+  for (const dir of ["templates/runtime", "templates/workloads"]) {
+    const escaped = dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const copyLine = new RegExp(
+      `^\\s*COPY\\s+(?:\\./)?${escaped}/?\\s+(?:/app/)?(?:\\./)?${escaped}/?\\s*$`,
+      "m",
+    );
+    if (!copyLine.test(text)) {
+      fail(`${dockerfile} must COPY ${dir} into the image (core resolves /app/${dir})`);
+    }
+  }
+}
+
 process.stdout.write("runtime templates ok\n");
